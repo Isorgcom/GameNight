@@ -21,7 +21,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $ip = function_exists('get_client_ip') ? get_client_ip() : ($_SERVER['REMOTE_ADDR'] ?? '');
         $rlStmt = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE ip = ? AND action LIKE 'password_reset_request%' AND created_at > datetime('now', '-1 hour')");
         $rlStmt->execute([$ip]);
-        if ((int)$rlStmt->fetchColumn() >= 3) {
+        $recent = (int)$rlStmt->fetchColumn();
+        if ($identifier === '') {
+            // A blank box names no account. Saying "sent" here left a member
+            // waiting on a link that was never made (2026-12-01), so it is
+            // refused, and neither logged nor counted against the three
+            // requests an address gets in an hour.
+            $error = 'Enter the email or phone number on your account.';
+        } elseif ($recent >= 3) {
             // Honest rate-limit notice. Keyed on IP/device, so it doesn't reveal
             // whether any particular account exists — only that this device has
             // asked too many times — which keeps the account-enumeration defense

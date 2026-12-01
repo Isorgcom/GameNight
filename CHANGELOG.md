@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.46.1] - 2026-12-01
+
+### Fixed
+
+- **Forgot Password no longer says a reset link was sent when the box was left empty.** A member who pressed Send Reset Link without typing anything was told "If that account exists, a reset link has been sent" and went on waiting for a message that was never made; on 2026-12-01 one of them kept guessing passwords instead until sign-in locked. An empty box is now refused with "Enter the email or phone number on your account." and the form stays open. It is not written to the activity log and does not use up one of the three requests an address gets in an hour. Resend Verification had the same gap and gets the same answer. `www/forgot_password.php`, `www/resend_verification.php`.
+
 ## [v1.46.0] - 2026-11-27
 
 ### Added

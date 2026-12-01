@@ -20,7 +20,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $ip = function_exists('get_client_ip') ? get_client_ip() : ($_SERVER['REMOTE_ADDR'] ?? '');
         $rlStmt = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE ip = ? AND action LIKE 'resend_verification%' AND created_at > datetime('now', '-1 hour')");
         $rlStmt->execute([$ip]);
-        if ((int)$rlStmt->fetchColumn() < 3) {
+        $recent = (int)$rlStmt->fetchColumn();
+        if ($identifier === '') {
+            // A blank box names no account: refused with a message instead of
+            // "sent", and neither logged nor counted against the hourly limit
+            // (the same gap as forgot_password.php, 2026-12-01).
+            $error = 'Enter the email or phone number on your account.';
+        } elseif ($recent < 3) {
             db_log_anon_activity('resend_verification: ' . $identifier);
             $user = find_user_by_identifier($identifier);
             // A phone that matches no unverified account gets the decoy code
@@ -62,7 +68,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             db_log_anon_activity('resend_rate_limited', 'warning');
             security_alert('resend_limit');
         }
-        $sent = true; // always show success
+        $sent = ($error === ''); // always show success, except for a blank box
     }
 }
 
