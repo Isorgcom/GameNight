@@ -187,7 +187,7 @@ If `GameNight` and `GameNight-dev` diverge on tracked source files, that almost 
 4. Annotated tag on the squash commit on `main`, then push both:
 
 ```bash
-git tag -a v1.1.0 <commit> -m "1.1.0 — short summary of the release"
+git tag -a v1.1.0 <commit> -m "1.1.0: short summary of the release"
 git push origin main v1.1.0
 ```
 

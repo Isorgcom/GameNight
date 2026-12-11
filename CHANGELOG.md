@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.47.1] - 2026-12-11
+
+### Fixed
+
+- **A firewall helper installed before the first ban now shows what the firewall already holds.** The app wrote its list for the helper only once something had been banned on the site, and the helper reports nothing until it has a list to read. On a server that already had bans in fail2ban, made by hand, the Banned Addresses page therefore said "nothing to copy yet" and never listed them under "In the firewall, not on this list", which is the step `fail2ban/README.md` tells you to start from. `ip_bans_export()` in `www/db.php` now writes an empty list as soon as a helper's status file is there, within five minutes of installing it or at once when the page is opened. A site with no helper still gets no files until its first ban. A helper that is already enforcing treats an empty list as a mass removal and holds it, so nothing is lifted by this.
+
 ## [v1.47.0] - 2026-12-11
 
 ### Added

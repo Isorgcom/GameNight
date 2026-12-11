@@ -3686,14 +3686,17 @@ function ip_bans_write_file(string $path, string $content): void {
  * Rewrite ip_bans.json and ip_bans.txt from the table. Call after every change.
  * Never called from db_init(): the entrypoint opens the database as root, and
  * these files must stay www-data's. An install that has never banned anything
- * gets no files.
+ * gets no files, unless a firewall helper is waiting for a list (its status
+ * file is there): given none it reports nothing, and the admin page could not
+ * show the bans the firewall already holds, which is the first thing a host
+ * with bans made by hand needs to see.
  */
 function ip_bans_export(): void {
     $dir  = dirname(DB_PATH);
     $json = $dir . '/ip_bans.json';
     $txt  = $dir . '/ip_bans.txt';
     $rows = ip_bans_active(true);
-    if (!$rows && !is_file($json) && !is_file($txt)) return;
+    if (!$rows && !is_file($json) && !is_file($txt) && !is_file($dir . '/ip_bans.status')) return;
     $n = []; $lines = [];
     foreach ($rows as $r) {
         if (ip_ban_protected((string)$r['cidr']) !== null) continue;
