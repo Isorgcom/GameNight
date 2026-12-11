@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.47.0] - 2026-12-11
+
 ### Added
 
 - **An admin can ban an address from the site, and see and edit what is banned.** Until now keeping a bot out meant signing in to the server and typing a fail2ban command, which is how every ban so far was made, the last of them on 2026-12-10 when the sign-up bot came back from a new range. **Site Settings → Banned Addresses** (`admin_bans.php`) is the list: add one address, a range such as `198.51.100.0/24`, or a pasted list of them, with a note and how long the ban lasts (until lifted, or 1, 7 or 30 days); edit the note and the expiry; lift a ban; ask whether an address is banned. Each ban shows how many requests it has turned away and when the last one was, and each address on the Logs tab now has a **Ban** link that opens the page with it filled in. A banned address gets "Access denied (address blocked)." in place of every page, the API and the Claude connector from its next request (`ip_ban_enforce()`, the last statement of `www/db.php`, reading a small file so that a refusal never opens the database). The page will not ban your own address, an address any admin signed in from in the last 30 days, this server's own networks or anything wider than /16, it asks first when a member has signed in from inside the range, and a change needs your own password once every 10 minutes. Operator notes: pictures and other plain files are served by Apache and are not covered unless the firewall helper below is installed; if a ban ever locks you out, `define('IP_BANS_DISABLED', true);` in `config/config.php` switches the list off within a few seconds.
