@@ -1,0 +1,16 @@
+# Installed as /etc/systemd/system/gamenight-bans.path, with @DB_DIR@ replaced
+# by the app's db directory (server-prep.sh does it; see fail2ban/README.md,
+# "The site's ban list").
+#
+# The app replaces ip_bans.txt by writing a new file and renaming it into
+# place, from inside its container. PathChanged sees that: the watch is on the
+# host's own directory, which the container's bind mount shares.
+[Unit]
+Description=GameNight: watch the site's ban list for changes
+
+[Path]
+PathChanged=@DB_DIR@/ip_bans.txt
+Unit=gamenight-bans.service
+
+[Install]
+WantedBy=multi-user.target

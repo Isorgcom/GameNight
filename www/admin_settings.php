@@ -2078,7 +2078,16 @@ $act = ($tab === 'activity') ? admin_activity_snapshot($db) : null;
                                     ? '<a href="/event_edit.php?id=' . $id . '">' . $m[0] . '</a>'
                                     : $m[0];
                             }, htmlspecialchars($a['action'])) ?></td>
-                        <td><?= htmlspecialchars($a['ip']) ?></td>
+                        <td style="white-space:nowrap"><?= htmlspecialchars((string)$a['ip']) ?><?php
+                            // A way to the Banned Addresses page for an address
+                            // that can be banned (v1.47.0). A link, never an
+                            // action: the ban is made, and confirmed, over there.
+                            $log_ip = (string)$a['ip'];
+                            if ($log_ip !== '' && ip_ban_match($log_ip) !== null): ?>
+                            <a href="/admin_bans.php" style="margin-left:.4rem;font-size:.75rem;font-weight:600;color:var(--fg-b91c1c, #b91c1c)">banned</a><?php
+                            elseif ($log_ip !== '' && ip_ban_protected($log_ip) === null): ?>
+                            <a href="/admin_bans.php?ip=<?= htmlspecialchars(rawurlencode($log_ip), ENT_QUOTES | ENT_SUBSTITUTE) ?>" style="margin-left:.4rem;font-size:.75rem;font-weight:600">Ban</a><?php
+                            endif; ?></td>
                     </tr>
                 <?php endforeach; ?>
                 </tbody>

@@ -81,11 +81,18 @@ fail2ban-client get npm-blacklist banip --with-time
 fail2ban-client set npm-blacklist unbanip 203.0.113.0/24
 ```
 
-The jail's `ignoreip` is the same private list as `npm-scan`'s, so a slip of the
-hand cannot ban the proxy's own networks; repeat your own address in a
-`jail.d/npm-blacklist.local` the same way. The list of what is banned lives on
-the host, not in this repository: `fail2ban-client status npm-blacklist` is the
-record.
+The jail's `ignoreip` is the same private list as `npm-scan`'s, but it does
+**not** protect you from a slip of the hand. fail2ban 1.0.2 consults `ignoreip`
+when a filter finds an address and when saved bans are put back after a
+restart, and nowhere else: `banip 172.16.0.0/12` is accepted, and it cuts the
+proxy off from every container on the host. (An earlier version of this page
+said otherwise.) Look twice at what you type, or ban from the site instead
+(next section), which refuses those ranges itself.
+
+Until v1.47.0 the list of what is banned lived only on the host, and
+`fail2ban-client status npm-blacklist` was the record. With the helper below
+installed and switched to enforce, the site's own list is the record and this
+jail is a copy of it.
 
 | File | Where it goes on the host |
 |---|---|
@@ -123,6 +130,133 @@ iptables -S DOCKER-USER        # must show -j f2b-npm-blacklist
 iptables -S f2b-npm-blacklist  # one DROP per ban
 ```
 
+## The site's ban list
+
+Since v1.47.0 an admin bans an address or a range on the site, under
+**Site Settings → Banned Addresses**. The application refuses those addresses
+itself, on every page and endpoint, with no help from this directory (see
+SECURITY.md, "Banned addresses"). What this directory adds is the firewall: a
+small script, run as root, that copies the site's list into `npm-blacklist`, so
+a banned address is dropped before it reaches the proxy, for every site on the
+host and for plain files the application never sees.
+
+The application runs in a container and cannot talk to fail2ban, so the two
+meet at two files in the app's `db/` directory:
+
+| File | Written by | Read by |
+|---|---|---|
+| `db/ip_bans.txt` | the app, on every change to the list | the helper |
+| `db/ip_bans.status` | the helper, on every run | the app, for the admin page |
+
+| File here | Where it goes on the host |
+|---|---|
+| `sync-bans.sh` | `/usr/local/sbin/gamenight-sync-bans` |
+| `systemd/gamenight-bans.service` | `/etc/systemd/system/gamenight-bans.service` |
+| `systemd/gamenight-bans.path` | `/etc/systemd/system/gamenight-bans.path`, with `@DB_DIR@` filled in |
+| `systemd/gamenight-bans.timer` | `/etc/systemd/system/gamenight-bans.timer` |
+
+`server-prep.sh` installs all four on a fresh host. On a host that already runs
+fail2ban, from the app's directory:
+
+```bash
+HERE=$(pwd)
+install -m 0755 fail2ban/sync-bans.sh /usr/local/sbin/gamenight-sync-bans
+install -d -m 0700 /var/lib/gamenight-bans "$HERE/.ip-bans-stage"
+printf 'GN_DB_DIR=%s/db\nGN_JAIL=npm-blacklist\nGN_MODE=observe\n' "$HERE" > /etc/default/gamenight-bans
+install -m 0644 fail2ban/systemd/gamenight-bans.service fail2ban/systemd/gamenight-bans.timer /etc/systemd/system/
+sed "s|@DB_DIR@|$HERE/db|" fail2ban/systemd/gamenight-bans.path > /etc/systemd/system/gamenight-bans.path
+systemctl daemon-reload
+systemctl enable --now gamenight-bans.path gamenight-bans.timer
+```
+
+The path unit starts the helper within a couple of seconds of a change to the
+list; the timer runs it every ten minutes regardless, which catches a ban
+lifted in fail2ban by hand and keeps the report on the admin page fresh (the
+page calls the firewall "not reporting" after 30 minutes of silence).
+
+### Observe first, then enforce
+
+The helper is installed in **observe** mode: it reads both lists, reports the
+difference to the admin page, and changes nothing. That is the safe way to
+bring a host that already has bans in `npm-blacklist` under the site's list,
+because once it enforces, **the site's list is the record**: a ban in the jail
+that the list does not hold is lifted.
+
+1. Open **Banned Addresses** on the site. Under "In the firewall, not on this
+   list" it shows the jail's entries. Press **Copy into the form**, add a note,
+   and ban them. If the page refuses one (a range wider than /16, say), stop
+   and decide what to do with it before going on.
+2. The line at the top of the page should now say the firewall already matches
+   the list. `gamenight-sync-bans --dry-run` (with the settings loaded, below)
+   should print `nothing to change`.
+3. Set `GN_MODE=enforce` in `/etc/default/gamenight-bans`, then
+   `systemctl start gamenight-bans`. `iptables -S f2b-npm-blacklist` must hold
+   the same DROP rules as before.
+4. Ban and lift a test address (`192.0.2.1`) on the page and watch it enter and
+   leave `fail2ban-client status npm-blacklist`.
+
+To run the helper by hand with the service's settings:
+
+```bash
+set -a; . /etc/default/gamenight-bans; set +a
+gamenight-sync-bans --dry-run     # what would change; touches nothing
+gamenight-sync-bans               # one run, as the service does it
+journalctl -u gamenight-bans -n 20
+cat "$GN_DB_DIR/ip_bans.status"
+```
+
+### What the helper will not do
+
+The list is written by the web server, and a web application is the part of a
+host most likely to be broken into, so the helper trusts nothing in it:
+
+- It copies the file once into a directory only root can reach and reads only
+  the copy. A symbolic link or a pipe left in the file's place changes nothing.
+- Every line must be a plain IPv4 range from /16 to /32 with no host bits set.
+  It must not touch loopback, the private networks (Docker's bridges are in
+  172.16/12), link-local, Tailscale's 100.64/10, or anything in
+  `/etc/gamenight-bans.allow`. The header, the count in the last line, the
+  number of entries (500) and the number of addresses covered in all (32 x /16)
+  are checked too. **One failure and nothing is changed**; the admin page shows
+  which line, never its text.
+- A run that would lift more than five bans, and more than half of what it
+  manages, is **held**: that is what an emptied list or a restored database
+  looks like. The admin page says so. If it is meant, run
+  `gamenight-sync-bans --force` by hand.
+- It only lifts what it could have banned. An IPv6 entry or a range wider than
+  /16 that you put in the jail by hand is counted, reported, and left alone.
+  (The site refuses IPv6 bans itself; the firewall side of IPv6 is not built.)
+- It writes its status into the web server's directory by building the file in
+  a root-only directory and renaming it into place, so a link planted there is
+  replaced, not followed.
+
+`/etc/gamenight-bans.allow` is yours: one address or range per line, `#` for
+comments. Put your own addresses in it, and any service this server must keep
+reaching (a mail relay with fixed addresses, for instance). A list that touches
+one of them is refused whole.
+
+### A firewall ban cuts both ways
+
+The rule that drops a banned address sits in `DOCKER-USER`, ahead of the rule
+that lets replies through. So the ban is not only "they cannot reach us": the
+containers on this host cannot get an answer from that address either. Ban a
+range that holds your mail relay, your SMS provider or a certificate authority
+and mail, texts or renewals to it fail. Ban hosting ranges that bots rent, not
+ranges that services you depend on live in. The site's own refusal (without
+this helper) has no such side effect.
+
+### Getting out of trouble
+
+```bash
+sed -i 's/^GN_MODE=.*/GN_MODE=observe/' /etc/default/gamenight-bans   # stop the helper changing anything
+fail2ban-client set npm-blacklist unbanip 203.0.113.0/24               # lift one ban from the firewall now
+systemctl stop gamenight-bans.path gamenight-bans.timer                # stop it running at all
+```
+
+If a ban on the site itself has locked an admin out, that is the application's
+list, not the firewall's: add `define('IP_BANS_DISABLED', true);` to
+`config/config.php`, sign in, fix the list, and take the line out again.
+
 ## What it does not cover
 
 - The proxy's fallback host (requests that name no configured host, typically
@@ -131,4 +265,7 @@ iptables -S f2b-npm-blacklist  # one DROP per ban
 - A scanner that paces itself under 20 misses per two minutes, or one that
   asks for pages that exist.
 - SSH. The host's `sshd` jail is separate, and SSH to gamenight.poker is over
-  Tailscale only.
+  Tailscale only. A ban in `DOCKER-USER` touches only traffic to and from
+  containers, so nothing on the Banned Addresses page can cut SSH off.
+- IPv6 at the firewall. The site refuses a banned IPv6 address itself; the
+  helper copies IPv4 only.

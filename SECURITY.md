@@ -484,7 +484,9 @@ every 403/404 line; `fail2ban-client status npm-scan` lists bans;
 `fail2ban-client set npm-scan unbanip <ip>` lifts one. A second jail,
 `npm-blacklist` (v1.21.4), reads no log and holds what an operator bans by hand
 with `fail2ban-client set npm-blacklist banip <ip-or-cidr>`, permanently and
-across restarts; the 2026-11-10 sign-up bot's six ranges are its first entries. Not covered: the proxy's
+across restarts; the 2026-11-10 sign-up bot's six ranges are its first entries.
+Since v1.47.0 that jail can be kept in step with the list an admin edits on the
+site (the next section, "Banned addresses"). Not covered: the proxy's
 fallback host (a different log format), a scanner pacing under the threshold,
 and requests for pages that exist.
 
@@ -503,6 +505,80 @@ triggered it. Delivery is the alert phone in Admin → Settings → General or,
 without one, each admin's preferred channel; the in-app inbox row always. When
 adding a guard: log the hit at `warning`, give the line a stable prefix, add the
 prefix to `SECURITY_ALERT_KINDS`, call `security_alert()`.
+
+## Banned addresses: the list an admin keeps, and the two places it is enforced (v1.47.0)
+
+Until this version a ban was a `fail2ban-client` command typed over ssh. An admin
+now keeps the list on **Site Settings → Banned Addresses** (`admin_bans.php`,
+`admin_bans_dl.php`, logic in `_ip_bans.php`), and it is enforced in the
+application on every install and, where the host runs the helper, in the
+firewall too.
+
+**The application refuses the address itself.** `ip_ban_enforce()` is the last
+statement of `db.php`, which every PHP entry point includes: pages, `*_dl.php`,
+`/api/v1`, `/api/v2`, `/mcp`, `/oauth/*`, the webhooks, `cron.php`, the phpadmin
+gate. It answers `403 Access denied (address blocked).` before a session or the
+database exists. Rules that keep it from becoming an outage:
+
+- **It reads a file, not the table.** `ip_bans_export()` writes
+  `ip_bans.json` beside the database after every change and from cron; the hook
+  reads that and nothing else. A refused request costs about a millisecond
+  instead of a database open and `db_init()`, and a request from an address
+  that is not banned pays one small file read.
+- **It fails open.** A missing, empty, oversized or unparsable file, a
+  `REMOTE_ADDR` that is not an address, or any exception, and the request goes
+  through. A broken list must never lock the site.
+- **This server's own callers cannot be banned, twice over.**
+  `IP_BAN_PROTECTED` (loopback, the private networks, link-local, 100.64/10,
+  multicast) is checked when a ban is saved, when the file is written, and
+  again on every request before refusing. The container's scheduler calls
+  `cron.php` from 127.0.0.1, and the WhatsApp container and a sister site reach
+  the app from the Docker bridge with no proxy header: a row forced into the
+  table for one of those ranges still refuses nobody.
+- **Not on the command line.** `PHP_SAPI === 'cli'` returns at once, so the
+  entrypoint's own `php -r` and the notification drain are never tested.
+- **The way back in** is `define('IP_BANS_DISABLED', true);` in `config.php`.
+- **Hits are counted in a file** (`ip_bans.hits`, capped at 256 KB between
+  folds) and added to the table by `ip_bans_fold_hits()`, so the refusal path
+  writes nothing to the database.
+
+**What an admin cannot ban:** their own address, a range holding it, an address
+any admin signed in from in the last 30 days, a protected range, anything
+wider than /16 (IPv4) or /32 (IPv6), and an entry a row already covers. Only a
+real sign-in (`login` in the activity log) counts as "an admin was here": a
+failed sign-in is logged without an account, so guessing at an admin's password
+does not make an address unbannable. Changes need `admin_reauth_required()`
+(the 10-minute password window from v1.37.0) and are logged at `warning`.
+
+**The range arithmetic is strict on purpose.** `ip_cidr_parse()` uses
+`inet_pton`, never `ip2long`: no zone ids, no brackets, no octal or short IPv4
+forms. An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) is unwrapped, so a ban
+and the client it is tested against are always the same family. A ban is
+stored in one spelling only (`ip_ban_normalize()`), which is what makes the
+`UNIQUE` column and the file lookup work.
+
+**Not covered:** static files. Apache serves `/uploads/…`, the stylesheet and
+the scripts without PHP, so a banned address can still fetch them. The
+firewall helper is what closes that.
+
+**The firewall helper trusts nothing the application writes.** The application
+is the part of the host most likely to be compromised, and the helper runs as
+root, so `fail2ban/sync-bans.sh` treats `db/ip_bans.txt` as hostile input: one
+copy into a root-only directory, a strict pattern per line, its own protected
+list plus a root-owned allow file, caps on entries and on addresses covered,
+and "one failure, change nothing". A large removal is held for a person. It
+never prints a refused line. Its status file goes back into the web server's
+directory by rename from a root-only directory, so a planted link is replaced,
+not followed; the application in turn reads that file as untrusted text
+(`ip_bans_firewall_status()`). Two facts that shaped it, both easy to get
+wrong: fail2ban 1.0.2 does **not** apply a jail's `ignoreip` to a `banip`
+given by hand, and a ban in `DOCKER-USER` also drops the replies to
+connections the containers themselves opened. The full account is in
+`fail2ban/README.md` under "The site's ban list".
+
+When adding an entry point: include `db.php` (directly or through `auth.php`)
+before doing any work, as every existing one does, and it is covered. A PHP
+file that includes nothing is not.
 
 ## CLOSED: CSP no longer allows inline script (v0.2079)
 

@@ -1,0 +1,26 @@
+# Installed as /etc/systemd/system/gamenight-bans.service
+# (see fail2ban/README.md, "The site's ban list").
+#
+# Runs fail2ban/sync-bans.sh once: it copies the list an admin keeps on the
+# site's Banned Addresses page into the npm-blacklist jail. Started by
+# gamenight-bans.path when the list changes and by gamenight-bans.timer every
+# ten minutes. Settings are in /etc/default/gamenight-bans.
+[Unit]
+Description=GameNight: copy the site's banned addresses into the fail2ban jail
+After=fail2ban.service docker.service
+Wants=fail2ban.service
+# Every change to the list starts this unit once. systemd's default start
+# limit (5 starts in 10 seconds) would then mark the path unit failed and it
+# would stop watching, so the limit is off; the two-second wait below is what
+# keeps a burst of changes from becoming a burst of runs.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/default/gamenight-bans
+ExecStartPre=/bin/sleep 2
+ExecStart=/usr/local/sbin/gamenight-sync-bans
+TimeoutStartSec=120
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
