@@ -2380,6 +2380,21 @@ JSON;
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )"); } catch (Exception $e) {}
     try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_share_attempts_event ON share_attempts(event_id, ip, created_at)"); } catch (Exception $e) {}
+    // Addresses and ranges an admin has banned (v1.47.0). This table is the
+    // record; a request is refused from the file ip_bans_export() writes, so a
+    // banned visitor never costs a database open (see ip_ban_enforce()).
+    // cidr is always normalised by ip_ban_normalize(): "203.0.113.0/24", a
+    // single address as /32 or /128. expires_at NULL = until someone lifts it.
+    try { $pdo->exec("CREATE TABLE IF NOT EXISTS ip_bans (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        cidr        TEXT    NOT NULL UNIQUE,
+        note        TEXT    NOT NULL DEFAULT '',
+        created_by  INTEGER,
+        created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+        expires_at  DATETIME,
+        hits        INTEGER NOT NULL DEFAULT 0,
+        last_hit_at DATETIME
+    )"); } catch (Exception $e) {}
     try { $pdo->exec("ALTER TABLE leagues ADD COLUMN slug TEXT"); } catch (Exception $e) {}
     try { $pdo->exec("ALTER TABLE leagues ADD COLUMN public_page INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
     try { $pdo->exec("ALTER TABLE leagues ADD COLUMN banner_path TEXT"); } catch (Exception $e) {}
@@ -3530,6 +3545,307 @@ function get_client_ip(): string {
     return $ip !== '' ? $ip : 'unknown';
 }
 
+// ── Banned addresses (v1.47.0) ───────────────────────────────────────────────
+// An admin bans an address or a range on admin_bans.php. The ip_bans table is
+// the record. Two files beside the database are rewritten from it on every
+// change and by cron, and a third is appended to:
+//   ip_bans.json  what ip_ban_enforce() reads on every request, so a banned
+//                 visitor is refused without the database being opened
+//   ip_bans.txt   what the host's firewall helper reads (fail2ban/sync-bans.sh)
+//   ip_bans.hits  one line per refused request, folded into the table's
+//                 hits / last_hit_at by ip_bans_fold_hits()
+// A fourth, ip_bans.status, is written BY that helper (as root) and only read
+// here, as untrusted text: ip_bans_firewall_status().
+
+/**
+ * Ranges a ban may never touch. The container's own scheduler calls cron.php
+ * from 127.0.0.1, the WhatsApp container and a sister site reach the app from
+ * the Docker bridge (172.16/12) with no proxy header, and 100.64/10 is how the
+ * operator gets in over Tailscale. Checked when a ban is saved AND again on
+ * every request, so a row put in the table by hand still refuses nobody here.
+ */
+const IP_BAN_PROTECTED = ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
+    '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/3', '::/127', 'fc00::/7', 'fe80::/10', 'ff00::/8'];
+/** The widest range that can be banned: /16 for IPv4, /32 for IPv6. */
+const IP_BAN_MIN_BITS_V4 = 16;
+const IP_BAN_MIN_BITS_V6 = 32;
+const IP_BAN_MAX_ROWS    = 500;
+/** What the firewall helper may report in ip_bans.status. */
+const IP_BAN_FW_RESULTS  = ['ok', 'observe', 'held', 'invalid', 'nolist', 'nofail2ban', 'nojail'];
+
+/** A packed address with everything after the first $bits bits zeroed. */
+function ip_mask(string $bin, int $bits): string {
+    $mask = str_repeat("\xff", intdiv($bits, 8));
+    if ($bits % 8) $mask .= chr((0xff << (8 - $bits % 8)) & 0xff);
+    return $bin & str_pad($mask, strlen($bin), "\0");
+}
+
+/**
+ * "203.0.113.7", "203.0.113.0/24", "2001:db8::/48" → [packed network (4 or 16
+ * bytes, host bits zeroed), prefix length], or null. Strict on purpose: no
+ * zone id, no brackets, no short or octal IPv4 forms (inet_pton refuses them;
+ * ip2long would not). An IPv4-mapped IPv6 address (::ffff:a.b.c.d) comes back
+ * as IPv4, so a ban and the client it is tested against are the same family.
+ */
+function ip_cidr_parse(string $s): ?array {
+    $s = trim($s);
+    if ($s === '' || strlen($s) > 49) return null;
+    $bits = null;
+    if (($p = strpos($s, '/')) !== false) {
+        $b = substr($s, $p + 1);
+        if (!preg_match('/^(0|[1-9]\d{0,2})$/D', $b)) return null;
+        $bits = (int)$b;
+        $s = substr($s, 0, $p);
+    }
+    if (!preg_match('/^[0-9A-Fa-f:.]{2,45}$/D', $s)) return null;
+    $bin = @inet_pton($s);
+    if ($bin === false) return null;
+    if (strlen($bin) === 16 && strncmp($bin, "\0\0\0\0\0\0\0\0\0\0\xff\xff", 12) === 0) {
+        if ($bits !== null && $bits < 96) return null;
+        $bin = substr($bin, 12);
+        if ($bits !== null) $bits -= 96;
+    }
+    $max = strlen($bin) * 8;
+    $bits ??= $max;
+    return $bits > $max ? null : [ip_mask($bin, $bits), $bits];
+}
+
+/** The one spelling a ban is stored under ("203.0.113.0/24", "203.0.113.7/32"), or null. */
+function ip_ban_normalize(string $in): ?string {
+    $c = ip_cidr_parse($in);
+    return $c ? inet_ntop($c[0]) . '/' . $c[1] : null;
+}
+
+/** A stored ban as a person writes it: a single address loses its /32 or /128. */
+function ip_ban_display(string $cidr): string {
+    return preg_replace('~^([0-9.]+)/32$|^([0-9a-f:]+)/128$~D', '$1$2', $cidr);
+}
+
+/** True when $inner (a parsed range or address) lies wholly inside $outer. */
+function ip_cidr_contains(array $outer, array $inner): bool {
+    return strlen($outer[0]) === strlen($inner[0]) && $outer[1] <= $inner[1] && ip_mask($inner[0], $outer[1]) === $outer[0];
+}
+
+function ip_cidr_overlaps(array $a, array $b): bool {
+    return ip_cidr_contains($a, $b) || ip_cidr_contains($b, $a);
+}
+
+/** Why this address or range may not be banned, or null when it may. */
+function ip_ban_protected(string $cidr): ?string {
+    $c = ip_cidr_parse($cidr);
+    if (!$c) return 'That is not an address or a range.';
+    $v4 = strlen($c[0]) === 4;
+    if ($c[1] < ($v4 ? IP_BAN_MIN_BITS_V4 : IP_BAN_MIN_BITS_V6)) {
+        return 'Too wide: the widest range that can be banned is ' . ($v4 ? '/' . IP_BAN_MIN_BITS_V4 : '/' . IP_BAN_MIN_BITS_V6) . '.';
+    }
+    foreach (IP_BAN_PROTECTED as $p) {
+        if (ip_cidr_overlaps($c, ip_cidr_parse($p))) return "It overlaps $p, which this server itself uses.";
+    }
+    return null;
+}
+
+/** The bans in force now, each with its parsed range under 'net'. One query per request. */
+function ip_bans_active(bool $refresh = false): array {
+    static $rows = null;
+    if ($rows !== null && !$refresh) return $rows;
+    $rows = [];
+    foreach (get_db()->query("SELECT id, cidr, note, expires_at FROM ip_bans
+                              WHERE expires_at IS NULL OR expires_at > datetime('now') ORDER BY id") as $r) {
+        $net = ip_cidr_parse((string)$r['cidr']);
+        if ($net) { $r['net'] = $net; $rows[] = $r; }
+    }
+    return $rows;
+}
+
+/** The ban in force that covers this address or range, or null. For the admin pages; a request is tested by ip_ban_enforce(). */
+function ip_ban_match(string $input): ?array {
+    $c = ip_cidr_parse($input);
+    if (!$c) return null;
+    foreach (ip_bans_active() as $r) {
+        if (ip_cidr_contains($r['net'], $c)) return $r;
+    }
+    return null;
+}
+
+/** Replace a file in one step (temp file, then rename), and not at all when nothing changed: the firewall helper is woken by a change. */
+function ip_bans_write_file(string $path, string $content): void {
+    if (is_file($path) && !is_link($path) && @file_get_contents($path) === $content) return;
+    $tmp = $path . '.' . bin2hex(random_bytes(4)) . '.tmp';
+    if (@file_put_contents($tmp, $content, LOCK_EX) !== strlen($content)) {
+        @unlink($tmp);
+        throw new RuntimeException('could not write ' . basename($path));
+    }
+    @chmod($tmp, 0644);
+    if (!@rename($tmp, $path)) {
+        @unlink($tmp);
+        throw new RuntimeException('could not replace ' . basename($path));
+    }
+}
+
+/**
+ * Rewrite ip_bans.json and ip_bans.txt from the table. Call after every change.
+ * Never called from db_init(): the entrypoint opens the database as root, and
+ * these files must stay www-data's. An install that has never banned anything
+ * gets no files.
+ */
+function ip_bans_export(): void {
+    $dir  = dirname(DB_PATH);
+    $json = $dir . '/ip_bans.json';
+    $txt  = $dir . '/ip_bans.txt';
+    $rows = ip_bans_active(true);
+    if (!$rows && !is_file($json) && !is_file($txt)) return;
+    $n = []; $lines = [];
+    foreach ($rows as $r) {
+        if (ip_ban_protected((string)$r['cidr']) !== null) continue;
+        [$bin, $bits] = $r['net'];
+        $exp = $r['expires_at'] ? (int)strtotime($r['expires_at'] . ' UTC') : 0;
+        // family (4 or 16 bytes) → prefix length → network in hex → [row id, expiry epoch or 0]
+        $n[strlen($bin)][$bits][bin2hex($bin)] = [(int)$r['id'], $exp];
+        if (strlen($bin) === 4) $lines[] = $r['cidr'];
+    }
+    ip_bans_write_file($json, json_encode(['v' => 1, 'n' => $n], JSON_FORCE_OBJECT));
+    // IPv4 only: the firewall helper does not handle IPv6. The trailer's count
+    // lets it tell a whole list from one cut short.
+    ip_bans_write_file($txt, "# gamenight-ip-bans 1\n" . ($lines ? implode("\n", $lines) . "\n" : '') . '# end ' . count($lines) . "\n");
+}
+
+/** Add the refusals logged since the last call to each ban's hits and last_hit_at. */
+function ip_bans_fold_hits(): void {
+    $f = dirname(DB_PATH) . '/ip_bans.hits';
+    if (!is_file($f) || is_link($f)) return;
+    $part = $f . '.' . bin2hex(random_bytes(4)) . '.fold';
+    if (!@rename($f, $part)) return;
+    $n = []; $last = [];
+    foreach (@file($part, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+        if (!preg_match('/^(\d{9,11}) (\d{1,9})$/D', $line, $m)) continue;
+        $id = (int)$m[2];
+        $n[$id] = ($n[$id] ?? 0) + 1;
+        $last[$id] = max($last[$id] ?? 0, (int)$m[1]);
+    }
+    @unlink($part);
+    if (!$n) return;
+    $q = get_db()->prepare("UPDATE ip_bans SET hits = hits + ?, last_hit_at = MAX(COALESCE(last_hit_at, ''), ?) WHERE id = ?");
+    foreach ($n as $id => $count) {
+        $q->bindValue(1, $count, PDO::PARAM_INT);
+        $q->bindValue(2, gmdate('Y-m-d H:i:s', $last[$id]));
+        $q->bindValue(3, $id, PDO::PARAM_INT);
+        $q->execute();
+    }
+}
+
+/** Upkeep, from cron and before the admin page lists anything: count refusals, drop bans whose time is up, rewrite the files. Returns how many expired. */
+function ip_bans_maintain(): int {
+    ip_bans_fold_hits();
+    $gone = (int)get_db()->exec("DELETE FROM ip_bans WHERE expires_at IS NOT NULL AND expires_at <= datetime('now')");
+    ip_bans_export();
+    return $gone;
+}
+
+/**
+ * What the host's firewall helper last reported, or null when there is no
+ * helper (or nothing readable from it). The file sits in a directory the web
+ * server can write, so every value is checked against a closed shape before it
+ * is believed, and 'in_step' is only true when the report is recent, was made
+ * in enforce mode, covers the list as it is on disk right now, left nothing
+ * still to add or lift, and found the firewall chain actually holding the rules.
+ */
+function ip_bans_firewall_status(): ?array {
+    $dir = dirname(DB_PATH);
+    $f   = $dir . '/ip_bans.status';
+    if (!is_file($f) || is_link($f)) return null;
+    $raw = @file_get_contents($f, false, null, 0, 65536);
+    if (!is_string($raw) || $raw === '') return null;
+    $s = ['time' => 0, 'mode' => '', 'result' => '', 'detail' => '', 'list_sha256' => '', 'listed' => 0,
+          'to_add' => 0, 'to_remove' => 0, 'added' => 0, 'removed' => 0, 'chain' => '', 'other' => 0, 'jail' => []];
+    foreach (explode("\n", $raw) as $line) {
+        if (!preg_match('/^([a-z_0-9]{1,16})=(.{0,120})$/D', $line, $m)) continue;
+        [, $k, $v] = $m;
+        switch ($k) {
+            case 'time': case 'listed': case 'to_add': case 'to_remove': case 'added': case 'removed': case 'other':
+                if (preg_match('/^\d{1,12}$/D', $v)) $s[$k] = (int)$v;
+                break;
+            case 'mode':
+                if ($v === 'observe' || $v === 'enforce') $s[$k] = $v;
+                break;
+            case 'result':
+                if (in_array($v, IP_BAN_FW_RESULTS, true)) $s[$k] = $v;
+                break;
+            case 'chain':
+                if (in_array($v, ['ok', 'missing', 'skipped'], true)) $s[$k] = $v;
+                break;
+            case 'detail':
+                if (preg_match('~^[A-Za-z0-9 .,:/-]{0,80}$~D', $v)) $s[$k] = $v;
+                break;
+            case 'list_sha256':
+                if (preg_match('/^[0-9a-f]{64}$/D', $v)) $s[$k] = $v;
+                break;
+            case 'jail':
+                if (count($s['jail']) < 1000 && ($c = ip_ban_normalize($v)) !== null) $s['jail'][] = $c;
+                break;
+        }
+    }
+    $now = time();
+    if ($s['time'] <= 0 || $s['time'] > $now + 300 || $s['result'] === '' || $s['mode'] === '') return null;
+    $s['age']   = max(0, $now - $s['time']);
+    $s['stale'] = $s['age'] > 1800;
+    $txt = $dir . '/ip_bans.txt';
+    $sha = is_file($txt) ? (string)@hash_file('sha256', $txt) : '';
+    $s['current'] = $sha !== '' && hash_equals($sha, $s['list_sha256']);
+    $s['in_step'] = !$s['stale'] && $s['mode'] === 'enforce' && $s['result'] === 'ok' && $s['current']
+                    && $s['to_add'] === 0 && $s['to_remove'] === 0
+                    && ($s['chain'] === 'ok' || $s['chain'] === 'skipped');
+    unset($s['list_sha256']);
+    return $s;
+}
+
+/**
+ * Refuse a banned address. Called once, as the last statement of this file, so
+ * it runs for every page, *_dl.php, /api, /mcp, /oauth, webhook and cron.php
+ * before a session or the database exists. Reads ip_bans.json and nothing
+ * else; anything wrong with that file lets the request through (a broken list
+ * must never lock the site). Not for the command line, and switched off by
+ * define('IP_BANS_DISABLED', true) in config.php, the way back in for an admin
+ * who has banned themselves. Static files are served by Apache and never get
+ * here: the firewall helper is what keeps a banned address off those.
+ */
+function ip_ban_enforce(): void {
+    if (PHP_SAPI === 'cli' || PHP_SAPI === 'phpdbg') return;
+    if (defined('IP_BANS_DISABLED') && IP_BANS_DISABLED) return;
+    try {
+        $dir = dirname(DB_PATH);
+        $raw = @file_get_contents($dir . '/ip_bans.json', false, null, 0, 262144);
+        if (!is_string($raw) || $raw === '') return;
+        $ip = ip_cidr_parse((string)($_SERVER['REMOTE_ADDR'] ?? ''));
+        if (!$ip || $ip[1] !== strlen($ip[0]) * 8) return;
+        $d    = json_decode($raw, true);
+        $sets = is_array($d) ? ($d['n'][strlen($ip[0])] ?? null) : null;
+        if (!is_array($sets)) return;
+        $hit = null;
+        $now = time();
+        foreach ($sets as $bits => $set) {
+            $bits = (int)$bits;
+            if ($bits < 1 || $bits > $ip[1] || !is_array($set)) continue;
+            $e = $set[bin2hex(ip_mask($ip[0], $bits))] ?? null;
+            if (is_array($e) && (empty($e[1]) || (int)$e[1] > $now)) { $hit = $e; break; }
+        }
+        if ($hit === null) return;
+        foreach (IP_BAN_PROTECTED as $p) {
+            if (ip_cidr_contains(ip_cidr_parse($p), $ip)) return;
+        }
+        // Counted in a file, not the database: this path opens no connection.
+        // Capped, so a flood cannot grow it without limit between two folds.
+        $h = $dir . '/ip_bans.hits';
+        if ((int)@filesize($h) < 262144) @file_put_contents($h, $now . ' ' . (int)($hit[0] ?? 0) . "\n", FILE_APPEND | LOCK_EX);
+    } catch (Throwable $e) {
+        return;
+    }
+    http_response_code(403);
+    header('Content-Type: text/plain; charset=utf-8');
+    header('Cache-Control: no-store');
+    // Worded apart from the admin gate's "Access denied." so the two can be told apart.
+    exit('Access denied (address blocked).');
+}
+
 /**
  * The style attribute of rich text: a short allowlist of presentation
  * properties with plain values. Anything that positions, layers, hides or
@@ -4575,3 +4891,8 @@ function user_active_poker_event_id(PDO $db, int $user_id, bool $is_admin = fals
     $r = $stmt->fetchColumn();
     return $r ? (int)$r : 0;
 }
+
+// The last statement of this file, on purpose: every web entry point includes
+// db.php, and everything above is defined by now. A banned address is refused
+// here, before a session or the database is touched ("Banned addresses" above).
+ip_ban_enforce();

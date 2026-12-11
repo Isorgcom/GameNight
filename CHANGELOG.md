@@ -11,6 +11,20 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.47.0] - 2026-12-11
+
+### Added
+
+- **An admin can ban an address from the site, and see and edit what is banned.** Until now keeping a bot out meant signing in to the server and typing a fail2ban command, which is how every ban so far was made, the last of them on 2026-12-10 when the sign-up bot came back from a new range. **Site Settings → Banned Addresses** (`admin_bans.php`) is the list: add one address, a range such as `198.51.100.0/24`, or a pasted list of them, with a note and how long the ban lasts (until lifted, or 1, 7 or 30 days); edit the note and the expiry; lift a ban; ask whether an address is banned. Each ban shows how many requests it has turned away and when the last one was, and each address on the Logs tab now has a **Ban** link that opens the page with it filled in. A banned address gets "Access denied (address blocked)." in place of every page, the API and the Claude connector from its next request (`ip_ban_enforce()`, the last statement of `www/db.php`, reading a small file so that a refusal never opens the database). The page will not ban your own address, an address any admin signed in from in the last 30 days, this server's own networks or anything wider than /16, it asks first when a member has signed in from inside the range, and a change needs your own password once every 10 minutes. Operator notes: pictures and other plain files are served by Apache and are not covered unless the firewall helper below is installed; if a ban ever locks you out, `define('IP_BANS_DISABLED', true);` in `config/config.php` switches the list off within a few seconds.
+
+### Fixed
+
+- **The fail2ban notes no longer say the ignore list protects a ban typed by hand.** `fail2ban/README.md` and the comment in `fail2ban/jail.d/npm-blacklist.conf` said that an address in a jail's `ignoreip` "cannot be banned even by hand", so a slip could not cut off the proxy's own networks. That is not how fail2ban 1.0.2 behaves: it consults `ignoreip` when a filter finds an address and when saved bans are restored after a restart, and never for `fail2ban-client set <jail> banip`. `banip 172.16.0.0/12` is accepted and cuts the proxy off from every container. Both files now say so. Nothing on a running server changes; the correction matters to anyone who was relying on that sentence.
+
+### Infrastructure
+
+- **The site's ban list can drive the server's firewall.** The app runs in a container and cannot talk to fail2ban, so it writes its list to `db/ip_bans.txt` and a small script on the host, `fail2ban/sync-bans.sh` (installed as `gamenight-sync-bans`, started by a systemd path unit on every change and by a timer every ten minutes), copies it into the `npm-blacklist` jail and reports back through `db/ip_bans.status`, which the Banned Addresses page shows as "Firewall: in step" or as what needs attention. The script runs as root and reads a file the web server wrote, so it treats that file as hostile: one copy into a root-only directory, a strict pattern for every line, its own list of ranges that may never be banned plus a root-owned `/etc/gamenight-bans.allow`, and one failure means nothing is changed. A removal of more than five bans and more than half the list is held until someone runs it with `--force`, because that is what a wiped or restored database looks like. Operator notes: `server-prep.sh` installs it on a new host and `fail2ban/README.md` ("The site's ban list") has the commands for an existing one; it starts in **observe** mode and changes nothing until `GN_MODE=enforce` is set in `/etc/default/gamenight-bans`, which is the moment to first copy the jail's existing bans into the page, since from then on the page is the record. A firewall ban also stops the containers reaching the banned address, so do not ban a range your mail or text provider uses. IPv6 bans are enforced by the site only.
+
 ## [v1.46.2] - 2026-12-11
 
 ### Security

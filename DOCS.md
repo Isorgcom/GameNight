@@ -19,6 +19,7 @@ A complete guide to setting up, configuring, and using Game Night — your self-
   - [SMS Configuration](#sms-configuration)
   - [WhatsApp Configuration](#whatsapp-configuration)
   - [Activity Logs](#activity-logs)
+  - [Banned Addresses](#banned-addresses)
   - [Connected Apps](#connected-apps)
 - [Calendar & Events](#calendar--events)
   - [Creating Events](#creating-events)
@@ -129,7 +130,7 @@ Make each with `openssl rand -hex 24`. After changing one, recreate the containe
 |------|---------|
 | `www/` | Web root (served by Apache) |
 | `config/config.php` | Database path configuration (gitignored) |
-| `db/` | SQLite database storage |
+| `db/` | SQLite database storage. Also `ip_bans.json`, `ip_bans.txt` and `ip_bans.hits`, written by the app for [Banned Addresses](#banned-addresses), and `ip_bans.status`, written by the firewall helper when one is installed |
 | `www/uploads/` | Uploaded images and banners |
 
 ### File Permissions
@@ -285,6 +286,20 @@ Configure the webhook URL in your Meta Business dashboard to point to `https://y
 ### Activity Logs
 
 View a chronological log of all actions: logins, event changes, RSVP updates, admin actions, and more. Use **Clear Logs** to wipe the history.
+
+### Banned Addresses
+
+**Site Settings → Banned Addresses** is the list of internet addresses the site turns away. An address on it gets "Access denied (address blocked)." in place of every page, including sign-up, sign-in, invite and RSVP links, the API and the Claude connector, from its very next request. It is meant for a bot that keeps coming back from the same place: the address shows in **Logs**, where each one has a **Ban** link that opens this page with it filled in.
+
+- **What to type.** One address (`203.0.113.7`), or a range written the way a network is: `198.51.100.0/24` covers 198.51.100.0 to 198.51.100.255. Several at once is fine, separated by spaces, commas or new lines. The tick box turns a single address into the /24 around it, for a bot that hops between neighbouring addresses. The widest range allowed is /16.
+- **How long.** Until you lift it, or 1, 7 or 30 days. An expired ban leaves the list by itself.
+- **What is refused.** Your own address, an address any admin signed in from in the last 30 days, and this server's own networks can never be banned. If a member has signed in from inside what you are about to ban, the page names them and asks first: a range can hold real people who use the same provider as the bot.
+- **Your password.** Adding, editing or lifting a ban asks for your own password, at most once every 10 minutes.
+- **The list.** Each ban shows its note, who added it and when, when it ends, how many requests it has turned away, and when the last one was. **Edit** changes the note and the expiry; **Lift** removes the ban at once. **Is this address banned?** answers for any address, naming the range that covers it.
+- **What it does not cover.** Pictures and other plain files are served by the web server without the application being asked, so a banned address can still fetch those. A server that runs the firewall helper drops them as well (below).
+- **Locked out?** Add `define('IP_BANS_DISABLED', true);` to `config/config.php`. Within a few seconds the list stops being applied; sign in, fix it, and take the line out.
+
+**With a firewall.** On a server set up with `server-prep.sh`, a small helper copies this list into the `npm-blacklist` fail2ban jail, so a banned address is dropped by the firewall before it reaches the site at all, for every site on that server. The page then shows a line at the top: green when the firewall is in step, blue while the helper is only watching, amber when something needs you. Bans made in fail2ban by hand before this existed appear under **In the firewall, not on this list**, with a button to copy them in, because once the helper enforces, this page is the record and a ban it does not hold is lifted. A firewall ban also cuts the other way: the server cannot reach a banned address either, so do not ban the ranges your mail or text provider lives in. Setting the helper up, and what it refuses to do, is in `fail2ban/README.md` under "The site's ban list". Without the helper nothing is missing: the site still refuses the address itself.
 
 ### Connected Apps
 

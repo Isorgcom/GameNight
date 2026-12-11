@@ -58,10 +58,20 @@ install -m 0644 "$HERE/fail2ban/jail.d/npm-scan.conf"   /etc/fail2ban/jail.d/npm
 install -m 0644 "$HERE/fail2ban/filter.d/npm-blacklist.conf" /etc/fail2ban/filter.d/npm-blacklist.conf
 install -m 0644 "$HERE/fail2ban/jail.d/npm-blacklist.conf"   /etc/fail2ban/jail.d/npm-blacklist.conf
 install -D -m 0644 "$HERE/fail2ban/systemd/after-docker.conf" /etc/systemd/system/fail2ban.service.d/after-docker.conf
+# The helper that copies the site's Banned Addresses list into npm-blacklist
+# (fail2ban/README.md, "The site's ban list"). It starts in observe mode: it
+# reports to the admin page and changes nothing until GN_MODE=enforce is set.
+install -m 0755 "$HERE/fail2ban/sync-bans.sh" /usr/local/sbin/gamenight-sync-bans
+install -d -m 0700 /var/lib/gamenight-bans "$HERE/.ip-bans-stage"
+[ -f /etc/default/gamenight-bans ] || printf 'GN_DB_DIR=%s/db\nGN_JAIL=npm-blacklist\nGN_MODE=observe\n' "$HERE" > /etc/default/gamenight-bans
+install -m 0644 "$HERE/fail2ban/systemd/gamenight-bans.service" "$HERE/fail2ban/systemd/gamenight-bans.timer" /etc/systemd/system/
+sed "s|@DB_DIR@|$HERE/db|" "$HERE/fail2ban/systemd/gamenight-bans.path" > /etc/systemd/system/gamenight-bans.path
 systemctl daemon-reload
 systemctl enable --now fail2ban
 fail2ban-client reload
+systemctl enable --now gamenight-bans.path gamenight-bans.timer
 echo "fail2ban jails npm-scan and npm-blacklist running (add your own address: see fail2ban/README.md)."
+echo "Banned Addresses helper installed in observe mode (fail2ban/README.md, \"The site's ban list\")."
 
 SERVER_IP=$(curl -4 -sf https://ifconfig.me || hostname -I | awk '{print $1}')
 echo ""

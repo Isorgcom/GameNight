@@ -262,6 +262,11 @@ try { $pruned += $db->exec("DELETE FROM finaltable_deliveries WHERE received_at 
 try { $db->exec("UPDATE user_contacts SET linked_user_id = NULL
                  WHERE linked_user_id IS NOT NULL AND linked_user_id NOT IN (SELECT id FROM users)"); } catch (Exception $e) {}
 
+// Banned addresses (v1.47.0): drop the bans whose time is up, count the
+// requests turned away since the last run, and rewrite the two files the ban
+// is enforced from (ip_ban_enforce() and the host's firewall helper read them).
+try { $pruned += ip_bans_maintain(); } catch (Throwable $e) { error_log('GameNight cron: banned-address upkeep failed: ' . $e->getMessage()); }
+
 // Short links: older than 90 days
 $pruned += $db->exec("DELETE FROM short_links WHERE created_at < datetime('now', '-90 days')");
 

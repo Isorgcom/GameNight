@@ -1,0 +1,17 @@
+# Installed as /etc/systemd/system/gamenight-bans.timer
+# (see fail2ban/README.md, "The site's ban list").
+#
+# The safety net under gamenight-bans.path: a change that landed while a run
+# was in progress, a ban someone lifted in fail2ban by hand, a reboot. It also
+# keeps the report on the admin page fresh; the page calls the firewall
+# "not reporting" after 30 minutes of silence.
+[Unit]
+Description=GameNight: re-check the ban list against the firewall every ten minutes
+
+[Timer]
+OnBootSec=3min
+OnCalendar=*:0/10
+Unit=gamenight-bans.service
+
+[Install]
+WantedBy=timers.target

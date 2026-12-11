@@ -272,6 +272,11 @@ The single big admin console — `?tab=NAME`. Most legacy admin URLs redirect he
 Registers the external apps that may sign people in with their account here (see `connect.php`): slug (the token audience), name, base URL (the only origin a token is ever returned to), enable / disable / remove. Shows the public signing key, the key id and a ready-to-paste `.env` snippet for FinalTable, and can regenerate the keypair (every app must then be re-paired). The public key is also served at `GET /api/v1/sso`, no API key needed. Also holds each app's **game key** (`sso_apps.api_key`, encrypted with `encrypt_value()`, rendered only as set / not set) with a **Test** that probes the app through `finaltable_probe()`; the key is what `finaltable_dl.php` sends to make and drive a game there.
 - **Linked from:** Site Settings tab strip (`_admin_tabs.php`)
 
+### `www/admin_bans.php`: Banned Addresses  · **ADMIN**
+The list of addresses and ranges the site turns away. Add one or several (a pasted list splits on spaces, commas and new lines; a tick box widens a single address to its /24), with a note and how long the ban lasts; edit the note and expiry; lift a ban; ask whether an address is banned. Shows how many requests each ban has turned away and when the last one was. Refuses your own address, any address an admin signed in from in the last 30 days, this server's own networks and anything wider than /16, and asks first when a member has signed in from inside the range. A change needs the admin's own password once every 10 minutes. On a server running the firewall helper (`fail2ban/sync-bans.sh`) a line at the top says whether the firewall is in step, and the firewall's own entries that the list does not hold can be copied into the form. `?ip=` prefills the form (the Logs tab links here).
+- **AJAX:** `admin_bans_dl.php`
+- **Linked from:** Site Settings tab strip (`_admin_tabs.php`); the **Ban** link beside an address on the Logs tab
+
 ### `www/users.php` — Legacy Users  · **REDIR**
 Redirects to `admin_settings.php?tab=users`.
 
@@ -341,6 +346,7 @@ These are POST-only AJAX backends — they have no HTML view of their own. Liste
 | `timer_dl.php` | `timer.php`, `timer_classic.php` |
 | `timer_layouts_dl.php` | `timer.php`, `timer_layouts.php` |
 | `admin_settings_dl.php` | `admin_settings.php` |
+| `admin_bans_dl.php` | `admin_bans.php`: `list`, `check`, `add`, `update`, `delete`. The three that change the list need the admin's password within the last 10 minutes and answer `{"reauth":true}` until it is sent. |
 | `finaltable_dl.php` | `event.php` (the *Played online* panel): `setup`, `start`, `pause`, `resume`, `cancel`, `remove` (POST, managers), `state` (GET, anyone who can see the event). `setup` also takes `bots` (0-40) from an admin, with no control in the UI, for trying a game out. |
 
 ---
@@ -352,6 +358,7 @@ These are POST-only AJAX backends — they have no HTML view of their own. Liste
 - `www/_footer.php` — footer partial
 - `www/_poker_helpers.php` — chip-pool / payout math used by checkin & timer
 - `www/_finaltable.php` — the FinalTable client (`finaltable_request()`, bearer key, 8 s, no redirects), the catalog of games it plays (`finaltable_catalog()`, and `finaltable_game_of()` for the game and betting an event's table plays), the roster and setup preview the event page and `finaltable_dl.php` share, and `finaltable_apply_event()` for the receiver
+- `www/_ip_bans.php`: the admin side of Banned Addresses, shared by `admin_bans.php` and `admin_bans_dl.php`: the rows and the firewall line as the page shows them, and add / edit / lift with every refusal rule. The list's own machinery (the `ip_bans` table, the range arithmetic, the files a ban is enforced from, and `ip_ban_enforce()`, called as the last statement of `db.php`) is in `db.php` under "Banned addresses".
 - `www/auth.php` — `require_login()`, `current_user()`, security headers, CSRF
 - `www/db.php` — schema, migrations, all DB helpers
 - `www/mail.php` — PHPMailer wrapper
