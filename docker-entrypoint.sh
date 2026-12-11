@@ -32,23 +32,39 @@ fetch_pinned() {
     fetch_verified "$1" "$2.new" "$3" && mv "$2.new" "$2"
 }
 
-if [ ! -f "$VENDOR/phpmailer/PHPMailer.php" ]; then
-    echo "[entrypoint] Downloading PHPMailer 7.0.2..."
+# PHPMailer: fetched when missing OR when the pinned version changes (the
+# .version marker), the same way as Jodit below. Until 1.46.2 it was fetched
+# only when missing, so a version bump here never reached an install that
+# already had a copy, and a security release could not be shipped. All three
+# files are downloaded beside the live ones and swapped in only when every one
+# arrived and matched its hash, so a failed download never leaves a mixed set.
+PHPMAILER_VERSION="7.5.0"
+if [ ! -f "$VENDOR/phpmailer/PHPMailer.php" ] || [ "$(cat "$VENDOR/phpmailer/.version" 2>/dev/null)" != "$PHPMAILER_VERSION" ]; then
+    echo "[entrypoint] Downloading PHPMailer $PHPMAILER_VERSION..."
     mkdir -p "$VENDOR/phpmailer"
-    fetch_pinned https://raw.githubusercontent.com/PHPMailer/PHPMailer/v7.0.2/src/Exception.php "$VENDOR/phpmailer/Exception.php" 22ab858ae438d98f58f41f38ad2191d1b0d59570aebea0463a7948cfae1021b7 || true
-    fetch_pinned https://raw.githubusercontent.com/PHPMailer/PHPMailer/v7.0.2/src/PHPMailer.php "$VENDOR/phpmailer/PHPMailer.php" 01038c4104554fe7fdb958eb4653883c5cf93af76a3c8797794001c35c1bf553 || true
-    fetch_pinned https://raw.githubusercontent.com/PHPMailer/PHPMailer/v7.0.2/src/SMTP.php "$VENDOR/phpmailer/SMTP.php" f7c8210e4047871f9f0b0639d7387d5574738fb9984f744d58d85378da77c68e || true
+    PHPMAILER_SRC="https://raw.githubusercontent.com/PHPMailer/PHPMailer/v${PHPMAILER_VERSION}/src"
+    if fetch_verified "$PHPMAILER_SRC/Exception.php" "$VENDOR/phpmailer/Exception.php.new" 22ab858ae438d98f58f41f38ad2191d1b0d59570aebea0463a7948cfae1021b7 \
+    && fetch_verified "$PHPMAILER_SRC/PHPMailer.php" "$VENDOR/phpmailer/PHPMailer.php.new" 0c2bc61099d9d2716dc39727f0b13172c124911b2cb93b1e3e0e5293ab190aa3 \
+    && fetch_verified "$PHPMAILER_SRC/SMTP.php"      "$VENDOR/phpmailer/SMTP.php.new"      69d1a11019ba0d4d43d3715dedb6818dbefbfb8b52a88933b784e045a6a2d121; then
+        mv "$VENDOR/phpmailer/Exception.php.new" "$VENDOR/phpmailer/Exception.php"
+        mv "$VENDOR/phpmailer/PHPMailer.php.new" "$VENDOR/phpmailer/PHPMailer.php"
+        mv "$VENDOR/phpmailer/SMTP.php.new"      "$VENDOR/phpmailer/SMTP.php"
+        echo "$PHPMAILER_VERSION" > "$VENDOR/phpmailer/.version"
+    else
+        echo "[entrypoint] WARNING: PHPMailer $PHPMAILER_VERSION download failed; an existing copy is kept."
+        rm -f "$VENDOR/phpmailer/Exception.php.new" "$VENDOR/phpmailer/PHPMailer.php.new" "$VENDOR/phpmailer/SMTP.php.new"
+    fi
 fi
 
 # Jodit: fetched when missing OR when the pinned version changes (the .version
 # marker), so a bump here reaches an install whose vendor copy already exists.
 # Downloaded beside the live files and swapped in only when both parts arrived.
-JODIT_VERSION="4.18.10"
+JODIT_VERSION="4.22.0"
 if [ ! -f "$VENDOR/jodit/jodit.min.js" ] || [ "$(cat "$VENDOR/jodit/.version" 2>/dev/null)" != "$JODIT_VERSION" ]; then
     echo "[entrypoint] Downloading Jodit $JODIT_VERSION..."
     mkdir -p "$VENDOR/jodit"
-    if fetch_verified "https://cdn.jsdelivr.net/npm/jodit@${JODIT_VERSION}/es2021/jodit.min.js"  "$VENDOR/jodit/jodit.min.js.new"  06223c1281f1cd5539b06bb61dbe4362363159f490f1ff66801fc0f72f5ea281 \
-    && fetch_verified "https://cdn.jsdelivr.net/npm/jodit@${JODIT_VERSION}/es2021/jodit.min.css" "$VENDOR/jodit/jodit.min.css.new" d9ba17faee055dfae5f2aad40e3b6c3d154aa8084a187dbbc33d15114531070f; then
+    if fetch_verified "https://cdn.jsdelivr.net/npm/jodit@${JODIT_VERSION}/es2021/jodit.min.js"  "$VENDOR/jodit/jodit.min.js.new"  1d41eabc550ca0f8e930c6883a5e52a0d8914644993d338ee00b7eec5df9a634 \
+    && fetch_verified "https://cdn.jsdelivr.net/npm/jodit@${JODIT_VERSION}/es2021/jodit.min.css" "$VENDOR/jodit/jodit.min.css.new" 92b37d539f70e95b91e26bd05d3b0451a510b3b40dcc74309bd23ad45443fce7; then
         mv "$VENDOR/jodit/jodit.min.js.new" "$VENDOR/jodit/jodit.min.js"
         mv "$VENDOR/jodit/jodit.min.css.new" "$VENDOR/jodit/jodit.min.css"
         echo "$JODIT_VERSION" > "$VENDOR/jodit/.version"

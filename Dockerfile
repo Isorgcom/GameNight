@@ -1,8 +1,20 @@
 FROM php:8.5-apache
 
-# Build and install latest SQLite from source
-RUN apt-get update && apt-get install -y gcc make unzip && rm -rf /var/lib/apt/lists/*
+# Bring the base image's own Debian packages (OpenSSL, glibc, Kerberos...) up
+# to date, then add the tools the SQLite build below needs. The php image is
+# rebuilt upstream only every few weeks, so without the upgrade a fresh build
+# still ships libraries that already have published security fixes (18 of them
+# on 2026-12-09). Docker caches this layer: a plain `docker compose up -d
+# --build` later reuses it and installs nothing new, so to pick up OS patches
+# rebuild with `docker compose build --pull --no-cache` first. A changed
+# config file keeps the image's copy (--force-confold) instead of stopping the
+# build on a question nobody can answer.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade \
+    && apt-get install -y gcc make unzip \
+    && rm -rf /var/lib/apt/lists/*
 
+# Build and install latest SQLite from source
 RUN curl -fsSL https://www.sqlite.org/2026/sqlite-autoconf-3510300.tar.gz -o /tmp/sqlite.tar.gz \
     && tar -xzf /tmp/sqlite.tar.gz -C /tmp \
     && cd /tmp/sqlite-autoconf-3510300 \

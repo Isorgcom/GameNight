@@ -11,6 +11,14 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.46.2] - 2026-12-11
+
+### Security
+
+- **The mail library and the rich text editor move to releases that close published security holes.** PHPMailer goes from 7.0.2 to 7.5.0 and Jodit from 4.18.10 to 4.22.0. PHPMailer 7.4.0 (2026-12-04) answered a batch of advisories: extra mail headers injected through an attachment's type, the priority field or the DKIM settings, a slow pattern in `html2text()`, an international domain encoded wrongly when the character set is left at its default, text sent before TLS starts being read as part of the encrypted session, and an attachment file name whose backslash was not escaped. Game Night sets UTF-8, passes no attachment type, sets no priority, signs nothing with DKIM and never calls `html2text()`, so most of those had nothing to hold on to; the file name fix does apply, because a host's PDF goes out under the name the host gave it. Jodit 4.19.11 and 4.19.14 fixed a script injection through an SVG animation that rewrites a link into a `javascript:` address (rated high), a paste that could freeze the editor, and a prototype pollution through a language pack. Saved editor content is already cut down to a fixed tag list by `sanitize_html()` and the content security policy refuses `javascript:` links and inline handlers, which limited what either could do here; the update stops relying on that. `docker-entrypoint.sh` now fetches PHPMailer the way it fetches Jodit: whenever the pinned version changes (a `.version` marker beside the files), not only when the files are missing, with all three files checked against their hashes and swapped in together. Until now a version bump in the entrypoint never reached an install that already had a copy, which is why the site was still on a release from January. Operator note: the new versions arrive when the container starts with the new entrypoint, so this release needs a rebuild (`docker compose up -d --build`); the log line to look for is `[entrypoint] Downloading PHPMailer 7.5.0...`.
+
+- **The app container's own operating system packages are patched when the image is built.** The image is built on `php:8.5-apache`, which is rebuilt upstream only every few weeks, and Debian's security fixes pile up in between: on 2026-12-09 the running container was 18 packages behind, among them OpenSSL (3.5.7 to 3.5.10), glibc, Kerberos and zstd. The first step of the `Dockerfile` now runs `apt-get upgrade` before it installs the build tools, keeping the image's own copy of any changed configuration file. Operator note: Docker caches that step, so an ordinary `docker compose up -d --build` reuses it and installs nothing new. To pick up later OS patches run `docker compose build --pull --no-cache` and then `docker compose up -d`.
+
 ## [v1.46.1] - 2026-12-01
 
 ### Fixed
