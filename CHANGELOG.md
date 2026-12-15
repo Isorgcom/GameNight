@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.49.0] - 2026-12-15
+
 ### Added
 
 - **A host can take someone out of an event chat, and a person added by hand follows the guest list once they are going.** An event's chat is the host and everyone who is going, kept in step with the guest list, and the host can also add a person by hand. That person then stayed for good: the list never touched them, only they could leave, and the host had no way to take them out. So a host who added a guest to the chat by hand, and later took that guest off the event, found them still getting every message. Two changes. Whoever runs the event now sees **Remove** beside each person who was added by hand, on the line that lists the chat's members, and it asks before it acts. And a person added by hand who is going is treated like everyone else from then on: take them off the event or change their RSVP and they leave the chat. A guest who is in the chat because they are going cannot be removed this way, since the list would put them straight back; they leave by the guest list. An ordinary group is unchanged: nobody is in charge of it and people leave it themselves. `remove_member` in `www/messages_dl.php`, `removeMember()` and the members line in `www/message_thread.php`, `dm_sync_event_chat()` in `www/_dm.php`.
