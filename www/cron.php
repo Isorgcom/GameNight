@@ -144,9 +144,11 @@ try {
 }
 
 // ── 2d. Unseen direct-message alerts ─────────────────────────────────────────
-// DM sends only write the in-app bell; email/SMS goes out here, and only for
-// messages still unread 10+ minutes later (see dm_alert_drain in _dm.php).
-// Anyone who read the message on the site never gets an email or text.
+// A DM send writes the in-app bell and starts the background drain, which
+// emails or texts whoever is not looking at the conversation (dm_alert_drain
+// in _dm.php). This is the same call as the safety net: it catches a drain
+// that never started, a message left unread by someone who was watching, and
+// the next alert once the 30-minute floor has passed.
 if ($notifications_on && !$drain_paused) {
     try {
         require_once __DIR__ . '/sms.php';

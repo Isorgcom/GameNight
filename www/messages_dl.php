@@ -106,7 +106,11 @@ switch ($action) {
         $db->prepare('UPDATE dm_participants SET last_read_msg_id = ? WHERE conversation_id = ? AND user_id = ?')
            ->execute([$msg_id, (int)$conv['id'], $uid]);
 
-        dm_notify($db, $conv, $current, $body);
+        // The bell and the browser push are written now. The email or text goes
+        // out from the background drain a moment later (dm_alert_drain() in
+        // cron_drain.php), and only when someone is not looking at this
+        // conversation; the 5-minute cron sweep covers a drain that never ran.
+        if (dm_notify($db, $conv, $current, $body) > 0) drain_queue_async();
         ok(['id' => $msg_id, 'conv_id' => (int)$conv['id'], 'attachments' => pictures_urls($names, DM_UPLOAD_URL)]);
     }
 
@@ -214,6 +218,37 @@ switch ($action) {
             $ins->execute([(int)$conv['id'], $mid, $tailId, $tailId]);
         }
         ok(['conv_id' => (int)$conv['id']]);
+    }
+
+    // The host takes out of an event chat someone who was added to it by hand.
+    // Until this existed a hand-added member could only leave by themselves.
+    // Everyone else is in the chat through the event (going, or helping run
+    // it) and leaves it there, so this refuses them rather than removing a
+    // member the next sync would put straight back.
+    case 'remove_member': {
+        [$conv, $other] = resolve_target($db, $current, $uid);
+        if (!$conv || !dm_participant($db, (int)$conv['id'], $uid)) fail('Unknown conversation.', 404);
+        if (empty($conv['event_id']) || !dm_event_chat_event_exists($db, (int)$conv['event_id'])) {
+            fail('Nobody is in charge of a group: people leave it themselves.');
+        }
+        if (!can_manage_event($db, (int)$conv['event_id'], $uid, $current['role'] === 'admin')) {
+            fail('Only the event host can remove people from an event chat.', 403);
+        }
+        $mid = (int)($_POST['member_id'] ?? 0);
+        if ($mid === $uid) fail('Use Leave chat to leave it yourself.');
+        $m = $mid > 0 ? dm_participant($db, (int)$conv['id'], $mid) : null;
+        if (!$m) fail('They are not in this chat.', 404);
+        if (empty($m['manual_add'])) {
+            fail('They are in this chat through the event: they are going, or they help run it. Take them off the guest list or change their RSVP and they leave the chat.');
+        }
+        $db->prepare('DELETE FROM dm_participants WHERE conversation_id = ? AND user_id = ?')
+           ->execute([(int)$conv['id'], $mid]);
+        // Their bell rows for this chat point at a page they can no longer open.
+        $db->prepare("UPDATE user_notifications SET is_read = 1
+                      WHERE user_id = ? AND notify_type = 'dm' AND is_read = 0 AND link = ?")
+           ->execute([$mid, '/message_thread.php?conv=' . (int)$conv['id']]);
+        db_log_activity($uid, 'removed user id: ' . $mid . ' from the chat of event id: ' . (int)$conv['event_id']);
+        ok();
     }
 
     case 'since': {

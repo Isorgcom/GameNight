@@ -619,14 +619,25 @@ function gn_event_duplicate(PDO $db, array $actor, int $event_id, array $body): 
     if ($e = gn_event_end_before_start($actor, $in)) return $e;
     if ($in['visibility'] === 'public' && !$actor['is_admin']) $in['visibility'] = !empty($in['league_id']) ? 'league' : 'invitees_only';
 
-    $is = $db->prepare("SELECT username, phone, email, event_role FROM event_invites
-                        WHERE event_id = ? AND occurrence_date IS NULL AND COALESCE(approval_status, 'approved') <> 'denied'
-                        ORDER BY COALESCE(sort_order, 999999), username");
+    // A guest with an account goes onto the copy under the account's own
+    // name. For nearly every row that IS the row's name; the exception is a
+    // row tied to an account by a proven phone or email under the name the
+    // host typed (claim_verified_invites(), auth.php). The copy is a new event
+    // whose guests are resolved from their names, and such a row holds no
+    // address any more, so under its typed name it would reach nobody.
+    $is = $db->prepare("SELECT COALESCE(u.username, ei.username) AS username, ei.phone, ei.email, ei.event_role
+                        FROM event_invites ei LEFT JOIN users u ON u.id = ei.user_id
+                        WHERE ei.event_id = ? AND ei.occurrence_date IS NULL AND COALESCE(ei.approval_status, 'approved') <> 'denied'
+                        ORDER BY COALESCE(ei.sort_order, 999999), ei.username");
     $is->execute([$event_id]);
-    foreach ($is->fetchAll(PDO::FETCH_ASSOC) as $i => $r) {
+    $seen = []; $n = 0;
+    foreach ($is->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $key = strtolower((string)$r['username']);
+        if (isset($seen[$key])) continue;      // one account, two rows on the original
+        $seen[$key] = true;
         $in['invite_username'][] = (string)$r['username']; $in['invite_email'][] = (string)($r['email'] ?? '');
         $in['invite_phone'][] = (string)($r['phone'] ?? ''); $in['invite_rsvp'][] = '';
-        $in['invite_role'][] = (string)($r['event_role'] ?: 'invitee'); $in['invite_sort_order'][] = $i + 1;
+        $in['invite_role'][] = (string)($r['event_role'] ?: 'invitee'); $in['invite_sort_order'][] = ++$n;
     }
     $db->beginTransaction();
     try {
@@ -763,6 +774,12 @@ function gn_invites_add(PDO $db, array $actor, int $event_id, array $body): arra
     $ex = $db->prepare('SELECT LOWER(username) FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL');
     $ex->execute([$event_id]);
     $already = array_flip($ex->fetchAll(PDO::FETCH_COLUMN));
+    // Accounts already on the event, whatever name their row carries: a guest
+    // tied to an account under the name the host typed (claim_verified_invites(),
+    // auth.php) must not get a second row under the account's own name.
+    $exU = $db->prepare('SELECT user_id FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND user_id IS NOT NULL');
+    $exU->execute([$event_id]);
+    $alreadyUid = array_flip(array_map('intval', $exU->fetchAll(PDO::FETCH_COLUMN)));
     if (count($already) + count($g['rows']) > MAX_INVITEES_PER_EVENT) {
         return gn_err('too_many_guests', 'That would put more than ' . MAX_INVITEES_PER_EVENT . ' guests on the event.', 400);
     }
@@ -784,6 +801,8 @@ function gn_invites_add(PDO $db, array $actor, int $event_id, array $body): arra
             // a typed-in name for someone with no account stays unlinked.
             $acct->execute([$canon]);
             $u = $acct->fetch(PDO::FETCH_ASSOC) ?: null;
+            if ($u && isset($alreadyUid[(int)$u['id']])) { $skipped[] = $canon; continue; }
+            if ($u) $alreadyUid[(int)$u['id']] = true;
             // A guest with an account is reached through it: the row keeps no email
             // or phone (v1.35.0), never a copy of the account's own.
             $phone_raw = $u ? '' : $phone;

@@ -7,7 +7,8 @@
  *                       higher id; other members keep everything
  *   last_read_msg_id  — my read pointer (replaces dm_messages.read_at)
  *   last_seen_at      — presence heartbeat (thread open / 4s poll)
- *   last_alert_at     — when the cron sweep last emailed/texted me
+ *   last_alert_at     — when I was last emailed/texted about this conversation
+ *   last_alert_msg_id — the newest message that alert was about
  *
  * Who can START a 1:1 (dm_can_initiate) / be ADDED to a group:
  *   - the one starting it is an admin (an admin can reach anyone). Being an
@@ -234,6 +235,13 @@ function dm_event_chat_get_or_create(PDO $db, array $event): array {
  * out, back to yes and you're in. New members start read-at-tail (no unread
  * backlog). Also refreshes the title from the event. If the event was
  * deleted, the chat is left alone and degrades to a normal group.
+ *
+ * Someone the host added by hand (manual_add) is an extra and is left alone,
+ * until they are going: from then on they are here through the list like
+ * everyone else, the flag is dropped, and the list decides. A host who took
+ * a guest off the event otherwise kept them in the chat for good, because
+ * they had once been added by hand. An extra who was never going leaves by
+ * their own Leave chat or the host's Remove (messages_dl.php remove_member).
  */
 function dm_sync_event_chat(PDO $db, array $conv): void {
     $event_id = (int)($conv['event_id'] ?? 0);
@@ -269,8 +277,15 @@ function dm_sync_event_chat(PDO $db, array $conv): void {
     foreach (dm_participants($db, $conv_id) as $p) {
         $pid = (int)$p['user_id'];
         $currentIds[$pid] = true;
-        if (isset($desired[$pid])) continue;
-        if (!empty($p['manual_add'])) continue; // added by hand: sync leaves them be
+        if (isset($desired[$pid])) {
+            // Going: here through the list now, whoever added them.
+            if (!empty($p['manual_add'])) {
+                $db->prepare('UPDATE dm_participants SET manual_add = 0 WHERE conversation_id = ? AND user_id = ?')
+                   ->execute([$conv_id, $pid]);
+            }
+            continue;
+        }
+        if (!empty($p['manual_add'])) continue; // an extra added by hand: sync leaves them be
         // Not on the roster: managers stay, everyone else leaves with their RSVP.
         $rq = $db->prepare('SELECT role FROM users WHERE id = ?');
         $rq->execute([$pid]);
@@ -315,8 +330,9 @@ function dm_thread_link(array $conv, int $sender_id): string {
 
 /**
  * In-app alert for a new DM, fanned out to every other participant. NO
- * email/SMS is sent here — outbound goes only through dm_alert_drain() (cron),
- * which fires solely for messages the member has NOT seen after 10 minutes.
+ * email/SMS is sent here: that goes out from dm_alert_drain(), which the
+ * caller starts in the background when this returns more than 0 (the number
+ * of members who are not looking at the conversation right now).
  * Per recipient:
  *   - Presence: watching the thread in the last 20s -> nothing (live bubble
  *     with its own chime).
@@ -353,18 +369,20 @@ function dm_unlink_attachments(PDO $db, string $where, array $params): int {
     return $n;
 }
 
-function dm_notify(PDO $db, array $conv, array $sender, string $body): void {
+function dm_notify(PDO $db, array $conv, array $sender, string $body): int {
     $conv_id   = (int)$conv['id'];
     $sender_id = (int)$sender['id'];
     $link      = dm_thread_link($conv, $sender_id);
     $isGroup   = !empty($conv['is_group']);
     $site_name = get_setting('site_name', 'GameNight');
+    $away      = 0;
 
     foreach (dm_participants($db, $conv_id) as $p) {
         $rid = (int)$p['user_id'];
         if ($rid === $sender_id) continue;
         $seenAt = $p['last_seen_at'] ?? null;
-        if ($seenAt && (time() - strtotime($seenAt . ' UTC')) < 20) continue; // watching live
+        if ($seenAt && (time() - strtotime($seenAt . ' UTC')) < DM_WATCHING_SECONDS) continue; // watching live
+        $away++;
 
         $q = $db->prepare("SELECT id FROM user_notifications
                            WHERE user_id = ? AND notify_type = 'dm' AND link = ? AND is_read = 0
@@ -400,41 +418,70 @@ function dm_notify(PDO $db, array $conv, array $sender, string $body): void {
             webpush_notify_user($db, $rid, $subject, $snippet, $link);
         } catch (Throwable $e) { /* best-effort */ }
     }
+    return $away;
 }
 
 /**
- * Cron sweep (every 5 min): email/SMS a DM alert ONLY for messages that have
- * sat unread for 10+ minutes — anyone who saw them on the site never gets an
- * external alert. Per participant:
- *   - at least one unread incoming message older than 10 min that arrived
- *     AFTER my last outbound alert (never re-alert the same messages), and
- *   - my last outbound alert is 30+ min old (floor between alerts).
- * One link-only alert per member per sweep; last_alert_at is stamped before
- * sending so a failure can't loop into spam. Returns alerts sent.
+ * How long after the thread page's last heartbeat (it polls every 4 seconds)
+ * a member still counts as looking at the conversation.
+ */
+const DM_WATCHING_SECONDS = 20;
+
+/**
+ * Email or text a member about chat messages they have not read.
+ *
+ * Runs seconds after a message is sent (messages_dl.php starts the background
+ * drain, cron_drain.php) and again on the 5-minute cron sweep, which is the
+ * safety net for a drain that never started. It used to be the sweep alone,
+ * and only for messages 10+ minutes old, so an alert took 10 to 15 minutes
+ * to reach a phone.
+ *
+ * A member is alerted when all of these hold:
+ *   - a message from someone else is unread, and it is newer than the message
+ *     their last alert was about (the same messages never alert twice);
+ *   - they do not have the conversation open right now. Someone watching it
+ *     sees the message arrive and is left alone; if they then leave it
+ *     unread, the sweep picks it up;
+ *   - they have read what the last alert was about, or that alert is 30+
+ *     minutes old. An alert nobody answered is not followed by another for
+ *     half an hour, and a back-and-forth carried on by text is not held up.
+ *
+ * One link-only alert per member per conversation per run. The claim is one
+ * UPDATE that succeeds only if last_alert_msg_id is still what this run read,
+ * so two runs at once (a background drain and the sweep, or two background
+ * drains) cannot both send, and it is made before sending so a failure can
+ * never loop into repeats. Returns alerts sent.
  */
 function dm_alert_drain(PDO $db): int {
     if (get_setting('notifications_enabled', '0') !== '1') return 0;
     $rows = $db->query(
-        "SELECT p.conversation_id, p.user_id AS recip_id, c.is_group, c.title,
+        "SELECT p.conversation_id, p.user_id AS recip_id, p.last_alert_msg_id AS prev_alert,
                 (SELECT COUNT(*) FROM dm_messages m WHERE m.conversation_id = p.conversation_id
                    AND m.sender_id <> p.user_id
                    AND m.id > MAX(p.last_read_msg_id, p.cleared_before_id)) AS unread_count,
+                (SELECT MAX(m3.id) FROM dm_messages m3 WHERE m3.conversation_id = p.conversation_id
+                   AND m3.sender_id <> p.user_id) AS newest_id,
                 (SELECT m2.sender_id FROM dm_messages m2 WHERE m2.conversation_id = p.conversation_id
                    AND m2.sender_id <> p.user_id ORDER BY m2.id DESC LIMIT 1) AS last_sender_id
          FROM dm_participants p
-         JOIN dm_conversations c ON c.id = p.conversation_id
          WHERE EXISTS (SELECT 1 FROM dm_messages m WHERE m.conversation_id = p.conversation_id
                          AND m.sender_id <> p.user_id
-                         AND m.id > MAX(p.last_read_msg_id, p.cleared_before_id)
-                         AND m.created_at < datetime('now', '-10 minutes')
-                         AND m.created_at > COALESCE(p.last_alert_at, '1970-01-01'))
-           AND (p.last_alert_at IS NULL OR p.last_alert_at < datetime('now', '-30 minutes'))"
+                         AND m.id > MAX(p.last_read_msg_id, p.cleared_before_id, p.last_alert_msg_id))
+           AND (p.last_seen_at IS NULL OR p.last_seen_at < datetime('now', '-" . DM_WATCHING_SECONDS . " seconds'))
+           AND (p.last_alert_at IS NULL
+                OR p.last_alert_at < datetime('now', '-30 minutes')
+                OR MAX(p.last_read_msg_id, p.cleared_before_id) >= p.last_alert_msg_id)"
     )->fetchAll();
+    $claim = $db->prepare('UPDATE dm_participants SET last_alert_at = CURRENT_TIMESTAMP, last_alert_msg_id = ?
+                           WHERE conversation_id = ? AND user_id = ? AND last_alert_msg_id = ?');
     $sent = 0;
     foreach ($rows as $r) {
-        $db->prepare('UPDATE dm_participants SET last_alert_at = CURRENT_TIMESTAMP
-                      WHERE conversation_id = ? AND user_id = ?')
-           ->execute([(int)$r['conversation_id'], (int)$r['recip_id']]);
+        $claim->bindValue(1, (int)$r['newest_id'], PDO::PARAM_INT);
+        $claim->bindValue(2, (int)$r['conversation_id'], PDO::PARAM_INT);
+        $claim->bindValue(3, (int)$r['recip_id'], PDO::PARAM_INT);
+        $claim->bindValue(4, (int)$r['prev_alert'], PDO::PARAM_INT);
+        $claim->execute();
+        if ($claim->rowCount() < 1) continue;   // another run took it
         $s = $db->prepare('SELECT id, username FROM users WHERE id = ?');
         $s->execute([(int)$r['last_sender_id']]);
         $senderRow = $s->fetch();

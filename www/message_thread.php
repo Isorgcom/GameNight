@@ -73,9 +73,12 @@ $hideMembers = false;
 if ($isEventChat) {
     $hg = $db->prepare('SELECT hide_guest_list FROM events WHERE id = ?');
     $hg->execute([(int)$conv['event_id']]);
-    $hideMembers = (int)$hg->fetchColumn() === 1
-        && !can_manage_event($db, (int)$conv['event_id'], $uid, ($current['role'] ?? '') === 'admin');
+    $canRunEvent = can_manage_event($db, (int)$conv['event_id'], $uid, ($current['role'] ?? '') === 'admin');
+    $hideMembers = (int)$hg->fetchColumn() === 1 && !$canRunEvent;
 }
+// Whoever runs the event can take out the people who were added to its chat by
+// hand. Everyone else is here through the guest list and leaves by it.
+$canRemove = $isEventChat && !empty($canRunEvent);
 
 $messages = [];
 if ($conv) {
@@ -130,6 +133,7 @@ $lastId = $messages ? (int)end($messages)['id'] : 0;
         .dt-head { display:flex; align-items:center; gap:.6rem; margin-bottom:.35rem; flex-wrap:wrap; }
         .dt-head h1 { font-size:1.3rem; font-weight:800; color:var(--fg-1e293b, #1e293b); margin:0; flex:1; min-width:0; }
         .dt-members { font-size:.78rem; color:var(--fg-64748b, #64748b); margin:0 0 .9rem; }
+        .dt-rm { font:inherit; font-weight:600; color:var(--fg-dc2626, #dc2626); background:none; border:0; padding:.1rem .2rem; cursor:pointer; text-decoration:underline; }
         .dt-msgs { display:flex; flex-direction:column; gap:.45rem; margin-bottom:1rem; }
         .dt-bubble { max-width:78%; padding:.5rem .8rem; border-radius:12px; font-size:.9rem; white-space:pre-wrap; word-wrap:break-word; }
         .dt-bubble.theirs { background:var(--bg-f1f5f9, #f1f5f9); color:var(--fg-1e293b, #1e293b); align-self:flex-start; border-bottom-left-radius:4px; }
@@ -174,7 +178,14 @@ $lastId = $messages ? (int)end($messages)['id'] : 0;
     <?php if ($isGroup && $hideMembers): ?>
     <p class="dt-members">Membership follows the event roster (host + everyone going). The host keeps the guest list private.</p>
     <?php elseif ($isGroup): ?>
-    <p class="dt-members"><?= count($members) ?> members: <?= htmlspecialchars(implode(', ', array_map(fn($p) => $p['username'], $members))) ?><?= $isEventChat ? ' &middot; membership follows the event roster (host + everyone going)' : '' ?></p>
+    <?php $byHand = 0; ?>
+    <p class="dt-members"><?= count($members) ?> members:
+        <?php foreach ($members as $mi => $p):
+            $removable = $canRemove && !empty($p['manual_add']) && (int)$p['user_id'] !== $uid;
+            if ($removable) $byHand++;
+            $mName = htmlspecialchars((string)$p['username'], ENT_QUOTES | ENT_SUBSTITUTE);
+        ?><?= $mi ? ', ' : '' ?><?= $mName ?><?php if ($removable): ?> <button type="button" class="dt-rm" data-act="removeMember" data-a1="<?= (int)$p['user_id'] ?>" data-a2="<?= $mName ?>" aria-label="Remove <?= $mName ?> from this chat">Remove</button><?php endif; ?><?php endforeach; ?>
+        <?= $isEventChat ? ' &middot; membership follows the event roster (host + everyone going)' : '' ?><?= $byHand ? '. Someone you added by hand stays until you remove them.' : '' ?></p>
     <?php endif; ?>
     <?php if ($addable): ?>
     <div class="dt-add-card" id="dtAdd">
@@ -210,7 +221,7 @@ $lastId = $messages ? (int)end($messages)['id'] : 0;
             <textarea id="dtBody" maxlength="4000" placeholder="Write a message&hellip; (paste a screenshot to attach it)"></textarea>
             <div class="cm-thumbs" id="dtThumbs" hidden></div>
         </div>
-        <input type="file" id="dtFile" accept="image/jpeg,image/png,image/gif,image/webp" multiple hidden data-act-change="pictureChosen" data-a1="@self">
+        <input type="file" id="dtFile" accept="image/jpeg,image/png,image/gif,image/webp" multiple hidden data-act-change="pictureChosen" data-change-a1="@self">
         <button class="btn btn-secondary" type="button" id="dtAttach" data-act="pickPicture" title="Attach a picture" aria-label="Attach a picture">&#128247;</button>
         <button class="btn" type="button" id="dtSend" data-act="sendMsg" data-a1="@self">Send</button>
     </div>
@@ -309,20 +320,39 @@ document.getElementById('dtBody').addEventListener('paste', function (e) {
     if (files && files.length && /^image\//.test(files[0].type || '')) { e.preventDefault(); addPictures(files); }
 });
 
+// One message on its way at a time. pkBusy() disables the Send button while
+// it travels, which stops a second click, but Enter calls sendMsg() directly
+// and the box used to keep its words until the server answered: Enter twice
+// in that second posted the same message twice.
+var SENDING = false;
 function sendMsg(btn) {
+    if (SENDING) return;
     var ta = document.getElementById('dtBody');
     var body = ta.value.trim();
-    if (!body && !PENDING_FILES.length) return;
+    var files = PENDING_FILES.slice();
+    if (!body && !files.length) return;
     var data = { action: 'send', body: body };
-    PENDING_FILES.forEach(function (f, i) { data['image[' + i + ']'] = f; });
+    files.forEach(function (f, i) { data['image[' + i + ']'] = f; });
+    // The box empties now, not when the answer comes back, so what is typed
+    // meanwhile is the next message and is not wiped by this one landing.
+    ta.value = '';
+    dropPicture();
+    SENDING = true;
+    // Refused or never arrived: the words and pictures go back in the box.
+    var putBack = function (msg) {
+        ta.value = body + (ta.value ? '\n' + ta.value : '');
+        PENDING_FILES = files.concat(PENDING_FILES).slice(0, MAX_PICS);
+        renderThumbs();
+        pkAlert(msg);
+    };
     var p = post(data).then(function(j) {
-        if (!j.ok) { pkAlert(j.error || 'Send failed.'); return; }
-        ta.value = '';
+        if (!j.ok) { putBack(j.error || 'Send failed.'); return; }
         appendBubble({ mine: true, body: body, attachments: j.attachments || [], when: 'now' });
-        dropPicture();
         if (j.id) LAST_ID = Math.max(LAST_ID, j.id);
         if (j.conv_id && !CONV) CONV = j.conv_id;
-    });
+    }, function () {
+        putBack('The message did not send. Check your connection and try again.');
+    }).then(function () { SENDING = false; });
     if (typeof pkBusy === 'function') pkBusy(btn, p);
 }
 
@@ -343,6 +373,19 @@ function leaveGroup() {
             if (j.ok) location.href = '/messages.php';
             else pkAlert(j.error || 'Failed.');
         });
+    });
+}
+
+// The host takes a hand-added person out of an event chat (remove_member).
+function removeMember(id, name) {
+    // The dialog renders its message as HTML, and a name is somebody's own choice.
+    var safe = String(name).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    pkConfirm('Remove ' + safe + ' from this chat? They will stop getting its messages.').then(function(yes) {
+        if (!yes) return;
+        post({ action: 'remove_member', member_id: id }).then(function(j) {
+            if (j.ok) location.reload();
+            else pkAlert(j.error || 'Failed.');
+        }, function() { pkAlert('That did not go through. Check your connection and try again.'); });
     });
 }
 

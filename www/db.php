@@ -1828,6 +1828,19 @@ JSON;
     // Manually-added members of an event chat (guests of the chat, not the
     // event): the roster sync must not remove them.
     try { $pdo->exec("ALTER TABLE dm_participants ADD COLUMN manual_add INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
+    // The newest message a member's last email/text alert was about, so "newer
+    // than what I was told about" is an id comparison (dm_alert_drain()).
+    // The fill runs once, with the ALTER: everything already alerted, and
+    // everything older than the old 10-minute wait plus a sweep, counts as
+    // handled, so the first run of the quick alerts cannot re-send old ones.
+    try {
+        $pdo->exec("ALTER TABLE dm_participants ADD COLUMN last_alert_msg_id INTEGER NOT NULL DEFAULT 0");
+        $pdo->exec("UPDATE dm_participants SET last_alert_msg_id = COALESCE((
+                        SELECT MAX(m.id) FROM dm_messages m
+                        WHERE m.conversation_id = dm_participants.conversation_id
+                          AND m.created_at <= COALESCE(dm_participants.last_alert_at, datetime('now', '-15 minutes'))
+                    ), 0)");
+    } catch (Exception $e) {}
 
     // Support tickets: the first ticket_messages row is the description;
     // is_admin_reply snapshots the sender's role at write time so display
@@ -3450,9 +3463,15 @@ function normalize_phone(string $phone): string {
  * event_invites.user_id is what confers event visibility and co-host authority
  * (see can_manage_event() and event_visibility_sql()). Linking must therefore
  * happen when the host adds the invite — that is the host's decision about a
- * person who already has an account. It must NEVER happen later, because then
- * anyone who registers a matching username inherits the invite. A backfill that
- * ran on every request did exactly that between v0.2070 and v0.2080.
+ * person who already has an account. It must NEVER happen later BY NAME,
+ * because then anyone who registers a matching username inherits the invite.
+ * A backfill that ran on every request did exactly that between v0.2070 and
+ * v0.2080.
+ *
+ * The one later link is by a PROVEN address, not a name: when an account
+ * verifies the phone or email a host sent an invitation to, that invitation
+ * is tied to it (claim_verified_invites() in auth.php). Holding the phone or
+ * the mailbox is what the invitation was addressed to; a username is not.
  *
  * Returns null when no account matches, and a null user_id grants nothing.
  */

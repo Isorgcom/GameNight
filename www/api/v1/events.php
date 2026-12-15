@@ -978,6 +978,12 @@ function handle_events_invites_post(): void {
     );
     $existingStmt->execute([$event_id]);
     $already = array_column($existingStmt->fetchAll(), 'u');
+    // Accounts already on the event under any name: an invitation tied to an
+    // account by a proven phone or email keeps the name the host typed
+    // (claim_verified_invites(), auth.php).
+    $existingUid = $db->prepare('SELECT user_id FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND user_id IS NOT NULL');
+    $existingUid->execute([$event_id]);
+    $already_uid = array_map('intval', $existingUid->fetchAll(PDO::FETCH_COLUMN));
 
     // Next sort_order — append to the end.
     $sortStmt = $db->prepare('SELECT COALESCE(MAX(sort_order), 0) FROM event_invites WHERE event_id = ?');
@@ -1001,7 +1007,8 @@ function handle_events_invites_post(): void {
             $uid = (int)$inv['user_id'];
             $u   = $found[$uid];
             $uname_lower = strtolower((string)$u['username']);
-            if (in_array($uname_lower, $already, true) || in_array($uname_lower, $seen_in_request, true)) {
+            if (in_array($uname_lower, $already, true) || in_array($uname_lower, $seen_in_request, true)
+                || in_array($uid, $already_uid, true)) {
                 $skipped[] = $uid;
                 continue;
             }
