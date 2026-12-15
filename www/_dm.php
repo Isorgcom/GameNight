@@ -10,7 +10,10 @@
  *   last_alert_at     — when the cron sweep last emailed/texted me
  *
  * Who can START a 1:1 (dm_can_initiate) / be ADDED to a group:
- *   - either party is an admin
+ *   - the one starting it is an admin (an admin can reach anyone). Being an
+ *     admin does NOT make an account reachable. It once did, which put the
+ *     admin in every user's picker and let any host pull it into a group.
+ *     Users reach the site through Support (support.php) instead.
  *   - they share a league (league_members)
  *   - they share an event (both have base event_invites rows), or one is the
  *     creator of an event the other is invited to
@@ -19,7 +22,9 @@
  */
 
 function dm_can_initiate(PDO $db, array $sender, array $recipient): bool {
-    if (($sender['role'] ?? '') === 'admin' || ($recipient['role'] ?? '') === 'admin') return true;
+    // One way only: an admin may start with anyone, but an admin on the
+    // receiving end is judged by the same links as everybody else.
+    if (($sender['role'] ?? '') === 'admin') return true;
     $sid = (int)$sender['id'];
     $rid = (int)$recipient['id'];
 
@@ -167,8 +172,7 @@ function dm_eligible_recipients(PDO $db, array $user): array {
         $rows = $db->query('SELECT id, username FROM users ORDER BY LOWER(username)')->fetchAll();
     } else {
         $q = $db->prepare("SELECT id, username FROM users WHERE id <> :me AND (
-                role = 'admin'
-                OR id IN (SELECT b.user_id FROM league_members a
+                id IN (SELECT b.user_id FROM league_members a
                           JOIN league_members b ON b.league_id = a.league_id
                           WHERE a.user_id = :me)
                 OR id IN (

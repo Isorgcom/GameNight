@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.48.0] - 2026-12-15
+
+### Changed
+
+- **The admin account is no longer offered to every user in Messages.** Anyone could start a private message with a site admin, and any host could add one to a group or an event chat, because being an admin made an account reachable by everybody. So "admin" sat in every user's **New message to** list and every **Add people** list, and on 2026-12-15 a host trying out an event chat added it to a test group. An admin is now reachable like any other account: only by someone who shares a league or an event with it, or has it as a linked contact. An admin can still start a message with anyone, and a reply inside a conversation that already exists always goes through, so chats an admin is in today keep working both ways. To reach the people who run the site, use **Support**, which opens a ticket the admins see. (`dm_can_initiate()` and `dm_eligible_recipients()` in `www/_dm.php`)
+
 ## [v1.47.1] - 2026-12-11
 
 ### Fixed
