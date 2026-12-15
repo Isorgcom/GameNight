@@ -450,10 +450,37 @@ function current_user(): ?array {
     return $row;
 }
 
+/**
+ * Where a signed-out visitor to this request is sent: the sign-in page,
+ * carrying the page they asked for so that signing in returns them to it.
+ * Without it a texted or emailed link to a chat, a ticket or a league ended
+ * on the home page, and the thing the message was about was never opened.
+ *
+ * Only a page somebody navigated to is carried. Never a POST, never a data
+ * endpoint (*_dl.php) and never a request made by script: signing in would
+ * then land the browser on a JSON answer. login.php checks the value again
+ * with safe_local_path() before following it.
+ */
+function login_url_for_request(): string {
+    $plain = '/login.php';
+    if (!in_array($_SERVER['REQUEST_METHOD'] ?? '', ['GET', 'HEAD'], true)) return $plain;
+    $uri = safe_local_path((string)($_SERVER['REQUEST_URI'] ?? ''), '');
+    if ($uri === '') return $plain;
+    $path = (string)strtok($uri, '?');
+    if (in_array($path, ['/', '/index.php', '/login.php', '/logout.php'], true)) return $plain;
+    if (str_ends_with($path, '_dl.php')) return $plain;
+    // A browser says how a request was made. Anything but a navigation (a
+    // fetch, an image, a script) is not a page to come back to.
+    $mode = (string)($_SERVER['HTTP_SEC_FETCH_MODE'] ?? '');
+    if ($mode !== '' && $mode !== 'navigate') return $plain;
+    if (strcasecmp((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? ''), 'XMLHttpRequest') === 0) return $plain;
+    return $plain . '?redirect=' . urlencode($uri);
+}
+
 function require_login(): array {
     $user = current_user();
     if ($user === null) {
-        header('Location: /login.php');
+        header('Location: ' . login_url_for_request());
         exit;
     }
     // Force password change before accessing anything else

@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.48.1] - 2026-12-15
+
+### Fixed
+
+- **A link that needs you signed in now takes you there after you sign in.** A text or an email about a new chat message carries a link to that chat. Someone who tapped it while signed out was sent to the sign-in page and, once signed in, landed on the home page with nothing to say where the message was. On 2026-12-15 a guest was texted about two unread messages in an event chat, signed in seven minutes later and never saw them. The sign-in page has long been able to return you to a page (the event and timer pages already asked it to); now every page that needs an account does, through `login_url_for_request()` in `www/auth.php`, which `require_login()` uses. That covers chats, the Messages list, notifications, support tickets, leagues and the rest. Only a page you navigated to is remembered, never a form being sent or a request a page makes in the background, and the sign-in page still refuses any address that is not on this site.
+
 ## [v1.48.0] - 2026-12-15
 
 ### Changed
