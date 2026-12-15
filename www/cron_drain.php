@@ -8,6 +8,8 @@
  *
  * Handles every notify_type via dispatch_queued_notification(). Honors
  * scheduled_for (NULL = send ASAP; a future timestamp skips the row).
+ * Also sends the chat (direct message) alerts, which have no queue row of
+ * their own: messages_dl.php starts this drain after a send.
  *
  * Protected by the same cron_token as cron.php. The CLI spawn
  * (drain_queue_async) hands the token over in the CRON_TOKEN environment
@@ -41,6 +43,20 @@ if (is_drain_paused()) {
 }
 
 $db = get_db();
+
+// Chat alerts first: a member who is not looking at a conversation is emailed
+// or texted about a new message now, not at the next 5-minute sweep
+// (dm_alert_drain() in _dm.php holds the rule, and claims each alert so this
+// run and the sweep cannot both send it). They go ahead of the queue because
+// there are few of them and a long invitation run must not hold them up.
+$dm_alerts = 0;
+try {
+    require_once __DIR__ . '/sms.php';
+    require_once __DIR__ . '/_dm.php';
+    $dm_alerts = dm_alert_drain($db);
+} catch (Throwable $e) {
+    error_log('cron_drain dm alert drain failed: ' . $e->getMessage());
+}
 
 // Pick up unsent rows that are either unscheduled or due.
 $pending = $db->prepare(
@@ -91,4 +107,4 @@ foreach ($rows as $qrow) {
     }
 }
 
-echo "Drain: $sent sent, $failed failed.\n";
+echo "Drain: $sent sent, $failed failed" . ($dm_alerts > 0 ? ", $dm_alerts chat alert(s)" : '') . ".\n";

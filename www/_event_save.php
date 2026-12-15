@@ -73,14 +73,14 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         $old_tokens = []; // uname => ['rsvp_token' => ..., 'rsvp_token_flips' => int]
         if ($invite_occ_date) {
             // Occurrence-specific: only manage rows for this date; leave base rows untouched
-            $old = $db->prepare('SELECT LOWER(username) as uname, rsvp, rsvp_token, rsvp_token_flips FROM event_invites WHERE event_id=? AND occurrence_date=?');
+            $old = $db->prepare('SELECT LOWER(username) as uname, user_id, rsvp, rsvp_token, rsvp_token_flips FROM event_invites WHERE event_id=? AND occurrence_date=?');
             $old->execute([$eid, $invite_occ_date]);
             foreach ($old->fetchAll() as $r) $old_tokens[$r['uname']] = $r;
             $old_names = array_keys($old_tokens);
             $db->prepare('DELETE FROM event_invites WHERE event_id=? AND occurrence_date=?')->execute([$eid, $invite_occ_date]);
         } else {
             // Base (all occurrences): only manage rows where occurrence_date IS NULL
-            $old = $db->prepare('SELECT LOWER(username) as uname, rsvp, rsvp_token, rsvp_token_flips FROM event_invites WHERE event_id=? AND occurrence_date IS NULL');
+            $old = $db->prepare('SELECT LOWER(username) as uname, user_id, rsvp, rsvp_token, rsvp_token_flips FROM event_invites WHERE event_id=? AND occurrence_date IS NULL');
             $old->execute([$eid]);
             foreach ($old->fetchAll() as $r) $old_tokens[$r['uname']] = $r;
             $old_names = array_keys($old_tokens);
@@ -99,8 +99,18 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         // time (_notifications.php), so a copy was never needed for delivery, and
         // it let any host read anyone's contact details by typing their username.
         $userLookup = [];
+        $userIds = [];
         $uAll = $db->query('SELECT id, username FROM users')->fetchAll();
-        foreach ($uAll as $uRow) $userLookup[strtolower($uRow['username'])] = $uRow;
+        foreach ($uAll as $uRow) { $userLookup[strtolower($uRow['username'])] = $uRow; $userIds[(int)$uRow['id']] = true; }
+
+        // Which posted row already holds each account (lowercase name by user id),
+        // from the rows as they stood before this save.
+        $tiedTo = [];
+        foreach ($inv_usernames as $_n) {
+            $_k = strtolower((string)$_n);
+            $_uid = (int)($old_tokens[$_k]['user_id'] ?? 0);
+            if ($_k !== '' && $_uid > 0 && isset($userIds[$_uid]) && !isset($tiedTo[$_uid])) $tiedTo[$_uid] = $_k;
+        }
 
         for ($i = 0; $i < count($inv_usernames); $i++) {
             if ($inv_usernames[$i] === '') continue;
@@ -127,7 +137,24 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
             $token = ($prior['rsvp_token'] ?? '') !== '' ? $prior['rsvp_token'] : bin2hex(random_bytes(16));
             $tokenFlips = (int)($prior['rsvp_token_flips'] ?? 0);
             $sortOrd = $inv_sort_orders[$i] ?? ($i + 1);
-            $linked = $userLookup[strtolower(trim($inv_usernames[$i]))]['id'] ?? null;
+            // A row that is already tied to an account keeps that account. That
+            // covers a row tied by a proven phone or email under the name the
+            // host typed (claim_verified_invites(), auth.php), which a lookup by
+            // name would untie on every save, and it means a stranger who later
+            // registers that typed name cannot take the row over. A row with no
+            // account yet is resolved from its name, as before.
+            $priorUid = (int)($prior['user_id'] ?? 0);
+            $linked = ($priorUid > 0 && isset($userIds[$priorUid]))
+                    ? $priorUid
+                    : ($userLookup[strtolower(trim($inv_usernames[$i]))]['id'] ?? null);
+            // One row per account. The pickers go by name, so a guest tied under
+            // a typed name ("Jim") can be picked again under the account's own
+            // ("JimB"): the row already on the event is the one that stays.
+            if ($linked !== null) {
+                $holder = $tiedTo[(int)$linked] ?? null;
+                if ($holder !== null && $holder !== $uKey) continue;
+                $tiedTo[(int)$linked] = $uKey;
+            }
             // A guest with an account is reached through the account, so their row
             // keeps no email or phone at all: not a copy of the account's, and not
             // one the editor posted back (the picker hands managers real addresses).

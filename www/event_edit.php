@@ -187,14 +187,25 @@ if ($eid > 0) {
         $event['start_date_input'] = '';
         $event['end_date'] = null;
 
-        $is = $db->prepare("SELECT ei.username, ei.phone, ei.email, ei.event_role, ei.approval_status, ei.sort_order,
+        // A guest with an account is copied under the account's own name: the
+        // copy is a new event, its guests are resolved from their names when
+        // it is saved, and a row tied to an account under a name the host
+        // typed (claim_verified_invites(), auth.php) holds no address to fall
+        // back on. See gn_event_duplicate() for the same rule in the API.
+        $is = $db->prepare("SELECT COALESCE(u.username, ei.username) AS username, ei.phone, ei.email, ei.event_role, ei.approval_status, ei.sort_order,
                                    u.preferred_contact AS pref,
                                    (u.id IS NOT NULL) AS acct, (COALESCE(u.email, '') <> '') AS acct_email, (COALESCE(u.phone, '') <> '') AS acct_phone
                             FROM event_invites ei LEFT JOIN users u ON u.id = ei.user_id
                             WHERE ei.event_id = ? AND ei.occurrence_date IS NULL
                             ORDER BY COALESCE(ei.sort_order, 999999), ei.username");
         $is->execute([$copyId]);
-        foreach ($is->fetchAll() as $r) { $r['rsvp'] = null; $eventInvitesRows[] = $r; }
+        $_copySeen = [];
+        foreach ($is->fetchAll() as $r) {
+            $_k = strtolower((string)$r['username']);
+            if (isset($_copySeen[$_k])) continue;   // one account, two rows on the original
+            $_copySeen[$_k] = true;
+            $r['rsvp'] = null; $eventInvitesRows[] = $r;
+        }
 
         $ps = $db->prepare('SELECT event_id, game_type, buyin_amount, num_tables, seats_per_table FROM poker_sessions WHERE event_id = ?');
         $ps->execute([$copyId]);

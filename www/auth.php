@@ -1334,6 +1334,91 @@ function claim_verified_contact(int $user_id, string $email = '', string $phone 
                ->execute([$user_id, $phone]);
         }
     } catch (Exception $e) { /* non-fatal: a claim never blocks a verification */ }
+    // Its own guard: a problem tying invitations must not undo the league and
+    // contact claims above, and none of it may block the verification.
+    try { claim_verified_invites($db, $user_id, $email, $phone); } catch (Throwable $e) {
+        error_log('claim_verified_invites failed for user ' . $user_id . ': ' . $e->getMessage());
+    }
+}
+
+/**
+ * Tie an account to the invitations a host addressed to the email or phone it
+ * has just PROVEN (called by claim_verified_contact(), so on the same proofs).
+ *
+ * A host can invite someone who has no account by typing a name and a phone
+ * or an email. That row has no user_id, and a row with no user_id is a guest
+ * with no account: the event is not on their calendar, they are not in the
+ * event's chat, a texted RSVP from their phone finds no invitation. Before
+ * this, signing up with the very number the host invited changed none of
+ * that until the host happened to save the event again, and then only when
+ * the typed name equalled the new username.
+ *
+ * The link is made by the proven address and never by the name (a name is
+ * anyone's to register; see resolve_invite_user_id() in db.php). The row
+ * keeps the name the host typed. _event_save.php carries the link across a
+ * later save of the same event.
+ *
+ * Deliberately narrow:
+ *   - only a plain guest row. A co-host row confers control of the event, so
+ *     it stays the host's to confirm by saving the event.
+ *   - only an event that has not happened yet. Whoever holds the phone or the
+ *     mailbox was sent that invitation, so nothing new is shown to them; an
+ *     old event is not handed to the next owner of a recycled number.
+ *   - never a second row for an account that is already on the event.
+ *
+ * Returns how many invitations were tied.
+ */
+function claim_verified_invites(PDO $db, int $user_id, string $email, string $phone): int {
+    $email = strtolower(trim($email));
+    $phone = trim($phone);
+    $match = []; $params = [];
+    if ($email !== '') { $match[] = 'LOWER(ei.email) = ?'; $params[] = $email; }
+    if ($phone !== '') { $match[] = 'ei.phone = ?';        $params[] = $phone; }
+    if ($user_id <= 0 || !$match) return 0;
+
+    $q = $db->prepare("SELECT ei.id, ei.event_id, ei.username, ei.occurrence_date
+                       FROM event_invites ei
+                       JOIN events e ON e.id = ei.event_id
+                       WHERE ei.user_id IS NULL
+                         AND COALESCE(ei.event_role, 'invitee') = 'invitee'
+                         AND e.cancelled_at IS NULL
+                         AND e.start_date >= date('now', '-1 day')
+                         AND (" . implode(' OR ', $match) . ")
+                       ORDER BY ei.id");
+    $q->execute($params);
+    $rows = $q->fetchAll(PDO::FETCH_ASSOC);
+    if (!$rows) return 0;
+
+    $onEvent = $db->prepare("SELECT 1 FROM event_invites
+                             WHERE event_id = ? AND user_id = ? AND COALESCE(occurrence_date, '') = ?");
+    // The row keeps no address once it has an account: the account is how the
+    // guest is reached from here on (the rule for every linked row, v1.35.0).
+    $tie = $db->prepare('UPDATE event_invites SET user_id = ?, email = NULL, phone = NULL WHERE id = ? AND user_id IS NULL');
+    // The game's roster row of the same name: results and tickets attach to
+    // its user_id. Left alone when the account already has a seat there.
+    $roster = $db->prepare("UPDATE poker_players SET user_id = ?
+                            WHERE user_id IS NULL AND LOWER(display_name) = LOWER(?)
+                              AND session_id IN (SELECT id FROM poker_sessions WHERE event_id = ?)
+                              AND NOT EXISTS (SELECT 1 FROM poker_players p2
+                                              WHERE p2.session_id = poker_players.session_id AND p2.user_id = ?)");
+    // Reminders already queued were addressed to the typed-in row and would
+    // look for the address that has just been cleared from it.
+    $queued = $db->prepare("UPDATE pending_notifications SET user_id = ?
+                            WHERE user_id IS NULL AND attempted_at IS NULL
+                              AND event_id = ? AND LOWER(username) = LOWER(?)");
+    $tied = 0;
+    foreach ($rows as $r) {
+        $eid = (int)$r['event_id'];
+        $onEvent->execute([$eid, $user_id, (string)($r['occurrence_date'] ?? '')]);
+        if ($onEvent->fetchColumn()) continue;
+        $tie->execute([$user_id, (int)$r['id']]);
+        if ($tie->rowCount() < 1) continue;
+        try { $roster->execute([$user_id, (string)$r['username'], $eid, $user_id]); } catch (Exception $e) {}
+        try { $queued->execute([$user_id, $eid, (string)$r['username']]); } catch (Exception $e) {}
+        db_log_activity($user_id, "invitation tied to this account: event id: $eid");
+        $tied++;
+    }
+    return $tied;
 }
 
 /**

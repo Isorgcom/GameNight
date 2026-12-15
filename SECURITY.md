@@ -184,8 +184,8 @@ grep -rnE -A8 "LOWER\(([a-z_]+\.)?username\) *= *LOWER\((\?|:[a-z_]+)\)" www/ --
 
 A statement that compares `username` with a bound value, followed within eight
 lines by an execute that binds the signed-in (or phone-resolved) account's
-username. Prints nothing on a clean tree. Three rules, from the 2026-10-24 audit
-(fixed in v1.12.3):
+username. Prints nothing on a clean tree. The rules, the first three from the
+2026-10-24 audit (fixed in v1.12.3):
 
 1. *Which invite is mine?* is `ei.user_id = <account id>`: never the signed-in
    account's username, the phone-resolved account's username (the SMS and
@@ -204,6 +204,20 @@ username. Prints nothing on a clean tree. Three rules, from the 2026-10-24 audit
    showed it, so typing any username revealed that account's email and phone.
    Pages tell a host only *whether* such a guest is reachable (`has_account`,
    `no_contact`), and `calendar.php` puts no email or phone in its script at all.
+
+5. *An invite gains an account after the host wrote it in one way only: by a
+   proven address.* When an account verifies a phone (the code) or an email (the
+   link), `claim_verified_invites()` in `auth.php` ties the invitations a host
+   sent to that phone or address to it. Never by name. It is narrow on purpose:
+   a plain guest row (a co-host row confers control of the event and stays the
+   host's to confirm by saving it), an event that has not happened and is not
+   cancelled, never a second row for an account already on the event. The row
+   keeps the name the host typed, so a linked row's name is not always the
+   account's: `_event_save.php` therefore keeps a row's existing `user_id`
+   across a save instead of looking the name up again, which also means someone
+   who later registers that typed name cannot take the row. Writers that add a
+   guest check for the account by id as well as for the name, so an account has
+   one row per event.
 
 The bound-parameter form `LOWER(username) = LOWER(?)` is still legitimate in two
 places, and the sweep leaves them alone: a host acting on a roster name inside an
