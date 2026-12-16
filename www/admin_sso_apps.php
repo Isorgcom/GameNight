@@ -72,6 +72,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $st = $db->prepare('SELECT * FROM sso_apps WHERE id = ?');
         $st->execute([$id]);
         $app = $st->fetch();
+        $st->closeCursor();
         if (!$app) {
             $_SESSION['flash'] = ['type' => 'error', 'msg' => 'That app no longer exists.'];
         } elseif ($action === 'toggle') {
@@ -96,6 +97,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $st = $db->prepare('SELECT * FROM sso_apps WHERE id = ?');
         $st->execute([$id]);
         $app = $st->fetch();
+        $st->closeCursor();
         if (!$app) {
             $_SESSION['flash'] = ['type' => 'error', 'msg' => 'That app no longer exists.'];
         } elseif ($action === 'save_key') {

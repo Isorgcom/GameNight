@@ -19,6 +19,7 @@ $event_id = (int)($_GET['event_id'] ?? 0);
 $e = $db->prepare('SELECT id, title FROM events WHERE id = ?');
 $e->execute([$event_id]);
 $event = $e->fetch();
+$e->closeCursor();
 if (!$event) {
     http_response_code(404);
     $eventTitle = ''; $denyReason = 'missing';
@@ -36,6 +37,7 @@ $event_title = (string)$event['title'];
 $s = $db->prepare('SELECT id, game_type FROM poker_sessions WHERE event_id = ?');
 $s->execute([$event_id]);
 $session = $s->fetch();
+$s->closeCursor();
 $is_tournament = $session && ($session['game_type'] ?? '') === 'tournament';
 
 $layout_id = null;
@@ -44,6 +46,7 @@ if ($is_tournament) {
     $t = $db->prepare('SELECT layout_id, layout_builtin FROM timer_state WHERE session_id = ?');
     $t->execute([(int)$session['id']]);
     $trow = $t->fetch();
+    $t->closeCursor();
     $layout_id = (int)($trow['layout_id'] ?? 0) ?: null;
     $layout_key = ($trow['layout_builtin'] ?? null) ?: null;
 }

@@ -62,7 +62,7 @@ switch ($action) {
 
         $s = $db->prepare("SELECT COUNT(*) FROM tickets WHERE user_id = ? AND created_at > datetime('now','-1 day')");
         $s->execute([$uid]);
-        if ((int)$s->fetchColumn() >= MAX_TICKETS_PER_DAY) fail('You have opened several tickets today — please wait for a reply.', 429);
+        if ((int)db_val($s) >= MAX_TICKETS_PER_DAY) fail('You have opened several tickets today — please wait for a reply.', 429);
 
         $db->prepare('INSERT INTO tickets (user_id, subject) VALUES (?, ?)')->execute([$uid, $subject]);
         $tid = (int)$db->lastInsertId();
@@ -92,11 +92,12 @@ switch ($action) {
         $t = $db->prepare('SELECT t.*, u.username AS owner_name FROM tickets t JOIN users u ON u.id = t.user_id WHERE t.id = ?');
         $t->execute([$tid]);
         $ticket = $t->fetch();
+        $t->closeCursor();
         if (!$ticket || (!$isAdmin && (int)$ticket['user_id'] !== $uid)) fail('Ticket not found.', 404);
 
         $s = $db->prepare("SELECT COUNT(*) FROM ticket_messages WHERE user_id = ? AND created_at > datetime('now','-1 hour')");
         $s->execute([$uid]);
-        if ((int)$s->fetchColumn() >= MAX_TICKET_REPLIES_PER_HOUR) fail('Slow down — too many replies this hour.', 429);
+        if ((int)db_val($s) >= MAX_TICKET_REPLIES_PER_HOUR) fail('Slow down — too many replies this hour.', 429);
 
         $db->prepare('INSERT INTO ticket_messages (ticket_id, user_id, is_admin_reply, body, screenshot_path) VALUES (?, ?, ?, ?, ?)')
            ->execute([$tid, $uid, $isAdmin ? 1 : 0, $body, $shot]);

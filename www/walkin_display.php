@@ -22,6 +22,7 @@ if (!$event_id) {
 $ev = $db->prepare('SELECT * FROM events WHERE id = ?');
 $ev->execute([$event_id]);
 $event = $ev->fetch();
+$ev->closeCursor();
 if (!$event) {
     header('Location: /calendar.php');
     exit;

@@ -17,6 +17,7 @@ $perPage = 30;
 $cnt = $db->prepare('SELECT COUNT(*) FROM user_notifications WHERE user_id = ?');
 $cnt->execute([$uid]);
 $total = (int)$cnt->fetchColumn();
+$cnt->closeCursor();
 $pages = max(1, (int)ceil($total / $perPage));
 
 $rows = $db->prepare('SELECT * FROM user_notifications WHERE user_id = ? ORDER BY id DESC LIMIT ? OFFSET ?');

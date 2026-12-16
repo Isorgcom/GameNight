@@ -28,6 +28,7 @@ if ($eid <= 0 || !can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
 $q = $db->prepare('SELECT id, title, cancelled_at, invite_design FROM events WHERE id = ?');
 $q->execute([$eid]);
 $event = $q->fetch();
+$q->closeCursor();
 if (!$event) { http_response_code(404); exit('Event not found.'); }
 if (!empty($event['cancelled_at'])) {
     $_SESSION['flash'] = ['type' => 'error', 'msg' => EVENT_CANCELLED_MSG . ' Duplicate it to plan a new one.'];

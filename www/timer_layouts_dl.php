@@ -42,6 +42,7 @@ if ($action === 'get_layout' && ($rk = trim((string)($_GET['key'] ?? ''))) !== '
                        WHERE ts.remote_key = ?');
     $q->execute([$rk]);
     $row = $q->fetch();
+    $q->closeCursor();
     if (!$row) { echo json_encode(['ok' => false, 'error' => 'Not found']); exit; }
     echo json_encode(['ok' => true, 'id' => (int)$row['id'], 'name' => $row['name'],
                       'layout' => json_decode($row['layout'], true)]);
@@ -722,7 +723,7 @@ function pk_lo_gc_sounds(PDO $db, array $candidateNames, int $exceptId, int $uid
     $rows = $db->prepare('SELECT layout FROM timer_layouts WHERE id != ?');
     $rows->execute([$exceptId]);
     $stillUsed = [];
-    foreach ($rows as $r) {
+    foreach ($rows->fetchAll() as $r) {
         foreach (pk_lo_sound_names($r['layout']) as $n => $_) $stillUsed[$n] = true;
     }
     foreach ($candidateNames as $n => $_) {
@@ -741,7 +742,7 @@ function pk_lo_gc_images(PDO $db, array $candidateNames, int $exceptId, int $uid
     $rows = $db->prepare('SELECT layout FROM timer_layouts WHERE id != ?');
     $rows->execute([$exceptId]);
     $stillUsed = [];
-    foreach ($rows as $r) {
+    foreach ($rows->fetchAll() as $r) {
         foreach (pk_lo_image_names($r['layout']) as $n => $_) $stillUsed[$n] = true;
     }
     // Chip photos live in the same folder and are referenced from chip sets,
@@ -777,7 +778,7 @@ function pk_lo_gc_images(PDO $db, array $candidateNames, int $exceptId, int $uid
 if ($action === 'get_library') {
     $rows = $db->query('SELECT id, name, layout, updated_at FROM timer_layouts WHERE is_global = 1 ORDER BY LOWER(name)');
     $out = [];
-    foreach ($rows as $r) {
+    foreach ($rows->fetchAll() as $r) {
         $doc = json_decode((string)$r['layout'], true);
         $lib = (is_array($doc) && isset($doc['library']) && is_array($doc['library'])) ? $doc['library'] : [];
         $out[] = ['id' => (int)$r['id'], 'name' => $r['name'],
@@ -811,6 +812,7 @@ if ($action === 'get_layout') {
             OR league_id IN (SELECT league_id FROM league_members WHERE user_id = ?))');
     $stmt->execute([$id, $uid, $uid]);
     $row = $stmt->fetch();
+    $stmt->closeCursor();
     if (!$row) { echo json_encode(['ok' => false, 'error' => 'Not found']); exit; }
     echo json_encode(['ok' => true, 'id' => (int)$row['id'], 'name' => $row['name'],
         'is_global' => (int)$row['is_global'], 'league_id' => $row['league_id'] ? (int)$row['league_id'] : null,
@@ -847,7 +849,7 @@ if ($action === 'upload_sound') {
     if (!$isAdmin) {
         $capQ = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE user_id = ? AND action LIKE 'uploaded image:%' AND created_at > datetime('now', '-1 day')");
         $capQ->execute([$uid]);
-        if ((int)$capQ->fetchColumn() >= MAX_UPLOADS_PER_DAY) { http_response_code(429); echo json_encode(['ok' => false, 'error' => 'Daily upload limit reached — try again tomorrow.']); exit; }
+        if ((int)db_val($capQ) >= MAX_UPLOADS_PER_DAY) { http_response_code(429); echo json_encode(['ok' => false, 'error' => 'Daily upload limit reached — try again tomorrow.']); exit; }
     }
     $dir = __DIR__ . '/uploads/timer_sounds/';
     if (!is_dir($dir) && !@mkdir($dir, 0755, true)) { http_response_code(500); echo json_encode(['ok' => false, 'error' => 'Storage unavailable.']); exit; }
@@ -921,7 +923,7 @@ if ($action === 'save_layout') {
     if ($hasLeague && $league_id !== null && !$isAdmin) {
         $q = $db->prepare('SELECT role FROM league_members WHERE league_id = ? AND user_id = ?');
         $q->execute([$league_id, $uid]);
-        if (!in_array($q->fetchColumn() ?: '', ['owner', 'manager'], true)) {
+        if (!in_array(db_val($q) ?: '', ['owner', 'manager'], true)) {
             echo json_encode(['ok' => false, 'error' => 'Only a league owner or manager can attach a layout to that league']); exit;
         }
     }
@@ -931,6 +933,7 @@ if ($action === 'save_layout') {
         $q = $db->prepare('SELECT * FROM timer_layouts WHERE id = ?');
         $q->execute([$id]);
         $row = $q->fetch();
+        $q->closeCursor();
         if (!$row) { echo json_encode(['ok' => false, 'error' => 'Not found']); exit; }
         if (!pk_lo_may_modify($db, $row, $uid, $isAdmin)) {
             http_response_code(403); echo json_encode(['ok' => false, 'error' => 'Not yours to edit — use Save as copy']); exit;
@@ -960,6 +963,7 @@ if ($action === 'delete_layout') {
     $q = $db->prepare('SELECT * FROM timer_layouts WHERE id = ?');
     $q->execute([$id]);
     $row = $q->fetch();
+    $q->closeCursor();
     if (!$row) { echo json_encode(['ok' => false, 'error' => 'Not found']); exit; }
     if (!pk_lo_may_modify($db, $row, $uid, $isAdmin)) {
         http_response_code(403); echo json_encode(['ok' => false, 'error' => 'Not yours to delete']); exit;
@@ -993,7 +997,7 @@ if ($action === 'upload_image') {
     if (!$isAdmin) {
         $capQ = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE user_id = ? AND action LIKE 'uploaded image:%' AND created_at > datetime('now', '-1 day')");
         $capQ->execute([$uid]);
-        if ((int)$capQ->fetchColumn() >= MAX_UPLOADS_PER_DAY) { http_response_code(429); echo json_encode(['ok' => false, 'error' => 'Daily upload limit reached — try again tomorrow.']); exit; }
+        if ((int)db_val($capQ) >= MAX_UPLOADS_PER_DAY) { http_response_code(429); echo json_encode(['ok' => false, 'error' => 'Daily upload limit reached — try again tomorrow.']); exit; }
     }
 
     // Timer-layout images get their own folder so they are identifiable,

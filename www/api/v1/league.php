@@ -29,6 +29,7 @@ $lid = (int)$key['league_id'];
 $stmt = $db->prepare('SELECT id, name, description, created_at FROM leagues WHERE id = ?');
 $stmt->execute([$lid]);
 $league = $stmt->fetch();
+$stmt->closeCursor();
 
 if (!$league) {
     // Key references a league that has been deleted. Treat as 404, not 500.
@@ -42,6 +43,7 @@ if (!$league) {
 $mc = $db->prepare('SELECT COUNT(*) FROM league_members WHERE league_id = ?');
 $mc->execute([$lid]);
 $member_count = (int)$mc->fetchColumn();
+$mc->closeCursor();
 
 api_log_request((int)$key['id'], 200);
 api_ok([

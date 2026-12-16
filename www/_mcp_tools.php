@@ -167,7 +167,7 @@ function gn_mcp_tools(): array {
         'whoami' => ['title' => 'Who am I', 'scope' => 'read', 'hints' => $ro, 'args' => [], 'required' => [],
             'description' => 'Who this connection acts as on Game Night, what it is allowed to do, the site\'s timezone, and the leagues they belong to with their role in each. Call this first.',
             'run' => function ($db, $a, $x) {
-                $u = $db->prepare('SELECT id, username, role, timezone FROM users WHERE id = ?'); $u->execute([$a['id']]); $u = $u->fetch(PDO::FETCH_ASSOC);
+                $u = $db->prepare('SELECT id, username, role, timezone FROM users WHERE id = ?'); $u->execute([$a['id']]); $u = db_one($u, PDO::FETCH_ASSOC);
                 return gn_ok(['user' => ['id' => (int)$u['id'], 'name' => (string)$u['username'], 'site_admin' => $u['role'] === 'admin', 'timezone' => (string)($u['timezone'] ?: get_setting('timezone', 'UTC'))],
                     'permissions' => $a['scopes'], 'site' => ['name' => (string)get_setting('site_name', 'Game Night'), 'url' => rtrim(get_site_url(), '/'), 'timezone' => (string)get_setting('timezone', 'UTC'),
                         'today' => (new DateTime('now', new DateTimeZone(get_setting('timezone', 'UTC'))))->format('Y-m-d')],

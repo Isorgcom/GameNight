@@ -103,6 +103,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $row = $db->prepare('SELECT title, content FROM posts WHERE id=?');
             $row->execute([$id]);
             $post_row = $row->fetch();
+            $row->closeCursor();
             $title    = $post_row['title'] ?? $id;
 
             // Extract /uploads/ image srcs from this post's content
@@ -121,7 +122,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         "SELECT COUNT(*) FROM posts WHERE id != ? AND content LIKE ?"
                     );
                     $inUse->execute([$id, '%/uploads/' . $filename . '%']);
-                    if ((int)$inUse->fetchColumn() > 0) continue;
+                    if ((int)db_val($inUse) > 0) continue;
 
                     $path = __DIR__ . '/uploads/' . $filename;
                     if (file_exists($path)) {
@@ -152,6 +153,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $row = $db->prepare('SELECT title, content FROM posts WHERE id=?');
             $row->execute([$id]);
             $post_row = $row->fetch();
+            $row->closeCursor();
             if (!$post_row) continue;
 
             if (!empty($post_row['content'])) {
@@ -163,7 +165,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if (basename($filename) !== $filename) continue;
                     $inUse = $db->prepare("SELECT COUNT(*) FROM posts WHERE id != ? AND content LIKE ?");
                     $inUse->execute([$id, '%/uploads/' . $filename . '%']);
-                    if ((int)$inUse->fetchColumn() > 0) continue;
+                    if ((int)db_val($inUse) > 0) continue;
                     $path = __DIR__ . '/uploads/' . $filename;
                     if (file_exists($path)) { unlink($path); $imgs_deleted++; }
                 }
@@ -192,6 +194,7 @@ if ($edit_id > 0) {
     $s = $db->prepare('SELECT * FROM posts WHERE id=?');
     $s->execute([$edit_id]);
     $edit_post = $s->fetch();
+    $s->closeCursor();
     if (!$edit_post) $edit_id = 0;
 }
 

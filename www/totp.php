@@ -122,6 +122,7 @@ function totp_verify_consume(PDO $db, int $uid, string $secret, string $code): b
     $stmt = $db->prepare('SELECT mfa_totp_last_step FROM users WHERE id = ?');
     $stmt->execute([$uid]);
     $last = (int)($stmt->fetchColumn() ?: 0);
+    $stmt->closeCursor();
     if ($step <= $last) return false; // already used this (or a later) step — replay
     $db->prepare('UPDATE users SET mfa_totp_last_step = ? WHERE id = ?')->execute([$step, $uid]);
     return true;

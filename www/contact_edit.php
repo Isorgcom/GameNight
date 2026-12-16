@@ -21,6 +21,7 @@ $rs = $db->prepare(
 );
 $rs->execute([$cid, $uid]);
 $c = $rs->fetch();
+$rs->closeCursor();
 if (!$c) {
     http_response_code(404);
     exit('Contact not found.');

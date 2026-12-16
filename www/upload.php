@@ -86,7 +86,7 @@ if ($current['role'] !== 'admin') {
                                WHERE user_id = ? AND action LIKE 'uploaded image:%'
                                  AND created_at > datetime('now', '-1 day')");
     $capQ->execute([(int)$current['id']]);
-    if ((int)$capQ->fetchColumn() >= MAX_UPLOADS_PER_DAY) {
+    if ((int)db_val($capQ) >= MAX_UPLOADS_PER_DAY) {
         http_response_code(429);
         header('Content-Type: application/json');
         echo json_encode(['error' => 'Daily upload limit reached — try again tomorrow.']);

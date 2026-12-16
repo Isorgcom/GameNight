@@ -29,7 +29,7 @@ if (!array_key_exists($screen, $screens)) {
 
 // Per-screen tip counts for the dropdown labels.
 $counts = [];
-foreach ($db->query("SELECT screen_key, COUNT(*) c FROM help_bubbles GROUP BY screen_key") as $r) {
+foreach ($db->query("SELECT screen_key, COUNT(*) c FROM help_bubbles GROUP BY screen_key")->fetchAll() as $r) {
     $counts[$r['screen_key']] = (int)$r['c'];
 }
 

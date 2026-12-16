@@ -163,7 +163,7 @@ function handle_events_post(): void {
             AND created_at > datetime('now','-1 hour')"
     );
     $rl->execute([$key_id]);
-    if ((int)$rl->fetchColumn() >= 60) {
+    if ((int)db_val($rl) >= 60) {
         api_log_request($key_id, 429);
         api_fail('Rate limit exceeded: 60 event creations per hour per key', 429);
     }
@@ -287,6 +287,7 @@ function handle_events_post(): void {
     $ow = $db->prepare('SELECT owner_id FROM leagues WHERE id = ?');
     $ow->execute([$league_id]);
     $owner_id = (int)$ow->fetchColumn();
+    $ow->closeCursor();
     if ($owner_id <= 0) {
         api_log_request($key_id, 404);
         api_fail('League not found', 404);
@@ -467,6 +468,7 @@ function handle_events_post(): void {
     $created_row = $db->prepare('SELECT created_at FROM events WHERE id = ?');
     $created_row->execute([$new_eid]);
     $created_at = api_db_utc_to_iso((string)$created_row->fetchColumn());
+    $created_row->closeCursor();
 
     $walkin_url = rtrim(get_site_url(), '/') . '/walkin.php?event_id=' . $new_eid . '&token=' . $walkin_token;
 
@@ -506,7 +508,7 @@ function handle_events_delete(): void {
             AND created_at > datetime('now','-1 hour')"
     );
     $rl->execute([$key_id]);
-    if ((int)$rl->fetchColumn() >= 60) {
+    if ((int)db_val($rl) >= 60) {
         api_log_request($key_id, 429);
         api_fail('Rate limit exceeded: 60 event deletions per hour per key', 429);
     }
@@ -523,6 +525,7 @@ function handle_events_delete(): void {
     $evtStmt = $db->prepare('SELECT id, title, start_date, league_id, cancelled_at FROM events WHERE id = ?');
     $evtStmt->execute([$event_id]);
     $evt = $evtStmt->fetch();
+    $evtStmt->closeCursor();
     if (!$evt || (int)$evt['league_id'] !== $league_id) {
         api_log_request($key_id, 404);
         api_fail('event_not_found', 404);
@@ -537,9 +540,10 @@ function handle_events_delete(): void {
     $ow = $db->prepare('SELECT owner_id FROM leagues WHERE id = ?');
     $ow->execute([$league_id]);
     $owner_id = (int)$ow->fetchColumn();
+    $ow->closeCursor();
 
     try {
-        $db->beginTransaction();
+        $db->exec('BEGIN IMMEDIATE');
 
         // Drop everything still queued for this event first, so a reminder
         // that has not fired yet cannot outlive the event. The cancellation
@@ -610,7 +614,7 @@ function handle_events_patch(): void {
             AND created_at > datetime('now','-1 hour')"
     );
     $rl->execute([$key_id]);
-    if ((int)$rl->fetchColumn() >= 60) {
+    if ((int)db_val($rl) >= 60) {
         api_log_request($key_id, 429);
         api_fail('Rate limit exceeded: 60 event updates per hour per key', 429);
     }
@@ -631,6 +635,7 @@ function handle_events_patch(): void {
     );
     $stmt->execute([$event_id]);
     $current = $stmt->fetch();
+    $stmt->closeCursor();
     if (!$current || (int)$current['league_id'] !== $league_id) {
         api_log_request($key_id, 404);
         api_fail('event_not_found', 404);
@@ -783,7 +788,7 @@ function handle_events_patch(): void {
     // ── Execute ──────────────────────────────────────────────────────────────
     $notifications_queued = 0;
     try {
-        $db->beginTransaction();
+        $db->exec('BEGIN IMMEDIATE');
 
         if (!empty($updates)) {
             $sets = [];
@@ -811,7 +816,7 @@ function handle_events_patch(): void {
         } elseif ($effective_is_poker === 1) {
             $sess = $db->prepare('SELECT id FROM poker_sessions WHERE event_id = ?');
             $sess->execute([$event_id]);
-            if ($sess->fetch()) {
+            if (db_one($sess)) {
                 if (!empty($poker_changes)) {
                     $sets = []; $args = [];
                     foreach ($poker_changes as $col => $val) { $sets[] = "$col = ?"; $args[] = $val; }
@@ -870,6 +875,7 @@ function handle_events_patch(): void {
     $finalStmt = $db->prepare('SELECT title, start_date, end_date, start_time, end_time, is_poker FROM events WHERE id = ?');
     $finalStmt->execute([$event_id]);
     $final = $finalStmt->fetch();
+    $finalStmt->closeCursor();
     $utc_tz = new DateTimeZone('UTC');
 
     api_log_request($key_id, 200);
@@ -904,7 +910,7 @@ function handle_events_invites_post(): void {
             AND created_at > datetime('now','-1 hour')"
     );
     $rl->execute([$key_id]);
-    if ((int)$rl->fetchColumn() >= 60) {
+    if ((int)db_val($rl) >= 60) {
         api_log_request($key_id, 429);
         api_fail('Rate limit exceeded: 60 invite calls per hour per key', 429);
     }
@@ -917,6 +923,7 @@ function handle_events_invites_post(): void {
     $evtStmt = $db->prepare('SELECT id, league_id, is_poker, waitlist_enabled FROM events WHERE id = ?');
     $evtStmt->execute([$event_id]);
     $evt = $evtStmt->fetch();
+    $evtStmt->closeCursor();
     if (!$evt || (int)$evt['league_id'] !== $league_id) {
         api_log_request($key_id, 404);
         api_fail('event_not_found', 404);
@@ -989,12 +996,13 @@ function handle_events_invites_post(): void {
     $sortStmt = $db->prepare('SELECT COALESCE(MAX(sort_order), 0) FROM event_invites WHERE event_id = ?');
     $sortStmt->execute([$event_id]);
     $next_sort = (int)$sortStmt->fetchColumn();
+    $sortStmt->closeCursor();
 
     $added = []; $skipped = []; $waitlisted = [];
     $notifications_queued = 0;
 
     try {
-        $db->beginTransaction();
+        $db->exec('BEGIN IMMEDIATE');
 
         // user_id written at insert, same reason as the create path above.
         $ins = $db->prepare(
@@ -1033,6 +1041,7 @@ function handle_events_invites_post(): void {
             $sess = $db->prepare('SELECT num_tables, seats_per_table FROM poker_sessions WHERE event_id = ?');
             $sess->execute([$event_id]);
             $row = $sess->fetch();
+            $sess->closeCursor();
             if ($row) {
                 $cap = (int)$row['num_tables'] * (int)$row['seats_per_table'];
                 $db->prepare(
@@ -1107,6 +1116,7 @@ function handle_events_get_one(): void {
     );
     $stmt->execute([$event_id]);
     $row = $stmt->fetch();
+    $stmt->closeCursor();
     if (!$row || (int)$row['league_id'] !== $league_id) {
         api_log_request($key_id, 404);
         api_fail('event_not_found', 404);
@@ -1168,7 +1178,7 @@ function handle_events_invites_get(): void {
     // events outside this key's league.
     $evtStmt = $db->prepare('SELECT id FROM events WHERE id = ? AND league_id = ?');
     $evtStmt->execute([$event_id, $league_id]);
-    if (!$evtStmt->fetchColumn()) {
+    if (!db_val($evtStmt)) {
         api_log_request($key_id, 404);
         api_fail('event_not_found', 404);
     }
@@ -1220,7 +1230,7 @@ function handle_events_invites_delete(): void {
             AND created_at > datetime('now','-1 hour')"
     );
     $rl->execute([$key_id]);
-    if ((int)$rl->fetchColumn() >= 60) {
+    if ((int)db_val($rl) >= 60) {
         api_log_request($key_id, 429);
         api_fail('Rate limit exceeded: 60 invitee removals per hour per key', 429);
     }
@@ -1236,6 +1246,7 @@ function handle_events_invites_delete(): void {
     $evtStmt = $db->prepare('SELECT id, title, start_date, league_id FROM events WHERE id = ?');
     $evtStmt->execute([$event_id]);
     $evt = $evtStmt->fetch();
+    $evtStmt->closeCursor();
     if (!$evt || (int)$evt['league_id'] !== $league_id) {
         api_log_request($key_id, 404);
         api_fail('event_not_found', 404);
@@ -1257,6 +1268,7 @@ function handle_events_invites_delete(): void {
     );
     $chk->execute([$event_id, $user_id]);
     $username = (string)($chk->fetchColumn() ?: '');
+    $chk->closeCursor();
     if ($username === '') {
         api_log_request($key_id, 404);
         api_fail('invitee_not_found', 404);
@@ -1270,7 +1282,7 @@ function handle_events_invites_delete(): void {
 
     $notifications_queued = 0;
     try {
-        $db->beginTransaction();
+        $db->exec('BEGIN IMMEDIATE');
 
         if ($notify) {
             // Match the UI: queue cancel_event with title/start_date in the payload
@@ -1334,7 +1346,7 @@ function handle_events_invites_patch(): void {
             AND created_at > datetime('now','-1 hour')"
     );
     $rl->execute([$key_id]);
-    if ((int)$rl->fetchColumn() >= 60) {
+    if ((int)db_val($rl) >= 60) {
         api_log_request($key_id, 429);
         api_fail('Rate limit exceeded: 60 invitee updates per hour per key', 429);
     }
@@ -1349,6 +1361,7 @@ function handle_events_invites_patch(): void {
     $evtStmt = $db->prepare('SELECT id, league_id FROM events WHERE id = ?');
     $evtStmt->execute([$event_id]);
     $evt = $evtStmt->fetch();
+    $evtStmt->closeCursor();
     if (!$evt || (int)$evt['league_id'] !== $league_id) {
         api_log_request($key_id, 404);
         api_fail('event_not_found', 404);
@@ -1367,6 +1380,7 @@ function handle_events_invites_patch(): void {
     );
     $invStmt->execute([$event_id, $user_id]);
     $current = $invStmt->fetch();
+    $invStmt->closeCursor();
     if (!$current) {
         api_log_request($key_id, 404);
         api_fail('invitee_not_found', 404);
@@ -1419,7 +1433,7 @@ function handle_events_invites_patch(): void {
 
     $promoted_from_waitlist = 0;
     try {
-        $db->beginTransaction();
+        $db->exec('BEGIN IMMEDIATE');
 
         $sets = [];
         $args = [];
@@ -1440,6 +1454,7 @@ function handle_events_invites_patch(): void {
             );
             $beforeStmt->execute([$event_id]);
             $approved_before = (int)$beforeStmt->fetchColumn();
+            $beforeStmt->closeCursor();
 
             maybe_promote_waitlisted($db, $event_id);
 
@@ -1449,6 +1464,7 @@ function handle_events_invites_patch(): void {
             );
             $afterStmt->execute([$event_id]);
             $approved_after = (int)$afterStmt->fetchColumn();
+            $afterStmt->closeCursor();
             // Approved goes UP by 1 for each promotion (waitlisted→approved).
             // The "no" RSVP itself doesn't change approval_status (still approved
             // but rsvp='no'), so the delta cleanly reflects promotions only.

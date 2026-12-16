@@ -18,15 +18,16 @@ $fnUid = (int)$user['id'];
 
 $fnQ = $db->prepare("SELECT 1 FROM user_help_dismissed WHERE user_id = ? AND screen_key = 'first_night'");
 $fnQ->execute([$fnUid]);
-if ($fnQ->fetchColumn()) return;
+if (db_val($fnQ)) return;
 
 $fnQ = $db->prepare('SELECT id, title, is_poker FROM events WHERE created_by = ? ORDER BY id DESC LIMIT 1');
 $fnQ->execute([$fnUid]);
 $fnEvent = $fnQ->fetch() ?: null;
+$fnQ->closeCursor();
 if (!$fnEvent) {
     $fnQ = $db->prepare('SELECT 1 FROM event_invites WHERE user_id = ? LIMIT 1');
     $fnQ->execute([$fnUid]);
-    if ($fnQ->fetchColumn()) return;   // a guest, not a host
+    if (db_val($fnQ)) return;   // a guest, not a host
 }
 
 $fnOne = function (string $sql) use ($db, $fnUid): bool {

@@ -73,6 +73,7 @@ function load_post(PDO $db, int $post_id): array {
     $stmt = $db->prepare('SELECT * FROM posts WHERE id = ?');
     $stmt->execute([$post_id]);
     $p = $stmt->fetch();
+    $stmt->closeCursor();
     if (!$p) pfail('Post not found', 404);
     return $p;
 }

@@ -110,13 +110,13 @@ function button_current_game(PDO $db, int $user_id): ?int {
     $q = $db->prepare("SELECT ps.id $base AND ps.status = 'active'
                        ORDER BY COALESCE(ps.started_at, t.started_at, t.updated_at, '') DESC, ps.id DESC LIMIT 1");
     $q->execute($who);
-    if (($sid = $q->fetchColumn()) !== false) return (int)$sid;
+    if (($sid = db_val($q)) !== false) return (int)$sid;
 
     $q = $db->prepare("SELECT ps.id $base AND ps.status = 'finished'
                          AND ps.finished_at >= datetime('now', ?)
                        ORDER BY ps.finished_at DESC LIMIT 1");
     $q->execute(array_merge($who, ['-' . BUTTON_FINISHED_SHOW_MIN . ' minutes']));
-    if (($sid = $q->fetchColumn()) !== false) return (int)$sid;
+    if (($sid = db_val($q)) !== false) return (int)$sid;
 
     // Setup: dated today (site timezone), or starting inside the window, which
     // covers a game dated tomorrow that starts early, seen the evening before.
@@ -161,6 +161,7 @@ function button_pairing_for_code(PDO $db, string $code): ?array {
     $q = $db->prepare("SELECT id, device FROM tv_pairings WHERE code = ? AND target IS NULL AND expires_at >= datetime('now')");
     $q->execute([$code]);
     $row = $q->fetch(PDO::FETCH_ASSOC);
+    $q->closeCursor();
     return $row ?: null;
 }
 
@@ -174,7 +175,7 @@ function button_count(PDO $db, int $user_id): int {
 /** The host's half: make the device row and point the pairing at it. */
 function button_claim(PDO $db, int $pairing_id, int $user_id, string $name): bool {
     button_drop_uncollected($db);
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     try {
         $db->prepare('INSERT INTO button_devices (user_id, name) VALUES (?, ?)')->execute([$user_id, $name]);
         $dev_id = (int)$db->lastInsertId();

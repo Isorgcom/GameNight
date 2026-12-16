@@ -63,6 +63,7 @@ if ($monthFilter) {
     $cnt = $db->prepare("SELECT COUNT(*) FROM posts p WHERE {$_vp['sql']} AND strftime('%Y-%m', datetime(p.created_at)) = ?");
     $cnt->execute(array_merge($_vp['params'], [$monthFilter]));
     $total = (int)$cnt->fetchColumn();
+    $cnt->closeCursor();
     $stmt = $db->prepare("SELECT p.id, p.title, p.content, p.created_at, p.pinned, p.league_id, p.author_id, l.name AS league_name
                           FROM posts p
                           LEFT JOIN leagues l ON l.id = p.league_id
@@ -73,6 +74,7 @@ if ($monthFilter) {
     $cnt = $db->prepare("SELECT COUNT(*) FROM posts p WHERE {$_vp['sql']}");
     $cnt->execute($_vp['params']);
     $total = (int)$cnt->fetchColumn();
+    $cnt->closeCursor();
     $stmt = $db->prepare("SELECT p.id, p.title, p.content, p.created_at, p.pinned, p.league_id, p.author_id, l.name AS league_name
                           FROM posts p
                           LEFT JOIN leagues l ON l.id = p.league_id

@@ -139,6 +139,7 @@ function gn_stats_window(PDO $db, int $league_id, array $args): array {
         $st = $db->prepare('SELECT id, name, start_date, end_date FROM league_seasons WHERE id = ? AND league_id = ?');
         $st->execute([(int)$args['season_id'], $league_id]);
         $season = $st->fetch(PDO::FETCH_ASSOC);
+        $st->closeCursor();
         if (!$season) return gn_err('season_not_found', 'No such season in this league.', 404);
         $from = (string)$season['start_date']; $to = (string)$season['end_date'];
         $range = 'season';
@@ -194,7 +195,7 @@ function gn_league_standings(PDO $db, array $actor, int $league_id, array $args 
         'season'    => $w['season'],
         'rank'      => $rank,
         'min_games_to_qualify' => $min,
-        'games_counted' => (int)$gc->fetchColumn(),
+        'games_counted' => (int)db_val($gc),
         'rows'      => $rows,   // raw rows; gn_standings_shape() makes the public form
     ]);
 }
@@ -279,6 +280,7 @@ function gn_player_history(PDO $db, array $actor, int $league_id, string $player
         $u = $db->prepare('SELECT username FROM users WHERE id = ?');
         $u->execute([(int)$player_key]);
         $name = $u->fetchColumn() ?: null;
+        $u->closeCursor();
         // Only a member of THIS league is nameable by id; anyone else is "no such player".
         if ($name === null || league_role($league_id, (int)$player_key) === null) {
             return gn_err('player_not_found', 'No such player in this league.', 404);

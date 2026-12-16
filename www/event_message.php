@@ -21,6 +21,7 @@ if ($token !== '') {
     );
     $stmt->execute([$token]);
     $msg = $stmt->fetch();
+    $stmt->closeCursor();
 }
 
 $event_date = $msg ? ($msg['occurrence_date'] ?: $msg['start_date']) : '';

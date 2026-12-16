@@ -24,6 +24,7 @@ $db   = get_db();
 $evStmt = $db->prepare('SELECT created_by, league_id FROM events WHERE id = ?');
 $evStmt->execute([$eid]);
 $ev = $evStmt->fetch();
+$evStmt->closeCursor();
 if (!$ev) { http_response_code(404); echo json_encode(['ok' => false]); exit; }
 // Owner, per-event manager (by account id), league owner/manager, or admin:
 // the one rule in can_manage_event().
@@ -130,6 +131,7 @@ $q = $db->prepare(
 );
 $q->execute([$eid]);
 $qr = $q->fetch() ?: [];
+$q->closeCursor();
 $invite_queue = [
     'pending'    => (int)($qr['pending'] ?? 0),
     'dispatched' => (int)($qr['dispatched'] ?? 0),

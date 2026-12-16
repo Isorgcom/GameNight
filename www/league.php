@@ -15,6 +15,7 @@ if ($league_id <= 0) { header('Location: /leagues.php'); exit; }
 $L = $db->prepare('SELECT * FROM leagues WHERE id = ?');
 $L->execute([$league_id]);
 $league = $L->fetch();
+$L->closeCursor();
 if (!$league) { http_response_code(404); echo 'League not found'; exit; }
 
 $myRole = league_role($league_id, $uid);
@@ -34,6 +35,7 @@ $canPost          = user_can_author_league_post($db, $league_id, $uid, $isAdmin)
 $rulesStmt = $db->prepare('SELECT id, title, content, created_at, author_id, league_id, is_rules_post FROM posts WHERE league_id = ? AND is_rules_post = 1 AND hidden = 0 LIMIT 1');
 $rulesStmt->execute([$league_id]);
 $rulesPost = $rulesStmt->fetch() ?: null;
+$rulesStmt->closeCursor();
 
 // ── CSV Export (must happen before any output) ────────────────────────────────
 if ($canManageMembers && (($_GET['action'] ?? '') === 'export_members')) {
@@ -181,7 +183,7 @@ if ($canManageMembers && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['actio
         if ($email !== '') {
             $dup = $db->prepare('SELECT 1 FROM league_members WHERE league_id = ? AND user_id IS NULL AND LOWER(contact_email) = ? LIMIT 1');
             $dup->execute([$league_id, $email]);
-            if ($dup->fetchColumn()) { $skipped++; continue; }
+            if (db_val($dup)) { $skipped++; continue; }
         }
 
         $token = bin2hex(random_bytes(16));
@@ -526,6 +528,7 @@ function ordinal($n) {
             $_hjq = $db->prepare("SELECT balance FROM league_jackpots WHERE league_id = ? AND jackpot_type = 'main'");
             $_hjq->execute([$league_id]);
             $_hjRow = $_hjq->fetchColumn();
+            $_hjq->closeCursor();
             if ($_hjRow !== false) { $_hj = true; $_hjBal = (int)$_hjRow; }
         } catch (Exception $e) { /* pre-migration DB */ }
         if ($_hj): ?>
@@ -1184,6 +1187,7 @@ function ordinal($n) {
             $ep = $db->prepare('SELECT * FROM posts WHERE id = ? AND league_id = ?');
             $ep->execute([$editPostId, $league_id]);
             $editPost = $ep->fetch() ?: null;
+            $ep->closeCursor();
             if ($editPost && !user_can_edit_post($db, $editPost, $uid, $isAdmin)) $editPost = null;
         }
         ?>

@@ -84,6 +84,7 @@ function share_needs_approval(PDO $db, int $event_id): bool {
     $s = $db->prepare('SELECT requires_approval, share_requires_approval FROM events WHERE id = ?');
     $s->execute([$event_id]);
     $r = $s->fetch();
+    $s->closeCursor();
     if (!$r) return true;
     return (int)$r['requires_approval'] === 1 || (int)($r['share_requires_approval'] ?? 1) === 1;
 }
@@ -106,6 +107,7 @@ function public_join_existing_row(PDO $db, int $event_id, int $uid): ?array {
     $chk = $db->prepare('SELECT id, approval_status, rsvp FROM event_invites WHERE event_id = ? AND user_id = ? AND occurrence_date IS NULL');
     $chk->execute([$event_id, $uid]);
     $r = $chk->fetch();
+    $chk->closeCursor();
     return $r ?: null;
 }
 
@@ -138,6 +140,7 @@ function public_join_notify(PDO $db, array $event, int $uid, string $username, s
         $u = $db->prepare('SELECT username, email, phone, preferred_contact FROM users WHERE id = ?');
         $u->execute([$uid]);
         $row = $u->fetch();
+        $u->closeCursor();
         if (!$row || !function_exists('send_notification')) return;
         $when  = public_join_when($event);
         $title = (string)$event['title'];
@@ -195,6 +198,7 @@ function public_join_event(PDO $db, array $event, array $in, string $source): ar
         $s->execute([$in['phone']]);
     }
     $existing = $s->fetch();
+    $s->closeCursor();
 
     if ($existing) {
         $uid = (int)$existing['id'];
@@ -219,7 +223,7 @@ function public_join_event(PDO $db, array $event, array $in, string $source): ar
     for ($n = 2; ; $n++) {
         $u = $db->prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)');
         $u->execute([$final]);
-        if (!$u->fetch()) break;
+        if (!db_one($u)) break;
         if ($n > 999) { $out['error'] = 'Could not generate a unique username. Please try a different name.'; return $out; }
         $final = $in['username_raw'] . $n;
     }
@@ -292,6 +296,7 @@ function public_join_account(PDO $db, array $event, array $user, string $source)
     $u = $db->prepare('SELECT email, phone FROM users WHERE id = ?');
     $u->execute([$uid]);
     $ud = $u->fetch() ?: [];
+    $u->closeCursor();
     public_join_insert($db, $eid, $uid, (string)$user['username'], $ud['email'] ?? null, $ud['phone'] ?? null, $status, $source);
     if ($status === 'approved') auto_add_to_league($db, $eid, $uid);
     db_log_activity($uid, "joined event id: $eid via $source link ($status)");

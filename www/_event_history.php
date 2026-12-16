@@ -26,6 +26,7 @@ function eh_load(PDO $db, int $eid): array {
     $st = $db->prepare('SELECT id, title, start_date, start_time, created_by, league_id, cancelled_at, reminders_enabled FROM events WHERE id = ?');
     $st->execute([$eid]);
     $d['event'] = $st->fetch(PDO::FETCH_ASSOC) ?: null;
+    $st->closeCursor();
     if (!$d['event']) return $d;
     $q = static function (string $sql, array $p) use ($db): array {
         $s = $db->prepare($sql); $s->execute($p); return $s->fetchAll(PDO::FETCH_ASSOC);

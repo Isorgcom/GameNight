@@ -100,6 +100,7 @@ function api_authenticate(): array {
     $stmt = $db->prepare('SELECT * FROM api_keys WHERE key_hash = ? AND revoked_at IS NULL');
     $stmt->execute([$hash]);
     $row = $stmt->fetch();
+    $stmt->closeCursor();
 
     if (!$row) {
         api_log_request(null, 401);
@@ -117,6 +118,7 @@ function api_authenticate(): array {
             $cs = $db->prepare('SELECT COUNT(*) FROM api_request_log WHERE key_id = ? AND created_at >= ?');
             $cs->execute([(int)$row['id'], $cutoff]);
             $recent = (int)$cs->fetchColumn();
+            $cs->closeCursor();
             if ($recent >= $rate_max) {
                 api_log_request((int)$row['id'], 429);
                 header('Retry-After: 30');
@@ -194,7 +196,7 @@ function api_token_log(?int $token_id, int $status, string $path): void {
         if ($token_id === null && $status === 401) {
             $seen = get_db()->prepare("SELECT 1 FROM api_request_log WHERE token_id IS NULL AND status = 401 AND ip = ? AND path = ? AND created_at > datetime('now', '-1 minute') LIMIT 1");
             $seen->execute([$_SERVER['REMOTE_ADDR'] ?? '', $path]);
-            if ($seen->fetchColumn()) return;
+            if (db_val($seen)) return;
         }
         get_db()->prepare(
             'INSERT INTO api_request_log (key_id, token_id, ip, method, path, status) VALUES (NULL, ?, ?, ?, ?, ?)'
@@ -247,6 +249,7 @@ function api_token_actor(string $audience = 'api'): array {
           WHERE t.token_hash = ?");
     $st->execute([hash('sha256', $token)]);
     $row = $st->fetch(PDO::FETCH_ASSOC);
+    $st->closeCursor();
     if (!$row) return $fail('invalid_token', 'That token is not valid. It may have been revoked.', 401);
     if ($row['client_id'] !== null && $audience !== 'mcp') {
         return $fail('invalid_token', 'That token was issued for the MCP endpoint and is not accepted here. Mint a personal token under Settings for the API.', 401);
@@ -262,7 +265,7 @@ function api_token_actor(string $audience = 'api'): array {
         try {
             $cs = $db->prepare('SELECT COUNT(*) FROM api_request_log WHERE token_id = ? AND created_at >= ?');
             $cs->execute([$tid, gmdate('Y-m-d H:i:s', time() - 60)]);
-            if ((int)$cs->fetchColumn() >= $rate_max) {
+            if ((int)db_val($cs) >= $rate_max) {
                 header('Retry-After: 30');
                 $f = $fail('rate_limited', "Rate limit exceeded ({$rate_max} requests a minute). Try again shortly.", 429);
                 $f['token_id'] = $tid;

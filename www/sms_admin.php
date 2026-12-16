@@ -158,6 +158,7 @@ function sms_admin_broadcast(PDO $db, int $eid, string $subject, string $bodyTex
     $occStmt = $db->prepare('SELECT start_date FROM events WHERE id = ?');
     $occStmt->execute([$eid]);
     $occ = $occStmt->fetchColumn() ?: null;
+    $occStmt->closeCursor();
 
     $token = bin2hex(random_bytes(16));
     $body  = sanitize_html('<p>' . htmlspecialchars($bodyText) . '</p>');
@@ -274,6 +275,7 @@ function sms_handle_admin_command(PDO $db, array $user, string $body, string $pr
                                 AND LOWER(username) = LOWER(?)");
         $find->execute([$ev['id'], $name]);
         $inv = $find->fetch();
+        $find->closeCursor();
         if (!$inv) {
             sms_admin_reply($provider, "No invitee named \"$name\" on \"{$ev['title']}\".");
             return true;
@@ -388,6 +390,7 @@ function sms_admin_handle_confirm(PDO $db, array $user, string $provider): void 
     $row = $db->prepare('SELECT command, event_id, payload FROM sms_pending_admin WHERE user_id = ?');
     $row->execute([$actorId]);
     $pending = $row->fetch();
+    $row->closeCursor();
     if (!$pending) {
         sms_admin_reply($provider, "Nothing to confirm.");
         return;
@@ -409,6 +412,7 @@ function sms_admin_handle_confirm(PDO $db, array $user, string $provider): void 
     $ev = $db->prepare('SELECT title, start_date, cancelled_at FROM events WHERE id = ?');
     $ev->execute([$eid]);
     $evRow = $ev->fetch();
+    $ev->closeCursor();
     if (!$evRow) {
         sms_admin_reply($provider, "That event no longer exists.");
         return;

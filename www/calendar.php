@@ -18,6 +18,7 @@ if ($current && !$isAdmin) {
     $mgrCheck = $db->prepare("SELECT 1 FROM event_invites WHERE user_id=? AND event_role='manager' LIMIT 1");
     $mgrCheck->execute([(int)$current['id']]);
     $isAnyEventManager = (bool)$mgrCheck->fetch();
+    $mgrCheck->closeCursor();
 }
 $canEditEvents = $canCreateEvents || $isAnyEventManager;
 // For non-admins we no longer preload every site user into the event editor —
@@ -183,12 +184,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $chk = $db->prepare("SELECT 1 FROM event_invites WHERE event_id=? AND user_id=? AND occurrence_date IS NULL AND approval_status='approved'");
         $chk->execute([$eid, (int)$current['id']]);
-        if (!$chk->fetchColumn()) {
+        if (!db_val($chk)) {
             echo json_encode(['ok' => false, 'error' => 'Only invitees can set a reminder.']); exit;
         }
         $evq = $db->prepare('SELECT start_date, start_time FROM events WHERE id=?');
         $evq->execute([$eid]);
         $eRow = $evq->fetch();
+        $evq->closeCursor();
         if (!$eRow) { echo json_encode(['ok' => false, 'error' => 'Event not found.']); exit; }
 
         $site_tz = new DateTimeZone(get_setting('timezone', 'UTC'));
@@ -206,7 +208,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $seen->execute([$eid, $eRow['start_date'], strtolower($current['username']), $type_tag]);
         $dup = $db->prepare("SELECT 1 FROM pending_notifications WHERE event_id=? AND user_id=? AND notify_type='reminder' AND payload = ?");
         $dup->execute([$eid, (int)$current['id'], json_encode(['offset_minutes' => $offset])]);
-        if ($seen->fetchColumn() || $dup->fetchColumn()) {
+        // Both values on their own lines: a statement skipped by the || would
+        // stay an open read.
+        $wasSeen = db_val($seen);
+        $isDup   = db_val($dup);
+        if ($wasSeen || $isDup) {
             echo json_encode(['ok' => true, 'already' => true]); exit;
         }
         queue_event_notification($db, $eid, $current['username'], 'reminder', null,
@@ -249,6 +255,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $evOwner = $db->prepare('SELECT created_by FROM events WHERE id=?');
             $evOwner->execute([$eid]);
             $ownerRow = $evOwner->fetch();
+            $evOwner->closeCursor();
             $isOwner  = $ownerRow && (int)$ownerRow['created_by'] === (int)$current['id'];
             if ($isAdmin || $isOwner) {
                 $target_username = trim($_POST['target_username']);
@@ -272,7 +279,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$on_behalf) {
                 $selfInv = $db->prepare("SELECT 1 FROM event_invites WHERE event_id=? AND $invWhere AND occurrence_date IS NULL");
                 $selfInv->execute([$eid, $invKey]);
-                if (!$selfInv->fetchColumn()) {
+                if (!db_val($selfInv)) {
                     if (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && $_SERVER['HTTP_X_REQUESTED_WITH'] === 'XMLHttpRequest') {
                         http_response_code(403);
                         header('Content-Type: application/json');
@@ -289,6 +296,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $statusStmt = $db->prepare("SELECT approval_status FROM event_invites WHERE event_id=? AND $invWhere AND occurrence_date IS NULL");
             $statusStmt->execute([$eid, $invKey]);
             $currentApproval = $statusStmt->fetchColumn() ?: 'approved';
+            $statusStmt->closeCursor();
             if (!$on_behalf && $currentApproval !== 'approved') {
                 if (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && $_SERVER['HTTP_X_REQUESTED_WITH'] === 'XMLHttpRequest') {
                     header('Content-Type: application/json');
@@ -307,6 +315,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $chk = $db->prepare("SELECT id, rsvp FROM event_invites WHERE event_id=? AND $invWhere AND occurrence_date=?");
                 $chk->execute([$eid, $invKey, $occDate]);
                 $existing = $chk->fetch();
+                $chk->closeCursor();
                 $oldRsvp  = $existing ? ($existing['rsvp'] ?: null) : null;
                 if ($existing) {
                     $db->prepare("UPDATE event_invites SET rsvp=? {$approval_clause} WHERE id=?")->execute([$rsvp, $existing['id']]);
@@ -315,6 +324,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $baseStmt = $db->prepare("SELECT user_id, phone, email, approval_status FROM event_invites WHERE event_id=? AND $invWhere AND occurrence_date IS NULL");
                     $baseStmt->execute([$eid, $invKey]);
                     $baseRow = $baseStmt->fetch();
+                    $baseStmt->closeCursor();
                     $baseApproval = $on_behalf ? 'approved' : ($baseRow['approval_status'] ?? 'approved');
                     // The occurrence row carries the base row's own link as it is: a
                     // typed-in row is never linked to an account later by its name.
@@ -329,6 +339,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $oldRsvpStmt = $db->prepare("SELECT rsvp FROM event_invites WHERE event_id=? AND $invWhere AND occurrence_date IS NULL");
                 $oldRsvpStmt->execute([$eid, $invKey]);
                 $oldRsvp = ($oldRsvpStmt->fetchColumn()) ?: null;
+                $oldRsvpStmt->closeCursor();
                 $db->prepare("UPDATE event_invites SET rsvp=? {$approval_clause} WHERE event_id=? AND $invWhere AND occurrence_date IS NULL")
                    ->execute([$rsvp, $eid, $invKey]);
             }
@@ -362,6 +373,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $urow = $db->prepare('SELECT phone, email FROM users WHERE id=?');
         $urow->execute([$current['id']]);
         $udata = $urow->fetch();
+        $urow->closeCursor();
         $signup_pending = false;
         // Authorization: only allow self-signup to events this user is permitted to
         // see/join (public, a league they belong to, created by them, already invited,
@@ -373,6 +385,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $gate = $db->prepare("SELECT e.id FROM events e WHERE e.id = ? AND {$vis['sql']}");
             $gate->execute(array_merge([$eid], $vis['params']));
             $signup_allowed = (bool)$gate->fetch();
+            $gate->closeCursor();
         }
         if (!$signup_allowed) {
             if (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && $_SERVER['HTTP_X_REQUESTED_WITH'] === 'XMLHttpRequest') {
@@ -386,6 +399,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $chk = $db->prepare('SELECT id, approval_status FROM event_invites WHERE event_id=? AND user_id=?');
             $chk->execute([$eid, (int)$current['id']]);
             $existing_signup = $chk->fetch();
+            $chk->closeCursor();
             if (!$existing_signup) {
                 // Self-signup: approval gate fires if the event has requires_approval=1.
                 $approval = invite_approval_status($eid, 'self');
@@ -441,6 +455,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $owner = $db->prepare('SELECT created_by, title, start_date FROM events WHERE id=?');
             $owner->execute([$eid]);
             $evRow = $owner->fetch();
+            $owner->closeCursor();
             if (can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
                 $newStatus = ($action === 'approve_invite') ? 'approved' : 'denied';
                 if ($newStatus === 'approved') {

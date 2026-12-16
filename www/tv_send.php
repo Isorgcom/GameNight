@@ -27,7 +27,7 @@ $pick = (int)($_POST['event_id'] ?? $_GET['event_id'] ?? 0);
 if ($code !== '') {
     $bq = $db->prepare("SELECT 1 FROM tv_pairings WHERE code = ? AND device = 'button' AND target IS NULL AND expires_at >= datetime('now')");
     $bq->execute([$code]);
-    if ($bq->fetchColumn()) { header('Location: /button?c=' . rawurlencode($code)); exit; }
+    if (db_val($bq)) { header('Location: /button?c=' . rawurlencode($code)); exit; }
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -50,9 +50,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $sq = $db->prepare("SELECT id, game_type FROM poker_sessions WHERE event_id = ?");
         $sq->execute([$event_id]);
         $sess = $sq->fetch();
+        $sq->closeCursor();
         $pq = $db->prepare("SELECT id FROM tv_pairings WHERE code = ? AND target IS NULL AND expires_at >= datetime('now')");
         $pq->execute([$code]);
         $pair_id = (int)($pq->fetchColumn() ?: 0);
+        $pq->closeCursor();
         if (!$sess || ($sess['game_type'] ?? '') === 'cash') {
             $error = 'That game has no tournament timer to show.';
         } elseif (!$pair_id) {
@@ -93,7 +95,7 @@ if ($pick && can_manage_event($db, $pick, (int)$current['id'], $isAdmin) && !eve
     $pq = $db->prepare("SELECT e.id, e.title, e.start_date, ps.status AS session_status, ps.game_type
                         FROM events e JOIN poker_sessions ps ON ps.event_id = e.id WHERE e.id = ?");
     $pq->execute([$pick]);
-    if (($prow = $pq->fetch()) && ($prow['game_type'] ?? '') !== 'cash') array_unshift($games, $prow);
+    if (($prow = db_one($pq)) && ($prow['game_type'] ?? '') !== 'cash') array_unshift($games, $prow);
 }
 $games = array_slice($games, 0, 12);
 
@@ -104,6 +106,7 @@ if (!empty($_GET['sent']) && can_manage_event($db, (int)$_GET['sent'], (int)$cur
     $tq = $db->prepare('SELECT title FROM events WHERE id = ?');
     $tq->execute([(int)$_GET['sent']]);
     $sent_title = (string)($tq->fetchColumn() ?: '');
+    $tq->closeCursor();
 }
 $tv_label = preg_replace('#^https?://#', '', rtrim(get_site_url(), '/')) . '/tv';
 ?>

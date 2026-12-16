@@ -38,6 +38,7 @@ $stmt = $db->prepare(
 );
 $stmt->execute([$lid]);
 $row = $stmt->fetch();
+$stmt->closeCursor();
 
 $rules = null;
 if ($row) {

@@ -40,6 +40,7 @@ if (!preg_match('/^[0-9a-f]{32}$/', $secret)) { http_response_code(400); echo js
 $q = $db->prepare("SELECT id, target, expires_at < datetime('now') AS expired FROM tv_pairings WHERE secret = ?");
 $q->execute([$secret]);
 $row = $q->fetch();
+$q->closeCursor();
 if (!$row || (!$row['target'] && $row['expired'])) {
     echo json_encode(['ok' => true, 'expired' => true]);
     exit;

@@ -33,6 +33,7 @@ $stmt = $db->prepare('SELECT ei.id, ei.event_id, ei.username, ei.user_id, ei.rsv
                        WHERE ei.rsvp_token = ?');
 $stmt->execute([$token]);
 $invite = $stmt->fetch();
+$stmt->closeCursor();
 
 if (!$invite) {
     show_page('Link Expired', 'This RSVP link is no longer valid. The event may have been updated.', 'error');

@@ -31,6 +31,7 @@ if ($_nu && !empty($_nu['id'])) {
         $_nfq = get_db()->prepare('SELECT COUNT(*) FROM user_notifications WHERE user_id = ? AND is_read = 0');
         $_nfq->execute([(int)$_nu['id']]);
         $_nf_unread = (int)$_nfq->fetchColumn();
+        $_nfq->closeCursor();
     } catch (Throwable $e) {}
 }
 // Unread direct messages (Messages link badge). Guarded like the bell.
@@ -43,6 +44,7 @@ if ($_nu && !empty($_nu['id'])) {
               AND m.id > MAX(p.last_read_msg_id, p.cleared_before_id)');
         $_dmq->execute([':me' => (int)$_nu['id']]);
         $_dm_unread = (int)$_dmq->fetchColumn();
+        $_dmq->closeCursor();
     } catch (Throwable $e) {}
 }
 // Badges are always rendered (hidden at zero) so the live poller in

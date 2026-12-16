@@ -25,6 +25,7 @@ if ($event_id > 0) {
     $eq = $db->prepare("SELECT e.* FROM events e WHERE e.id = ? AND {$vis['sql']}");
     $eq->execute(array_merge([$event_id], $vis['params']));
     $event = $eq->fetch();
+    $eq->closeCursor();
     if (!$event) {
         http_response_code(404);
         exit('Event not found.');
@@ -48,6 +49,7 @@ if ($event_id > 0) {
     $s = $db->prepare('SELECT id, username, role FROM users WHERE id = ?');
     $s->execute([$other_id]);
     $other = $s->fetch();
+    $s->closeCursor();
     if ($other && $other_id === $uid) {
         header('Location: /messages.php');
         exit;
@@ -75,6 +77,7 @@ if ($isEventChat) {
     $hg->execute([(int)$conv['event_id']]);
     $canRunEvent = can_manage_event($db, (int)$conv['event_id'], $uid, ($current['role'] ?? '') === 'admin');
     $hideMembers = (int)$hg->fetchColumn() === 1 && !$canRunEvent;
+    $hg->closeCursor();
 }
 // Whoever runs the event can take out the people who were added to its chat by
 // hand. Everyone else is here through the guest list and leaves by it.

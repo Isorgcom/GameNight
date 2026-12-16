@@ -77,6 +77,7 @@ $tc = $db->prepare(
 );
 $tc->execute([$lid, $now_utc]);
 $total = (int)$tc->fetchColumn();
+$tc->closeCursor();
 
 $base = rtrim(get_site_url(), '/');
 $posts = [];
@@ -127,6 +128,7 @@ function handle_posts_get_one(int $post_id): void {
     );
     $stmt->execute([$post_id, $lid, $now_utc]);
     $r = $stmt->fetch();
+    $stmt->closeCursor();
     if (!$r) {
         api_log_request($key_id, 404);
         api_fail('post_not_found', 404);
@@ -207,7 +209,7 @@ function handle_posts_post(): void {
             AND created_at > datetime('now','-1 hour')"
     );
     $rl->execute([$key_id]);
-    if ((int)$rl->fetchColumn() >= 60) {
+    if ((int)db_val($rl) >= 60) {
         api_log_request($key_id, 429);
         api_fail('Rate limit exceeded: 60 post creations per hour per key', 429);
     }
@@ -259,6 +261,7 @@ function handle_posts_post(): void {
     $ow = $db->prepare('SELECT owner_id FROM leagues WHERE id = ?');
     $ow->execute([$league_id]);
     $owner_id = (int)$ow->fetchColumn();
+    $ow->closeCursor();
     if ($owner_id <= 0) {
         api_log_request($key_id, 404);
         api_fail('League not found', 404);
@@ -287,6 +290,7 @@ function handle_posts_post(): void {
     );
     $rowStmt->execute([$post_id]);
     $r = $rowStmt->fetch();
+    $rowStmt->closeCursor();
 
     api_log_request($key_id, 200);
     api_ok(posts_serialize_row($r, rtrim(get_site_url(), '/')), 0);
@@ -312,7 +316,7 @@ function handle_posts_patch(): void {
             AND created_at > datetime('now','-1 hour')"
     );
     $rl->execute([$key_id]);
-    if ((int)$rl->fetchColumn() >= 60) {
+    if ((int)db_val($rl) >= 60) {
         api_log_request($key_id, 429);
         api_fail('Rate limit exceeded: 60 post updates per hour per key', 429);
     }
@@ -328,6 +332,7 @@ function handle_posts_patch(): void {
     );
     $stmt->execute([$post_id]);
     $current = $stmt->fetch();
+    $stmt->closeCursor();
     if (!$current || (int)$current['league_id'] !== $league_id) {
         api_log_request($key_id, 404);
         api_fail('post_not_found', 404);
@@ -379,7 +384,7 @@ function handle_posts_patch(): void {
     }
 
     try {
-        $db->beginTransaction();
+        $db->exec('BEGIN IMMEDIATE');
         $sets = [];
         $args = [];
         foreach ($updates as $col => $val) { $sets[] = "$col = ?"; $args[] = $val; }
@@ -404,6 +409,7 @@ function handle_posts_patch(): void {
     );
     $rowStmt->execute([$post_id]);
     $r = $rowStmt->fetch();
+    $rowStmt->closeCursor();
 
     $resp = posts_serialize_row($r, rtrim(get_site_url(), '/'));
     $resp['fields_changed'] = $fields_changed;
@@ -432,7 +438,7 @@ function handle_posts_delete(): void {
             AND created_at > datetime('now','-1 hour')"
     );
     $rl->execute([$key_id]);
-    if ((int)$rl->fetchColumn() >= 60) {
+    if ((int)db_val($rl) >= 60) {
         api_log_request($key_id, 429);
         api_fail('Rate limit exceeded: 60 post deletions per hour per key', 429);
     }
@@ -446,6 +452,7 @@ function handle_posts_delete(): void {
     $stmt = $db->prepare('SELECT id, title, league_id FROM posts WHERE id = ?');
     $stmt->execute([$post_id]);
     $row = $stmt->fetch();
+    $stmt->closeCursor();
     if (!$row || (int)$row['league_id'] !== $league_id) {
         api_log_request($key_id, 404);
         api_fail('post_not_found', 404);
@@ -454,7 +461,7 @@ function handle_posts_delete(): void {
 
     $comments_deleted = 0;
     try {
-        $db->beginTransaction();
+        $db->exec('BEGIN IMMEDIATE');
 
         $cd = $db->prepare("DELETE FROM comments WHERE type = 'post' AND content_id = ?");
         $cd->execute([$post_id]);

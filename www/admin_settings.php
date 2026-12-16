@@ -143,7 +143,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $testDb = new PDO('sqlite:' . $tmp);
                     $testDb->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
                     $check = $testDb->query("SELECT name FROM sqlite_master WHERE type='table' AND name='users'");
-                    if (!$check->fetch()) {
+                    if (!db_one($check)) {
                         throw new Exception('Not a valid GameNight database (missing users table).');
                     }
                     $testDb = null;
@@ -467,7 +467,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     // Check if username already exists
                     $exists = $db->prepare('SELECT id FROM users WHERE LOWER(username)=?');
                     $exists->execute([$username]);
-                    if ($exists->fetch()) { $skipped++; continue; }
+                    if (db_one($exists)) { $skipped++; continue; }
                     // Generate a random temp password
                     $tmp_pw = bin2hex(random_bytes(8));
                     $hash   = password_hash($tmp_pw, PASSWORD_BCRYPT);
@@ -578,6 +578,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $stmt2 = $db->prepare("SELECT email, username FROM users WHERE id=? AND email IS NOT NULL AND email != ''");
                     $stmt2->execute([$uid]);
                     $row = $stmt2->fetch();
+                    $stmt2->closeCursor();
                     if ($row) $recipients[] = [$row['email'], $row['username']];
                 }
 

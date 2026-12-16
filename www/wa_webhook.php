@@ -109,6 +109,7 @@ $db   = get_db();
 $stmt = $db->prepare('SELECT id, username, role FROM users WHERE phone = ? OR phone = ?');
 $stmt->execute([$normalized, $digits]);
 $user = $stmt->fetch();
+$stmt->closeCursor();
 
 // Attribute to an event + person and tag the log row for the host conversation
 // view (sms_conversations.php). Passive: never changes command handling below.
@@ -339,6 +340,7 @@ $pendStmt = $db->prepare("
 ");
 $pendStmt->execute([(int)$user['id'], $today]);
 $has_pending = (int)$pendStmt->fetchColumn() > 0;
+$pendStmt->closeCursor();
 
 // ── Handle direct "N RSVP" or "ALL RSVP" format ────────────────────────────
 if ($directNumber !== null || $directAll) {
@@ -382,6 +384,7 @@ if ($isNumber || $isAll) {
     $pending = $db->prepare('SELECT rsvp_value FROM sms_pending_rsvp WHERE user_id = ?');
     $pending->execute([$user['id']]);
     $pendingRow = $pending->fetch();
+    $pending->closeCursor();
 
     if ($pendingRow) {
         $rsvp = $pendingRow['rsvp_value'];

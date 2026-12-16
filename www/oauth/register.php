@@ -16,7 +16,7 @@ $ip = get_client_ip();
 // A handful an hour from one address is plenty for a person adding a connector.
 $n = $db->prepare("SELECT COUNT(*) FROM oauth_clients WHERE kind = 'dcr' AND created_ip = ? AND created_at > datetime('now', '-1 hour')");
 $n->execute([$ip]);
-if ((int)$n->fetchColumn() >= 20) { header('Retry-After: 600'); oauth_error('temporarily_unavailable', 'Too many registrations from this address. Try again later.', 429); }
+if ((int)db_val($n) >= 20) { header('Retry-After: 600'); oauth_error('temporarily_unavailable', 'Too many registrations from this address. Try again later.', 429); }
 // Registrations that were never used to sign anyone in do not pile up.
 try {
     $db->exec("DELETE FROM oauth_clients WHERE kind = 'dcr' AND created_at < datetime('now', '-30 day')

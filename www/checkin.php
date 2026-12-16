@@ -13,6 +13,7 @@ if (!$event_id) { http_response_code(400); exit('Missing event_id'); }
 $evStmt = $db->prepare('SELECT * FROM events WHERE id = ?');
 $evStmt->execute([$event_id]);
 $event = $evStmt->fetch();
+$evStmt->closeCursor();
 if (!$event) { http_response_code(404); exit('Event not found'); }
 if (!can_manage_event($db, (int)$event_id, (int)$current['id'], $isAdmin)) {
     http_response_code(403); exit('Access denied');
@@ -39,7 +40,7 @@ foreach (user_leagues((int)$current['id']) as $_lg) {
     }
 }
 if ($isAdmin) {
-    foreach ($db->query('SELECT id, name FROM leagues ORDER BY LOWER(name)') as $_lg) {
+    foreach ($db->query('SELECT id, name FROM leagues ORDER BY LOWER(name)')->fetchAll() as $_lg) {
         $assignable_leagues[(int)$_lg['id']] = $_lg['name'];
     }
 }
@@ -53,6 +54,7 @@ if ($_curLeague && !isset($assignable_leagues[$_curLeague])) {
     $_lgName = $db->prepare('SELECT name FROM leagues WHERE id = ?');
     $_lgName->execute([$_curLeague]);
     $assignable_leagues[$_curLeague] = ($_lgName->fetchColumn() ?: 'League #' . $_curLeague) . ' (current)';
+    $_lgName->closeCursor();
 }
 
 // Walk-in autocomplete suggestions. Admins see every site username; non-admins see only
@@ -97,6 +99,7 @@ if ($isAdmin) {
 $sessStmt = $db->prepare('SELECT * FROM poker_sessions WHERE event_id = ?');
 $sessStmt->execute([$event_id]);
 $session = $sessStmt->fetch();
+$sessStmt->closeCursor();
 
 // Timer flags for the Setup → Timer tab: whether the Timer button opens the
 // Tournament Timer (layout) display, and which layout it is bound to.
@@ -109,6 +112,7 @@ if ($session) {
         $ubq = $db->prepare('SELECT use_beta, layout_id, layout_builtin FROM timer_state WHERE session_id = ?');
         $ubq->execute([(int)$session['id']]);
         $ubrow = $ubq->fetch();
+        $ubq->closeCursor();
         // No timer row yet: show what it will be born as (the viewer's default),
         // so the Setup box and the clock the Timer button opens agree.
         $use_beta_timer = $ubrow ? (int)($ubrow['use_beta'] ?? 0)

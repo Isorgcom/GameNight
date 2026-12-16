@@ -21,6 +21,7 @@ if ($code !== '') {
     $s = $db->prepare('SELECT * FROM leagues WHERE invite_code = ? LIMIT 1');
     $s->execute([$code]);
     $league = $s->fetch() ?: null;
+    $s->closeCursor();
 }
 
 $current = current_user();
@@ -81,7 +82,7 @@ if ($league['approval_mode'] === 'auto') {
     // FYI to owner
     $stmt = $db->prepare('SELECT username, email, phone, preferred_contact FROM users WHERE id = ?');
     $stmt->execute([(int)$league['owner_id']]);
-    if ($ownerRow = $stmt->fetch()) {
+    if ($ownerRow = db_one($stmt)) {
         send_notification(
             $ownerRow['username'] ?? '',
             $ownerRow['email']    ?? '',
@@ -100,7 +101,7 @@ if ($league['approval_mode'] === 'auto') {
 // Manual: create a pending join request if one doesn't already exist.
 $chk = $db->prepare("SELECT 1 FROM league_join_requests WHERE league_id = ? AND user_id = ? AND status = 'pending'");
 $chk->execute([$league_id, $uid]);
-if (!$chk->fetchColumn()) {
+if (!db_val($chk)) {
     try {
         $db->prepare(
             "INSERT INTO league_join_requests (league_id, user_id, message, status) VALUES (?, ?, ?, 'pending')"
@@ -116,7 +117,7 @@ if (!$chk->fetchColumn()) {
     foreach ($approvers->fetchAll() as $a) {
         $u = $db->prepare('SELECT username, email, phone, preferred_contact FROM users WHERE id = ?');
         $u->execute([(int)$a['user_id']]);
-        if ($row = $u->fetch()) {
+        if ($row = db_one($u)) {
             send_notification(
                 $row['username'] ?? '',
                 $row['email']    ?? '',

@@ -100,6 +100,7 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
     $ts = $db->prepare('SELECT * FROM timer_state WHERE remote_key = ?');
     $ts->execute([$remote_key]);
     $timer = $ts->fetch();
+    $ts->closeCursor();
     if (!$timer) {
         // This markup is a PHP string, not template output, so the cache-buster
         // has to be concatenated. A short-echo tag here is never evaluated, and
@@ -115,6 +116,7 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
     $sess = $db->prepare('SELECT ps.*, e.title as event_title, e.id as event_id FROM poker_sessions ps JOIN events e ON ps.event_id = e.id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $session = $sess->fetch();
+    $sess->closeCursor();
 
     if ($timer['preset_id']) {
         $lvl = $db->prepare('SELECT * FROM blind_preset_levels WHERE preset_id = ? ORDER BY level_number');
@@ -131,6 +133,7 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
         $evStmt = $db->prepare('SELECT * FROM events WHERE id = ?');
         $evStmt->execute([(int)$session['event_id']]);
         $event = $evStmt->fetch();
+        $evStmt->closeCursor();
     }
 
     // Check if logged-in user can control. The remote key alone is view-only;
@@ -162,6 +165,7 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
         $t = $db->prepare('SELECT title FROM events WHERE id = ?');
         $t->execute([$event_id]);
         $eventTitle = $t->fetchColumn();
+        $t->closeCursor();
         // verify_event_access() 404s a missing event before checking rights;
         // keep that contract rather than reporting someone else's deleted game
         // as a permissions problem.
@@ -183,10 +187,12 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
         $ev = $db->prepare('SELECT * FROM events WHERE id = ?');
         $ev->execute([$event_id]);
         $event = $ev->fetch();
+        $ev->closeCursor();
 
         $sess = $db->prepare('SELECT * FROM poker_sessions WHERE event_id = ?');
         $sess->execute([$event_id]);
         $session = $sess->fetch();
+        $sess->closeCursor();
 
         if (!$session) {
             header('Location: /checkin.php?event_id=' . $event_id);
@@ -197,11 +203,13 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
         $ts = $db->prepare('SELECT * FROM timer_state WHERE session_id = ?');
         $ts->execute([$session['id']]);
         $timer = $ts->fetch();
+        $ts->closeCursor();
 
         if (!$timer) {
             $preset = $db->prepare('SELECT id FROM blind_presets WHERE is_default = 1 LIMIT 1');
             $preset->execute();
             $defaultPreset = $preset->fetch();
+            $preset->closeCursor();
             $preset_id = $defaultPreset ? (int)$defaultPreset['id'] : null;
 
             $duration = 900;
@@ -209,6 +217,7 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
                 $flvl = $db->prepare('SELECT duration_minutes FROM blind_preset_levels WHERE preset_id = ? AND level_number = 1');
                 $flvl->execute([$preset_id]);
                 $fl = $flvl->fetch();
+                $flvl->closeCursor();
                 if ($fl) $duration = (int)$fl['duration_minutes'] * 60;
             }
 
@@ -218,6 +227,7 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
 
             $ts->execute([$session['id']]);
             $timer = $ts->fetch();
+            $ts->closeCursor();
         }
 
         // This game's Setup switch says the Tournament Timer, so hand it over
@@ -248,11 +258,13 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
         $ts = $db->prepare('SELECT * FROM timer_state WHERE session_id = ?');
         $ts->execute([$standalone_sid]);
         $timer = $ts->fetch();
+        $ts->closeCursor();
 
         if (!$timer) {
             $preset = $db->prepare('SELECT id FROM blind_presets WHERE is_default = 1 LIMIT 1');
             $preset->execute();
             $defaultPreset = $preset->fetch();
+            $preset->closeCursor();
             $preset_id = $defaultPreset ? (int)$defaultPreset['id'] : null;
 
             $duration = 900;
@@ -260,6 +272,7 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
                 $flvl = $db->prepare('SELECT duration_minutes FROM blind_preset_levels WHERE preset_id = ? AND level_number = 1');
                 $flvl->execute([$preset_id]);
                 $fl = $flvl->fetch();
+                $flvl->closeCursor();
                 if ($fl) $duration = (int)$fl['duration_minutes'] * 60;
             }
 
@@ -274,6 +287,7 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
                 $gc = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE action = 'guest_timer_created' AND ip = ? AND created_at > datetime('now', '-1 hour')");
                 $gc->execute([get_client_ip()]);
                 $guest_capped = (int)$gc->fetchColumn() >= 10;
+                $gc->closeCursor();
                 if (!$guest_capped) db_log_anon_activity('guest_timer_created');
             }
             if ($guest_capped) {
@@ -284,6 +298,7 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
                     ->execute([$standalone_sid, $preset_id, $duration, $remote_key, $user_id]);
                 $ts->execute([$standalone_sid]);
                 $timer = $ts->fetch();
+                $ts->closeCursor();
             }
         }
 

@@ -65,6 +65,7 @@ if ($action === 'create') {
         $maxStmt = $db->prepare('SELECT COALESCE(MAX(sort_order), 0) + 1 FROM help_bubbles WHERE screen_key = ?');
         $maxStmt->execute([$screen]);
         $order = (int)$maxStmt->fetchColumn();
+        $maxStmt->closeCursor();
     }
     $db->prepare('INSERT INTO help_bubbles (screen_key, title, body, anchor_selector, bubble_index, always_show, hosts_only, sort_order, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)')
         ->execute([$screen, $title !== '' ? $title : null, $body, $anchor !== '' ? $anchor : null, $bidx, $pinned, $hosts, $order]);

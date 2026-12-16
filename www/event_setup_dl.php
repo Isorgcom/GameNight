@@ -32,6 +32,7 @@ verify_event_access($db, $event_id, $current, $isAdmin);
 $s = $db->prepare('SELECT id, game_type, status FROM poker_sessions WHERE event_id = ?');
 $s->execute([$event_id]);
 $session = $s->fetch();
+$s->closeCursor();
 if (!$session) { echo json_encode(['ok' => false, 'error' => 'This event has no game session']); exit; }
 if (($session['game_type'] ?? '') !== 'tournament') { echo json_encode(['ok' => false, 'error' => 'Only tournaments have blind schedules and timer displays']); exit; }
 $session_id = (int)$session['id'];
@@ -39,6 +40,7 @@ $session_id = (int)$session['id'];
 $t = $db->prepare('SELECT * FROM timer_state WHERE session_id = ?');
 $t->execute([$session_id]);
 $timer = $t->fetch();
+$t->closeCursor();
 
 // Timer-row creation and the copy-on-write schedule writer live in
 // _poker_helpers.php (pk_ensure_timer_row / pk_apply_event_blinds), shared
@@ -54,10 +56,12 @@ if ($action === 'get_blinds') {
         $d = $db->prepare('SELECT id FROM blind_presets WHERE is_default = 1 LIMIT 1');
         $d->execute();
         $preset_id = (int)($d->fetchColumn() ?: 0);
+        $d->closeCursor();
     } else {
         $pq = $db->prepare('SELECT session_id FROM blind_presets WHERE id = ?');
         $pq->execute([$preset_id]);
         $is_local = (int)($pq->fetchColumn() ?: 0) === $session_id;
+        $pq->closeCursor();
     }
     $levels = [];
     if ($preset_id) {
@@ -123,6 +127,7 @@ if ($action === 'get_preset_levels') {
             OR league_id IN (SELECT league_id FROM league_members WHERE user_id = ?))');
     $p->execute([$preset_id, (int)$current['id'], (int)$current['id']]);
     $row = $p->fetch();
+    $p->closeCursor();
     if (!$row) { echo json_encode(['ok' => false, 'error' => 'Preset not found']); exit; }
     $lvl = $db->prepare('SELECT level_number, small_blind, big_blind, ante, duration_minutes, is_break FROM blind_preset_levels WHERE preset_id = ? ORDER BY level_number');
     $lvl->execute([$preset_id]);
@@ -143,7 +148,7 @@ if ($action === 'set_layout') {
         $q = $db->prepare('SELECT id FROM timer_layouts WHERE id = ? AND (is_global = 1 OR created_by = ?
                 OR league_id IN (SELECT league_id FROM league_members WHERE user_id = ?))');
         $q->execute([$layout_id, (int)$current['id'], (int)$current['id']]);
-        if (!$q->fetch()) { echo json_encode(['ok' => false, 'error' => 'Layout not found']); exit; }
+        if (!db_one($q)) { echo json_encode(['ok' => false, 'error' => 'Layout not found']); exit; }
     }
     if (!$timer) $timer = pk_ensure_timer_row($db, $session_id, pk_user_beta_pref($db, (int)$current['id']));
     $db->prepare("UPDATE timer_state SET layout_id = ?, layout_builtin = ?, updated_at = datetime('now') WHERE id = ?")

@@ -15,6 +15,7 @@ if ($isEdit) {
     $L = $db->prepare('SELECT * FROM leagues WHERE id = ?');
     $L->execute([$league_id]);
     $league = $L->fetch();
+    $L->closeCursor();
     if (!$league) { http_response_code(404); echo 'League not found'; exit; }
     $role = league_role($league_id, $uid);
     if (!$isAdmin && $role !== 'owner') { http_response_code(403); echo 'Not allowed'; exit; }

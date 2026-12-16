@@ -45,7 +45,7 @@ function sms_conv_attribute(PDO $db, string $digits, ?array $user): array {
                          AND created_at > datetime('now', '-72 hours')
                        ORDER BY id DESC LIMIT 1");
     $q->execute([$digits]);
-    if ($row = $q->fetch()) {
+    if ($row = db_one($q)) {
         return ['event_id' => (int)$row['event_id'],
                 'username' => $user['username'] ?? ($row['username'] ?: null),
                 'via' => 'recent_outbound'];
@@ -58,7 +58,7 @@ function sms_conv_attribute(PDO $db, string $digits, ?array $user): array {
                        FROM sms_conversation_bind b LEFT JOIN events e ON e.id = b.event_id
                        WHERE b.phone_digits = ?');
     $q->execute([$digits]);
-    if ($row = $q->fetch()) {
+    if ($row = db_one($q)) {
         if ($row['start_date'] !== null && $row['start_date'] >= $today) {
             return ['event_id' => (int)$row['event_id'],
                     'username' => $user['username'] ?? ($row['username'] ?: null),
@@ -121,7 +121,7 @@ function sms_conv_which_text(PDO $db, string $digits, ?array $user): string {
     if (!empty($attr['event_id'])) {
         $q = $db->prepare('SELECT title, start_date FROM events WHERE id = ?');
         $q->execute([$attr['event_id']]);
-        if ($ev = $q->fetch()) {
+        if ($ev = db_one($q)) {
             $when  = date('M j', strtotime((string)$ev['start_date']));
             $extra = count($candidates) > 1 ? ' Reply SWITCH to pick a different event.' : '';
             return 'Your texts go to the host of "' . $ev['title'] . '" (' . $when . ').' . $extra;
@@ -145,6 +145,7 @@ function sms_conv_switch_text(PDO $db, string $digits, ?array $user): string {
         $q = $db->prepare('SELECT title, start_date FROM events WHERE id = ?');
         $q->execute([$event_id]);
         $ev = $q->fetch();
+        $q->closeCursor();
         sms_conv_bind($db, $digits, $event_id, $username);
         $when = $ev ? date('M j', strtotime((string)$ev['start_date'])) : '';
         return 'Your texts now go to the host of "' . ($ev['title'] ?? 'your event') . '"' . ($when ? " ($when)" : '') . '.';
@@ -197,6 +198,7 @@ function sms_conv_handle_choice(PDO $db, string $digits, string $body, ?array $u
                        WHERE phone_digits = ? AND created_at > datetime('now', '-30 minutes')");
     $q->execute([$digits]);
     $row = $q->fetch();
+    $q->closeCursor();
     if (!$row) return null;
     $opts = json_decode((string)$row['options'], true) ?: [];
     $idx  = (int)trim($body) - 1;
@@ -207,6 +209,7 @@ function sms_conv_handle_choice(PDO $db, string $digits, string $body, ?array $u
     $t = $db->prepare('SELECT title FROM events WHERE id = ?');
     $t->execute([$event_id]);
     $title = $t->fetchColumn();
+    $t->closeCursor();
     if ($title === false) return 'Sorry, that event is no longer available.';
 
     // Display name: registered user, else the invite name on the chosen event.
@@ -278,11 +281,12 @@ function sms_conv_notify_hosts(PDO $db, int $event_id, string $display, string $
     $t = $db->prepare('SELECT title FROM events WHERE id = ?');
     $t->execute([$event_id]);
     $title = (string)($t->fetchColumn() ?: 'your event');
+    $t->closeCursor();
 
     $recips = [];
     $c = $db->prepare('SELECT u.id, u.username FROM events e JOIN users u ON u.id = e.created_by WHERE e.id = ?');
     $c->execute([$event_id]);
-    if ($cu = $c->fetch()) $recips[strtolower($cu['username'])] = (int)$cu['id'];
+    if ($cu = db_one($c)) $recips[strtolower($cu['username'])] = (int)$cu['id'];
 
     $m = $db->prepare("SELECT DISTINCT u.id, u.username FROM event_invites ei
                        JOIN users u ON u.id = ei.user_id
@@ -375,6 +379,7 @@ function sms_conv_active(PDO $db, string $digits): bool {
                          AND created_at > datetime('now', '-12 hours')");
     $q->execute([$digits]);
     $conv = (int)$q->fetchColumn();
+    $q->closeCursor();
     if (!$conv) return false;
     $q = $db->prepare("SELECT MAX(id) FROM sms_log
                        WHERE phone_digits = ? AND direction = 'outbound'

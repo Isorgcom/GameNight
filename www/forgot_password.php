@@ -22,6 +22,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $rlStmt = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE ip = ? AND action LIKE 'password_reset_request%' AND created_at > datetime('now', '-1 hour')");
         $rlStmt->execute([$ip]);
         $recent = (int)$rlStmt->fetchColumn();
+        $rlStmt->closeCursor();
         if ($identifier === '') {
             // A blank box names no account. Saying "sent" here left a member
             // waiting on a link that was never made (2026-12-01), so it is

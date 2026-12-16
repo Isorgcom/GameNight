@@ -26,6 +26,7 @@ if ($token_hash !== '') {
     ");
     $stmt->execute([$token_hash]);
     $row = $stmt->fetch() ?: null;
+    $stmt->closeCursor();
     $change = ($row && !empty($row['new_email'])) ? (string)$row['new_email'] : null;
     // Opening the mail proves the inbox, not that its owner made the account:
     // anyone can sign up with someone else's address and wait for them to press
@@ -57,7 +58,7 @@ if ($token_hash === '') {
         $db->prepare('UPDATE email_verifications SET used=1 WHERE id=?')->execute([$row['id']]);
         $taken = $db->prepare('SELECT id FROM users WHERE LOWER(email) = ? AND id != ?');
         $taken->execute([strtolower($change), $row['user_id']]);
-        if ($taken->fetch()) {
+        if (db_one($taken)) {
             $error = 'That email address is already in use on another account.';
         } else {
             $upd = $db->prepare("UPDATE users SET email = ?, email_verified = 1, pending_email = NULL WHERE id = ? AND LOWER(COALESCE(pending_email, '')) = ?");
@@ -76,7 +77,7 @@ if ($token_hash === '') {
         db_log_activity($row['user_id'], 'verify_email_bad_password', 'warning');
         $bad = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE user_id = ? AND action = 'verify_email_bad_password' AND created_at > datetime('now', '-1 day')");
         $bad->execute([$row['user_id']]);
-        if ((int)$bad->fetchColumn() >= 5) {
+        if ((int)db_val($bad) >= 5) {
             $db->prepare('UPDATE email_verifications SET used=1 WHERE id=?')->execute([$row['id']]);
             $error = 'Too many wrong passwords; this link no longer works. If you did not sign up, there is nothing to do. To use this address yourself, reset the password.';
         } else {

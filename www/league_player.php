@@ -21,6 +21,7 @@ $pk        = trim($_GET['pk'] ?? '');
 $L = $db->prepare('SELECT * FROM leagues WHERE id = ?');
 $L->execute([$league_id]);
 $league = $L->fetch();
+$L->closeCursor();
 if (!$league || $pk === '') { http_response_code(404); exit('Not found'); }
 
 $myRole = league_role($league_id, $uid);

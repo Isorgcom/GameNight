@@ -173,7 +173,7 @@ try {
                              WHERE direction = 'inbound' AND phone_digits = ?
                                AND created_at > datetime('now', '-1 hour')");
     $rl->execute([$digits]);
-    if ((int)$rl->fetchColumn() > 25) {
+    if ((int)db_val($rl) > 25) {
         http_response_code(200);   // 200 so the provider does not retry
         exit;
     }
@@ -187,6 +187,7 @@ $db   = get_db();
 $stmt = $db->prepare('SELECT id, username, role FROM users WHERE phone = ? OR phone = ?');
 $stmt->execute([$normalized, $digits]);
 $user = $stmt->fetch();
+$stmt->closeCursor();
 
 // Attribute this inbound to an event + person and tag the log row so the
 // host's conversation view (sms_conversations.php) picks it up. Passive:
@@ -434,6 +435,7 @@ $pendStmt = $db->prepare("
 ");
 $pendStmt->execute([(int)$user['id'], $_sms_today]);
 $has_pending_invites = (int)$pendStmt->fetchColumn() > 0;
+$pendStmt->closeCursor();
 
 // ── Handle direct "N RSVP" format (e.g. "1 yes", "all no") ─────────────────
 if ($directNumber !== null || $directAll) {
@@ -485,6 +487,7 @@ if ($isNumber || $isAll) {
     $pending = $db->prepare('SELECT rsvp_value FROM sms_pending_rsvp WHERE user_id = ?');
     $pending->execute([$user['id']]);
     $pendingRow = $pending->fetch();
+    $pending->closeCursor();
 
     if ($pendingRow) {
         $rsvp = $pendingRow['rsvp_value'];

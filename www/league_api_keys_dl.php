@@ -83,7 +83,7 @@ switch ($action) {
         // Confirm league exists.
         $chk = $db->prepare('SELECT 1 FROM leagues WHERE id = ?');
         $chk->execute([$league_id]);
-        if (!$chk->fetchColumn()) ak_fail('League not found', 404);
+        if (!db_val($chk)) ak_fail('League not found', 404);
 
         $plain = bin2hex(random_bytes(32));
         $hash  = hash('sha256', strtolower($plain));
@@ -113,6 +113,7 @@ switch ($action) {
         $stmt = $db->prepare('SELECT id, league_id FROM api_keys WHERE id = ?');
         $stmt->execute([$key_id]);
         $row = $stmt->fetch();
+        $stmt->closeCursor();
         if (!$row) ak_fail('Key not found', 404);
 
         if (!user_can_manage_league_api_keys($db, (int)$row['league_id'], $uid, $isAdmin)) {

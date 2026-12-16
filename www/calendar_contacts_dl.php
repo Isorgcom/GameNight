@@ -115,6 +115,7 @@ echo json_encode(['ok' => true, 'users' => $users]);
 $meRow = $db->prepare('SELECT phone, preferred_contact FROM users WHERE id = ?');
 $meRow->execute([$uid]);
 $me = $meRow->fetch() ?: [];
+$meRow->closeCursor();
 _add_seen($users, $seen, [
     'username'         => $current['username'],
     'email'            => $current['email']    ?? '',

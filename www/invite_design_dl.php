@@ -50,7 +50,7 @@ switch ($action) {
                                   WHERE user_id = ? AND action LIKE 'uploaded image:%'
                                     AND created_at > datetime('now', '-1 day')");
             $capQ->execute([$uid]);
-            if ((int)$capQ->fetchColumn() >= MAX_UPLOADS_PER_DAY) idd_fail(429, 'Daily upload limit reached. Try again tomorrow.');
+            if ((int)db_val($capQ) >= MAX_UPLOADS_PER_DAY) idd_fail(429, 'Daily upload limit reached. Try again tomorrow.');
         }
         $d = invite_design_cover_take($db, $eid, $_FILES['cover'] ?? []);
         if (isset($d['error'])) idd_fail(400, $d['error']);

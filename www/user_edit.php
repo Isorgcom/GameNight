@@ -15,6 +15,7 @@ $flash = ['type' => '', 'msg' => ''];
 $stmt = $db->prepare('SELECT id, username, email, phone, role, preferred_contact, notes, created_at, last_login, email_verified, must_change_password, my_events_past_days, my_events_future_days, mfa_enabled, mfa_method FROM users WHERE id = ?');
 $stmt->execute([$id]);
 $target = $stmt->fetch();
+$stmt->closeCursor();
 
 if (!$target) {
     header('Location: /users.php');
@@ -69,7 +70,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 // Check email uniqueness (excluding this user)
                 $chk = $db->prepare('SELECT id FROM users WHERE LOWER(email)=? AND id != ?');
                 $chk->execute([$email, $id]);
-                if ($chk->fetch()) {
+                if (db_one($chk)) {
                     $flash = ['type' => 'error', 'msg' => 'That email is already in use.'];
                     $_SESSION['flash'] = $flash;
                     header("Location: /user_edit.php?id=$id");
@@ -98,6 +99,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     // Reload target
                     $stmt->execute([$id]);
                     $target = $stmt->fetch();
+                    $stmt->closeCursor();
                 } catch (PDOException $e) {
                     $flash = ['type' => 'error', 'msg' => 'That username is already taken.'];
                 }

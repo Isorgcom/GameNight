@@ -21,6 +21,7 @@ $event_id = (int)($_GET['event_id'] ?? 0);
 $e = $db->prepare('SELECT id, title FROM events WHERE id = ?');
 $e->execute([$event_id]);
 $event = $e->fetch();
+$e->closeCursor();
 if (!$event) {
     http_response_code(404);
     $eventTitle = ''; $denyReason = 'missing';
@@ -38,6 +39,7 @@ $event_title = (string)$event['title'];
 $s = $db->prepare('SELECT id, game_type FROM poker_sessions WHERE event_id = ?');
 $s->execute([$event_id]);
 $session = $s->fetch();
+$s->closeCursor();
 $is_tournament = $session && ($session['game_type'] ?? '') === 'tournament';
 
 // Current schedule: the timer's preset levels; falls back to the site default
@@ -49,16 +51,19 @@ if ($is_tournament) {
     $t = $db->prepare('SELECT preset_id, current_level, is_running, layout_id, use_beta FROM timer_state WHERE session_id = ?');
     $t->execute([(int)$session['id']]);
     $timer = $t->fetch();
+    $t->closeCursor();
     $preset_id = $timer ? (int)$timer['preset_id'] : 0;
     $layout_id = $timer ? ((int)($timer['layout_id'] ?? 0) ?: null) : null;
     if (!$preset_id) {
         $d = $db->prepare('SELECT id FROM blind_presets WHERE is_default = 1 LIMIT 1');
         $d->execute();
         $preset_id = (int)($d->fetchColumn() ?: 0);
+        $d->closeCursor();
     } else {
         $pq = $db->prepare('SELECT session_id FROM blind_presets WHERE id = ?');
         $pq->execute([$preset_id]);
         $is_local = (int)($pq->fetchColumn() ?: 0) === (int)$session['id'];
+        $pq->closeCursor();
     }
     if ($preset_id) {
         $lq = $db->prepare('SELECT level_number, small_blind, big_blind, ante, duration_minutes, is_break FROM blind_preset_levels WHERE preset_id = ? ORDER BY level_number');

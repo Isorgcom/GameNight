@@ -311,7 +311,7 @@ try {
     ];
     foreach ($sources as [$tbl, $col]) {
         try {
-            foreach ($db->query("SELECT \"$col\" FROM \"$tbl\" WHERE \"$col\" IS NOT NULL") as $r) {
+            foreach ($db->query("SELECT \"$col\" FROM \"$tbl\" WHERE \"$col\" IS NOT NULL")->fetchAll() as $r) {
                 $refs .= (string)$r[$col] . "\n";
             }
         } catch (Exception $e) {

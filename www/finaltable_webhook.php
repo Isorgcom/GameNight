@@ -49,6 +49,7 @@ $db = get_db();
 $g = $db->prepare('SELECT * FROM finaltable_games WHERE game_id = ?');
 $g->execute([$gameId]);
 $game = $g->fetch();
+$g->closeCursor();
 if (!$game || ($extId !== '' && $extId !== (string)(int)$game['event_id'])) {
     // Nothing here by that id: the event was deleted, or the table was set up
     // again and this is a straggler for the old game. FinalTable retries for
@@ -70,7 +71,7 @@ if (!$verified) {
     $seen = $db->prepare("SELECT 1 FROM activity_log WHERE ip = ? AND action = ? AND created_at > datetime('now', '-5 minutes')");
     $refusal = "finaltable webhook refused: bad signature game=$gameId";
     $seen->execute([get_client_ip(), $refusal]);
-    if (!$seen->fetchColumn()) db_log_anon_activity($refusal, 'warning');
+    if (!db_val($seen)) db_log_anon_activity($refusal, 'warning');
     http_response_code(401); echo '{"ok":false,"error":"Bad signature"}'; exit;
 }
 

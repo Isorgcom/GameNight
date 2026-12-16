@@ -47,7 +47,7 @@ $rl = $db->prepare(
         AND created_at > datetime('now','-1 hour')"
 );
 $rl->execute([$key_id]);
-if ((int)$rl->fetchColumn() >= 60) {
+if ((int)db_val($rl) >= 60) {
     api_log_request($key_id, 429);
     api_fail('Rate limit exceeded: 60 user creations per hour per key', 429);
 }
@@ -126,11 +126,13 @@ if ($has_email) {
     $stmt = $db->prepare('SELECT id, username FROM users WHERE LOWER(email) = ?');
     $stmt->execute([$email]);
     $existing = $stmt->fetch();
+    $stmt->closeCursor();
 }
 if (!$existing && $has_phone) {
     $stmt = $db->prepare('SELECT id, username FROM users WHERE phone = ?');
     $stmt->execute([$phone_normalized]);
     $existing = $stmt->fetch();
+    $stmt->closeCursor();
 }
 
 if ($existing) {
@@ -145,7 +147,7 @@ if ($existing) {
     // A cross-league match returns a generic 409 that discloses nothing.
     $mchk = $db->prepare('SELECT 1 FROM league_members WHERE league_id = ? AND user_id = ?');
     $mchk->execute([$league_id, $uid]);
-    if (!$mchk->fetchColumn()) {
+    if (!db_val($mchk)) {
         db_log_anon_activity("api_create_user: contact already registered outside league $league_id via key=$key_id (not disclosed)");
         api_log_request($key_id, 409);
         api_fail('A user with that email or phone already exists.', 409);
@@ -157,6 +159,7 @@ if ($existing) {
     $prefStmt = $db->prepare('SELECT preferred_contact FROM users WHERE id = ?');
     $prefStmt->execute([$uid]);
     $existing_pref = (string)($prefStmt->fetchColumn() ?: 'email');
+    $prefStmt->closeCursor();
 
     db_log_anon_activity("api_create_user: existing $username (id=$uid) via key=$key_id league=$league_id" . ($member_added ? ' (added to league)' : ''));
     api_log_request($key_id, 200);
@@ -184,7 +187,7 @@ if ($username_in !== '') {
     }
     $chk = $db->prepare('SELECT 1 FROM users WHERE LOWER(username) = LOWER(?)');
     $chk->execute([$username_in]);
-    if ($chk->fetchColumn()) {
+    if (db_val($chk)) {
         api_log_request($key_id, 409);
         api_fail('username_taken', 409);
     }
@@ -199,7 +202,7 @@ if ($username_in !== '') {
     while (true) {
         $u = $db->prepare('SELECT 1 FROM users WHERE LOWER(username) = LOWER(?)');
         $u->execute([$final_username]);
-        if (!$u->fetchColumn()) break;
+        if (!db_val($u)) break;
         $final_username = $base_username . $suffix;
         $suffix++;
         if ($suffix > 999) {

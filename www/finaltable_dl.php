@@ -49,6 +49,7 @@ if ($action === 'state') {
     $evq = $db->prepare("SELECT e.* FROM events e WHERE e.id = ? AND {$vis['sql']}");
     $evq->execute(array_merge([$event_id], $vis['params']));
     $ev = $evq->fetch();
+    $evq->closeCursor();
     if (!$ev) ft_fail('Event not found', 404);
     $canManage = can_manage_event($db, $event_id, $uid, $isAdmin);
 
@@ -56,6 +57,7 @@ if ($action === 'state') {
     $a = $db->prepare('SELECT * FROM sso_apps WHERE id = ?');
     $a->execute([(int)($row['app_id'] ?? $ev['online_app_id'] ?? 0)]);
     $app = $a->fetch() ?: ['name' => 'FinalTable', 'base_url' => ''];
+    $a->closeCursor();
     if (!$row) { echo json_encode(['ok' => true, 'game' => null, 'live' => null, 'live_error' => null, 'can_manage' => $canManage]); exit; }
 
     $live = null; $liveError = null;
@@ -86,6 +88,7 @@ if ($action === 'state') {
                              AND approval_status = 'approved' AND user_id = ?");
         $q->execute([$event_id, $uid]);
         $ftIsRoster = (bool)$q->fetchColumn();
+        $q->closeCursor();
     }
 
     $game = finaltable_public_game($row, $app);
@@ -229,6 +232,7 @@ if (in_array($action, $controls, true)) {
     $a = $db->prepare('SELECT * FROM sso_apps WHERE id = ?');
     $a->execute([(int)$row['app_id']]);
     $app = $a->fetch();
+    $a->closeCursor();
     if (!$app) ft_fail('The app this game is on no longer exists.');
 
     $path = '/api/games/' . rawurlencode((string)$row['game_id']) . '/' . $action;

@@ -16,12 +16,12 @@ function gn_contact_linked_user(PDO $db, string $email, string $phone): ?int {
     if ($email !== '') {
         $s = $db->prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1');
         $s->execute([$email]);
-        if ($id = $s->fetchColumn()) return (int)$id;
+        if ($id = db_val($s)) return (int)$id;
     }
     if ($phone !== '') {
         $s = $db->prepare('SELECT id FROM users WHERE phone = ? LIMIT 1');
         $s->execute([$phone]);
-        if ($id = $s->fetchColumn()) return (int)$id;
+        if ($id = db_val($s)) return (int)$id;
     }
     return null;
 }
@@ -44,7 +44,7 @@ function gn_contact_save(PDO $db, int $owner_id, ?int $id, array $f, bool $log =
     if ($id !== null) {
         $own = $db->prepare('SELECT 1 FROM user_contacts WHERE id = ? AND owner_user_id = ?');
         $own->execute([$id, $owner_id]);
-        if (!$own->fetchColumn()) return gn_err('contact_not_found', 'Contact not found.', 404);
+        if (!db_val($own)) return gn_err('contact_not_found', 'Contact not found.', 404);
     }
     if ($name === '') return gn_err('bad_field', 'Name is required.', 400);
     if (mb_strlen($name) > 80) return gn_err('bad_field', 'That name is longer than 80 characters.', 400);
@@ -56,7 +56,7 @@ function gn_contact_save(PDO $db, int $owner_id, ?int $id, array $f, bool $log =
     if ($email !== '') {
         $dup = $db->prepare('SELECT 1 FROM user_contacts WHERE owner_user_id = ? AND LOWER(contact_email) = ? AND id <> ? LIMIT 1');
         $dup->execute([$owner_id, $email, (int)$id]);
-        if ($dup->fetchColumn()) return gn_err('duplicate_contact', $id === null ? 'A contact with that email already exists.' : 'Another contact already uses that email.', 409);
+        if (db_val($dup)) return gn_err('duplicate_contact', $id === null ? 'A contact with that email already exists.' : 'Another contact already uses that email.', 409);
     }
 
     $linked = gn_contact_linked_user($db, $email, $phone);

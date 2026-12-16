@@ -136,7 +136,7 @@ function pictures_check(string $field, int $uid, bool $isAdmin, int $max = PICTU
     if (!$isAdmin) {
         $capQ = get_db()->prepare("SELECT COUNT(*) FROM activity_log WHERE user_id = ? AND action LIKE 'uploaded image:%' AND created_at > datetime('now', '-1 day')");
         $capQ->execute([$uid]);
-        if ((int)$capQ->fetchColumn() + count($out) > MAX_UPLOADS_PER_DAY) return ['ok' => false, 'error' => 'Daily picture limit reached. Try again tomorrow.'];
+        if ((int)db_val($capQ) + count($out) > MAX_UPLOADS_PER_DAY) return ['ok' => false, 'error' => 'Daily picture limit reached. Try again tomorrow.'];
     }
     return ['ok' => true, 'files' => $out];
 }
@@ -2119,7 +2119,7 @@ JSON;
             $ins = $pdo->prepare('INSERT INTO help_bubbles (screen_key, title, body, anchor_selector, sort_order, enabled) VALUES (?, ?, ?, ?, ?, 1)');
             foreach ($tips as $t) {
                 $has->execute([$t[0], $t[1]]);
-                if (!$has->fetchColumn()) $ins->execute($t);
+                if (!db_val($has)) $ins->execute($t);
             }
             set_setting('help_first_event_tips_v1', '1');
         }
@@ -2195,6 +2195,7 @@ JSON;
                 $raw = $pdo->prepare('SELECT value FROM site_settings WHERE key = ?');
                 $raw->execute([$k]);
                 $v = $raw->fetchColumn();
+                $raw->closeCursor();
                 if ($v !== false && $v !== '' && !str_starts_with((string)$v, 'enc:')) set_setting($k, (string)$v);
             }
             set_setting('settings_encrypted_v2', '1');
@@ -2218,7 +2219,7 @@ JSON;
             $ins = $pdo->prepare('INSERT INTO help_bubbles (screen_key, title, body, anchor_selector, sort_order, enabled, hosts_only) VALUES (?, ?, ?, ?, ?, 1, 1)');
             foreach ($tips as $t) {
                 $has->execute([$t[0], $t[1]]);
-                if (!$has->fetchColumn()) $ins->execute($t);
+                if (!db_val($has)) $ins->execute($t);
             }
             set_setting('help_event_page_tips_v1', '1');
         }
@@ -2443,7 +2444,7 @@ JSON;
                 $slug = $base; $n = 2;
                 while (true) {
                     $chk->execute([$slug, (int)$r['id']]);
-                    if (!$chk->fetchColumn()) break;
+                    if (!db_val($chk)) break;
                     $slug = $base . '-' . $n++;
                 }
                 $upd->execute([$slug, (int)$r['id']]);
@@ -2572,6 +2573,7 @@ function get_setting(string $key, string $default = ''): string {
         $stmt = get_db()->prepare('SELECT value FROM site_settings WHERE key = ?');
         $stmt->execute([$key]);
         $row = $stmt->fetchColumn();
+        $stmt->closeCursor();
         $val = $row !== false ? $row : $default;
         // Decrypt sensitive settings
         if (in_array($key, ENCRYPTED_SETTINGS, true) && $val !== '' && $val !== $default) {
@@ -3062,6 +3064,7 @@ function display_timezone(?int $user_id = null): string {
         $stmt = get_db()->prepare('SELECT timezone FROM users WHERE id = ?');
         $stmt->execute([$uid]);
         $tz = (string)$stmt->fetchColumn();
+        $stmt->closeCursor();
         $cache[$uid] = ($tz !== '' && in_array($tz, DateTimeZone::listIdentifiers(), true)) ? $tz : null;
     }
     return $cache[$uid] ?? $site_tz;
@@ -3098,7 +3101,7 @@ function rebase_event_times_for_tz_change(PDO $db, string $oldTz, string $newTz)
 
     $upd = $db->prepare('UPDATE events SET start_date=?, start_time=?, end_date=?, end_time=? WHERE id=?');
     $ownTxn = !$db->inTransaction();
-    if ($ownTxn) $db->beginTransaction();
+    if ($ownTxn) $db->exec('BEGIN IMMEDIATE');
     try {
         $n = 0;
         foreach ($rows as $r) {
@@ -3165,6 +3168,7 @@ function notify_creator_of_pending(int $event_id, string $signup_username): void
                           FROM events e JOIN users u ON u.id = e.created_by WHERE e.id = ?');
     $stmt->execute([$event_id]);
     $row = $stmt->fetch();
+    $stmt->closeCursor();
     if (!$row) return;
     $month  = substr($row['start_date'], 0, 7);
     $url    = get_site_url() . '/calendar.php?m=' . urlencode($month) . '&open=' . $event_id . '&date=' . urlencode($row['start_date']);
@@ -3262,6 +3266,7 @@ function delete_user_account(int $user_id): void {
     $un = $db->prepare('SELECT username FROM users WHERE id = ?');
     $un->execute([$user_id]);
     $username = $un->fetchColumn();
+    $un->closeCursor();
 
     // Best effort: end their sessions on every FinalTable that has a key. A
     // sign-out there is not a ban - the next sign-in through the bridge works
@@ -3286,6 +3291,7 @@ function delete_user_account(int $user_id): void {
         );
         $succ->execute([$league_id, $user_id]);
         $new_owner = $succ->fetchColumn();
+        $succ->closeCursor();
         if ($new_owner) {
             $db->prepare('UPDATE leagues SET owner_id = ? WHERE id = ?')->execute([(int)$new_owner, $league_id]);
             $db->prepare("UPDATE league_members SET role = 'owner' WHERE league_id = ? AND user_id = ?")
@@ -3324,10 +3330,11 @@ function delete_user_account(int $user_id): void {
     try {
         $hasEvents = $db->prepare('SELECT COUNT(*) FROM events WHERE created_by = ?');
         $hasEvents->execute([$user_id]);
-        if ((int)$hasEvents->fetchColumn() > 0) {
+        if ((int)db_val($hasEvents) > 0) {
             $fallback = $db->prepare("SELECT id FROM users WHERE role='admin' AND id <> ? ORDER BY id LIMIT 1");
             $fallback->execute([$user_id]);
             $fallback_id = $fallback->fetchColumn();
+            $fallback->closeCursor();
             if (!$fallback_id) {
                 throw new RuntimeException('Cannot delete user: they own events and there is no other admin to reassign to.');
             }
@@ -3494,6 +3501,7 @@ function resolve_invite_user_id(PDO $db, ?string $username): ?int {
     $st = $db->prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1');
     $st->execute([$username]);
     $id = $st->fetchColumn();
+    $st->closeCursor();
     return $id !== false ? (int)$id : null;
 }
 
@@ -3503,6 +3511,7 @@ function canonical_username(string $typed): string {
     $stmt = get_db()->prepare('SELECT username FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1');
     $stmt->execute([$typed]);
     $row = $stmt->fetchColumn();
+    $stmt->closeCursor();
     return $row !== false ? $row : $typed;
 }
 
@@ -3528,6 +3537,7 @@ function invitee_contact_from_contacts(PDO $db, int $ownerId, string $username):
     );
     $stmt->execute([$ownerId, $username, $username]);
     $r = $stmt->fetch();
+    $stmt->closeCursor();
     return ['email' => $r['email'] ?? '', 'phone' => $r['phone'] ?? ''];
 }
 
@@ -3682,7 +3692,7 @@ function ip_bans_active(bool $refresh = false): array {
     if ($rows !== null && !$refresh) return $rows;
     $rows = [];
     foreach (get_db()->query("SELECT id, cidr, note, expires_at FROM ip_bans
-                              WHERE expires_at IS NULL OR expires_at > datetime('now') ORDER BY id") as $r) {
+                              WHERE expires_at IS NULL OR expires_at > datetime('now') ORDER BY id")->fetchAll() as $r) {
         $net = ip_cidr_parse((string)$r['cidr']);
         if ($net) { $r['net'] = $net; $rows[] = $r; }
     }
@@ -4382,6 +4392,7 @@ function event_is_cancelled(PDO $db, int $event_id): bool {
         $st = $db->prepare('SELECT cancelled_at FROM events WHERE id = ?');
         $st->execute([$event_id]);
         $v = $st->fetchColumn();
+        $st->closeCursor();
         return $v !== false && $v !== null && $v !== '';
     } catch (Exception $e) { return false; }
 }
@@ -4398,7 +4409,7 @@ function event_visibility_sql(string $alias = 'e', ?int $user_id = null): array 
     if ($user_id !== null) {
         $stmt = get_db()->prepare('SELECT role FROM users WHERE id = ?');
         $stmt->execute([$user_id]);
-        if (($stmt->fetchColumn() ?: '') === 'admin') {
+        if ((db_val($stmt) ?: '') === 'admin') {
             return ['sql' => '1=1', 'params' => []];
         }
     }
@@ -4485,6 +4496,7 @@ function event_capacity(PDO $db, int $event_id): array {
                         WHERE e.id = ?');
     $ev->execute([$event_id]);
     $row = $ev->fetch();
+    $ev->closeCursor();
     $out = ['capacity' => 0, 'filled' => 0, 'held' => 0, 'waitlist' => false, 'found' => (bool)$row];
     if (!$row) return $out;
     $out['waitlist'] = (bool)(int)($row['waitlist_enabled'] ?? 1);
@@ -4502,6 +4514,7 @@ function event_capacity(PDO $db, int $event_id): array {
     );
     $counts->execute([$event_id]);
     $c = $counts->fetch();
+    $counts->closeCursor();
     $out['filled'] = (int)($c['filled'] ?? 0);
     $out['held']   = (int)($c['held'] ?? 0);
     return $out;
@@ -4542,7 +4555,7 @@ function guest_list_view_for_link(PDO $db, array $ev, int $event_id, ?array $vie
         $vis = event_visibility_sql('e', (int)$viewer['id']);
         $st  = $db->prepare("SELECT 1 FROM events e WHERE e.id = ? AND {$vis['sql']}");
         $st->execute(array_merge([$event_id], $vis['params']));
-        if ($st->fetchColumn()) return 'names';
+        if (db_val($st)) return 'names';
     }
     return (int)($ev['guest_list_public'] ?? 0) === 1 ? 'short' : 'count';
 }
@@ -4652,14 +4665,14 @@ function auto_add_contact(PDO $db, int $owner_user_id, string $name, string $ema
     if ($email !== '') {
         $chk = $db->prepare('SELECT 1 FROM user_contacts WHERE owner_user_id = ? AND LOWER(contact_email) = ? LIMIT 1');
         $chk->execute([$owner_user_id, $email]);
-        if ($chk->fetchColumn()) return;
+        if (db_val($chk)) return;
     }
     // ...or by phone. Phone-only contacts had NO dedup check before, so inviting
     // the same phone-only person to multiple events created a new row every time.
     if ($phone !== '') {
         $chk = $db->prepare('SELECT 1 FROM user_contacts WHERE owner_user_id = ? AND contact_phone = ? LIMIT 1');
         $chk->execute([$owner_user_id, $phone]);
-        if ($chk->fetchColumn()) return;
+        if (db_val($chk)) return;
     }
     // Resolve linked_user_id
     $linked = null;
@@ -4667,17 +4680,20 @@ function auto_add_contact(PDO $db, int $owner_user_id, string $name, string $ema
         $u = $db->prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1');
         $u->execute([$email]);
         $linked = $u->fetchColumn() ?: null;
+        $u->closeCursor();
     }
     if (!$linked && $phone !== '') {
         $u = $db->prepare('SELECT id FROM users WHERE phone = ? LIMIT 1');
         $u->execute([$phone]);
         $linked = $u->fetchColumn() ?: null;
+        $u->closeCursor();
     }
     if (!$linked) {
         // Try by username (when inviting an existing user by their name)
         $u = $db->prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1');
         $u->execute([$name]);
         $linked = $u->fetchColumn() ?: null;
+        $u->closeCursor();
     }
     try {
         $db->prepare('INSERT INTO user_contacts (owner_user_id, linked_user_id, contact_name, contact_email, contact_phone) VALUES (?, ?, ?, ?, ?)')
@@ -4762,14 +4778,13 @@ function league_invite_account(PDO $db, int $league_id, int $user_id, string $ty
     if ($league_id <= 0 || $user_id <= 0) return 'already';
     $m = $db->prepare('SELECT 1 FROM league_members WHERE league_id = ? AND (user_id = ? OR (user_id IS NULL AND invited_user_id = ?)) LIMIT 1');
     $m->execute([$league_id, $user_id, $user_id]);
-    if ($m->fetchColumn()) return 'already';
+    if (db_val($m)) return 'already';
     $u = $db->prepare('SELECT username, email, phone, preferred_contact FROM users WHERE id = ?');
     $u->execute([$user_id]);
     $acct = $u->fetch();
-    // Finish both reads before the insert and the send below: a read left
-    // open makes this connection's next write fail at once if anyone else
-    // has saved in the meantime (see db_append()).
-    $m->closeCursor();
+    // Both reads are finished before the insert and the send below: a read
+    // left open makes this connection's next write fail at once if anyone
+    // else has saved in the meantime (see db_append()).
     $u->closeCursor();
     if (!$acct) return 'already';
     $typed_email = strtolower(trim($typed_email));
@@ -4862,13 +4877,13 @@ function auto_add_pending_to_league(PDO $db, int $league_id, string $name, strin
         $dup = $db->prepare("SELECT 1 FROM league_members
                               WHERE league_id = ? AND user_id IS NULL AND LOWER(contact_email) = ? LIMIT 1");
         $dup->execute([$league_id, $email]);
-        if ($dup->fetchColumn()) return;
+        if (db_val($dup)) return;
     }
     if ($phone !== '') {
         $dup = $db->prepare("SELECT 1 FROM league_members
                               WHERE league_id = ? AND user_id IS NULL AND contact_phone = ? LIMIT 1");
         $dup->execute([$league_id, $phone]);
-        if ($dup->fetchColumn()) return;
+        if (db_val($dup)) return;
     }
 
     $token = bin2hex(random_bytes(16));
@@ -4885,6 +4900,7 @@ function league_role(int $league_id, int $user_id): ?string {
     $stmt = get_db()->prepare('SELECT role FROM league_members WHERE league_id = ? AND user_id = ?');
     $stmt->execute([$league_id, $user_id]);
     $r = $stmt->fetchColumn();
+    $stmt->closeCursor();
     return $r !== false ? $r : null;
 }
 
@@ -4937,6 +4953,7 @@ function can_manage_event(PDO $db, int $event_id, int $user_id, bool $is_admin =
     ");
     $stmt->execute([$user_id, $user_id, $event_id]);
     $row = $stmt->fetch();
+    $stmt->closeCursor();
     if (!$row) return false;
 
     if ((int)$row['created_by'] === $user_id) return true;
@@ -5036,6 +5053,7 @@ function user_active_poker_event_id(PDO $db, int $user_id, bool $is_admin = fals
         $stmt->execute([$user_id, $user_id, $user_id]);
     }
     $r = $stmt->fetchColumn();
+    $stmt->closeCursor();
     return $r ? (int)$r : 0;
 }
 

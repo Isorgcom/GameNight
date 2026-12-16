@@ -23,10 +23,11 @@ if ($grant === 'authorization_code') {
     if ($code === '' || $cid === '') oauth_error('invalid_request', 'code and client_id are required.');
     if (!preg_match('/^[A-Za-z0-9._~-]{43,128}$/', $verifier)) oauth_error('invalid_request', 'code_verifier is missing or malformed.');
 
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     $st = $db->prepare('SELECT c.*, cl.client_id AS cid, cl.client_name, cl.kind FROM oauth_codes c JOIN oauth_clients cl ON cl.id = c.client_pk WHERE c.code_hash = ?');
     $st->execute([hash('sha256', $code)]);
     $row = $st->fetch(PDO::FETCH_ASSOC);
+    $st->closeCursor();
     if (!$row) { $db->rollBack(); oauth_error('invalid_grant', 'That code is not valid.'); }
     if ($row['used_at'] !== null) {
         // A code presented twice was copied by someone. Whatever it bought is withdrawn.
@@ -55,13 +56,13 @@ if ($grant === 'refresh_token') {
     if (!preg_match('/^gnr_[a-f0-9]{64}$/', $rt)) oauth_error('invalid_grant', 'That refresh token is not valid.');
     // The app says who it is (v1.38.0); before, client_id was optional here.
     if ($cid === '') oauth_error('invalid_request', 'client_id is required.');
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     // A refresh token that was already rotated away being used again: two
     // parties hold it, the app and someone who copied it. End the connection
     // (v1.38.0); the person signs in again and is told.
     $reuse = $db->prepare('SELECT t.id, t.user_id, cl.client_name, cl.client_id AS cid FROM api_tokens t JOIN oauth_clients cl ON cl.id = t.client_id WHERE t.prev_refresh_hash = ?');
     $reuse->execute([hash('sha256', $rt)]);
-    if ($r = $reuse->fetch(PDO::FETCH_ASSOC)) {
+    if ($r = db_one($reuse, PDO::FETCH_ASSOC)) {
         $db->prepare('DELETE FROM api_tokens WHERE id = ?')->execute([(int)$r['id']]);
         $db->commit();
         db_log_activity((int)$r['user_id'], 'connected app disconnected: refresh token reused', 'warning');
@@ -73,6 +74,7 @@ if ($grant === 'refresh_token') {
     $st = $db->prepare('SELECT t.*, cl.client_id AS cid FROM api_tokens t JOIN oauth_clients cl ON cl.id = t.client_id WHERE t.refresh_hash = ?');
     $st->execute([hash('sha256', $rt)]);
     $row = $st->fetch(PDO::FETCH_ASSOC);
+    $st->closeCursor();
     // An old refresh token (already rotated), a revoked connection and a made-up one all look the same.
     if (!$row || $row['cid'] !== $cid
         || ($row['refresh_expires_at'] && strtotime($row['refresh_expires_at'] . ' UTC') < time())) {

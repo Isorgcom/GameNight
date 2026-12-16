@@ -30,7 +30,7 @@ switch ($action) {
         $keys = wp_vapid_keys();
         $cnt  = $db->prepare('SELECT COUNT(*) FROM push_subscriptions WHERE user_id = ?');
         $cnt->execute([$uid]);
-        echo json_encode(['ok' => true, 'pubkey' => $keys['public'], 'devices' => (int)$cnt->fetchColumn()]);
+        echo json_encode(['ok' => true, 'pubkey' => $keys['public'], 'devices' => (int)db_val($cnt)]);
         break;
     }
 
@@ -78,12 +78,13 @@ switch ($action) {
         $cnt = $db->prepare('SELECT COUNT(*) FROM push_subscriptions WHERE user_id = ?');
         $cnt->execute([$uid]);
         $n = (int)$cnt->fetchColumn();
+        $cnt->closeCursor();
         if ($n === 0) { echo json_encode(['ok' => false, 'error' => 'No devices enabled']); break; }
         // Three tests per ten minutes, to the three newest devices: a test is a
         // sanity check, not a fan-out anyone can repeat at will.
         $rl = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE user_id = ? AND action = 'push_test' AND created_at > datetime('now', '-10 minutes')");
         $rl->execute([$uid]);
-        if ((int)$rl->fetchColumn() >= 3) { echo json_encode(['ok' => false, 'error' => 'Try again in a few minutes.']); break; }
+        if ((int)db_val($rl) >= 3) { echo json_encode(['ok' => false, 'error' => 'Try again in a few minutes.']); break; }
         db_log_activity($uid, 'push_test');
         webpush_notify_user($db, $uid, 'Test notification',
             'Browser notifications are working on this account. 🎉', '/settings.php', 3);

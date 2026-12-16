@@ -47,6 +47,7 @@ function resolve_target(PDO $db, array $current, int $uid): array {
         $s = $db->prepare('SELECT id, username, role FROM users WHERE id = ?');
         $s->execute([$other_id]);
         $other = $s->fetch();
+        $s->closeCursor();
         if (!$other) fail('Unknown recipient.', 404);
         return [dm_conversation_for($db, $uid, $other_id), $other];
     }
@@ -69,7 +70,7 @@ switch ($action) {
 
         $s = $db->prepare("SELECT COUNT(*) FROM dm_messages WHERE sender_id = ? AND created_at > datetime('now','-1 hour')");
         $s->execute([$uid]);
-        if ((int)$s->fetchColumn() >= MAX_DM_MESSAGES_PER_HOUR) fail('Slow down — you have hit the hourly message limit.', 429);
+        if ((int)db_val($s) >= MAX_DM_MESSAGES_PER_HOUR) fail('Slow down — you have hit the hourly message limit.', 429);
 
         if (!$conv) {
             // Fresh 1:1: scope + new-conversation cap
@@ -78,7 +79,7 @@ switch ($action) {
             }
             $s = $db->prepare("SELECT COUNT(*) FROM dm_conversations WHERE created_by = ? AND created_at > datetime('now','-1 day')");
             $s->execute([$uid]);
-            if ((int)$s->fetchColumn() >= MAX_DM_NEW_CONVERSATIONS_PER_DAY) fail('You have started too many new conversations today.', 429);
+            if ((int)db_val($s) >= MAX_DM_NEW_CONVERSATIONS_PER_DAY) fail('You have started too many new conversations today.', 429);
             $conv = dm_get_or_create_conversation($db, $uid, (int)$other['id'], $uid);
         } elseif ($other !== null) {
             // Existing 1:1 addressed by user_id: ensure my participant row and
@@ -120,7 +121,7 @@ switch ($action) {
         $s = $db->prepare('SELECT COALESCE(MAX(id),0) FROM dm_messages WHERE conversation_id = ?');
         $s->execute([(int)$conv['id']]);
         $db->prepare('UPDATE dm_participants SET cleared_before_id = ? WHERE conversation_id = ? AND user_id = ?')
-           ->execute([(int)$s->fetchColumn(), (int)$conv['id'], $uid]);
+           ->execute([(int)db_val($s), (int)$conv['id'], $uid]);
         ok();
     }
 
@@ -140,7 +141,7 @@ switch ($action) {
         // pictures first, since nothing else will).
         $s = $db->prepare('SELECT COUNT(*) FROM dm_participants WHERE conversation_id = ?');
         $s->execute([(int)$conv['id']]);
-        if ((int)$s->fetchColumn() === 0) {
+        if ((int)db_val($s) === 0) {
             dm_unlink_attachments($db, 'conversation_id = ?', [(int)$conv['id']]);
             $db->prepare('DELETE FROM dm_conversations WHERE id = ?')->execute([(int)$conv['id']]);
         }
@@ -155,12 +156,13 @@ switch ($action) {
         if (count($ids) + 1 > MAX_DM_GROUP_MEMBERS) fail('Groups are limited to ' . MAX_DM_GROUP_MEMBERS . ' members.');
         $s = $db->prepare("SELECT COUNT(*) FROM dm_conversations WHERE created_by = ? AND created_at > datetime('now','-1 day')");
         $s->execute([$uid]);
-        if ((int)$s->fetchColumn() >= MAX_DM_NEW_CONVERSATIONS_PER_DAY) fail('You have started too many new conversations today.', 429);
+        if ((int)db_val($s) >= MAX_DM_NEW_CONVERSATIONS_PER_DAY) fail('You have started too many new conversations today.', 429);
 
         $uq = $db->prepare('SELECT id, username, role FROM users WHERE id = ?');
         foreach ($ids as $mid) {
             $uq->execute([$mid]);
             $m = $uq->fetch();
+            $uq->closeCursor();
             if (!$m) fail('One of the selected users no longer exists.');
             if (!dm_can_initiate($db, $current, $m)) fail('You can only add people you share a league, event, or contact link with (' . $m['username'] . ').', 403);
         }
@@ -190,6 +192,7 @@ switch ($action) {
         foreach ($ids as $mid) {
             $uq->execute([$mid]);
             $m = $uq->fetch();
+            $uq->closeCursor();
             if (!$m) fail('One of the selected users no longer exists.');
             if (!dm_can_initiate($db, $current, $m)) fail('You can only add people you share a league, event, or contact link with (' . $m['username'] . ').', 403);
             $toAdd[] = (int)$m['id'];
@@ -198,6 +201,7 @@ switch ($action) {
         $tail = $db->prepare('SELECT COALESCE(MAX(id),0) FROM dm_messages WHERE conversation_id = ?');
         $tail->execute([(int)$conv['id']]);
         $tailId = (int)$tail->fetchColumn();
+        $tail->closeCursor();
 
         $wasPair = empty($conv['is_group']);
         if ($wasPair) {
@@ -290,7 +294,7 @@ switch ($action) {
                            JOIN dm_participants p ON p.conversation_id = m.conversation_id
                            WHERE p.user_id = ?');
         $s->execute([$uid]);
-        ok(['max_id' => (int)$s->fetchColumn(), 'unread' => dm_unread_count($db, $uid)]);
+        ok(['max_id' => (int)db_val($s), 'unread' => dm_unread_count($db, $uid)]);
     }
 
     default:

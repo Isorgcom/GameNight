@@ -61,7 +61,7 @@ function pk_can_manage_league_money($db, ?int $league_id, int $user_id, bool $is
 function pk_jackpot_fund($db, int $league_id): array {
     $q = $db->prepare("SELECT * FROM league_jackpots WHERE league_id = ? AND jackpot_type = 'main'");
     $q->execute([$league_id]);
-    if ($row = $q->fetch()) return $row;
+    if ($row = db_one($q)) return $row;
     $db->prepare("INSERT INTO league_jackpots (league_id, jackpot_type) VALUES (?, 'main')")->execute([$league_id]);
     $q->execute([$league_id]);
     return $q->fetch();
@@ -74,6 +74,7 @@ function pk_jackpot_balance($db, ?int $league_id): int {
         $q = $db->prepare("SELECT balance FROM league_jackpots WHERE league_id = ? AND jackpot_type = 'main'");
         $q->execute([$league_id]);
         $v = $q->fetchColumn();
+        $q->closeCursor();
         return $v === false ? 0 : (int)$v;
     } catch (Exception $e) { return 0; /* pre-migration DB */ }
 }
@@ -199,11 +200,13 @@ function load_user_session_defaults($db, int $user_id, ?int $league_id): array {
         $q = $db->prepare("SELECT $colList FROM user_session_defaults WHERE user_id = ? AND league_id = ? LIMIT 1");
         $q->execute([$user_id, $league_id]);
         $row = $q->fetch(PDO::FETCH_ASSOC);
+        $q->closeCursor();
         if ($row) return array_map('intval_or_string', $row);
     }
     $q = $db->prepare("SELECT $colList FROM user_session_defaults WHERE user_id = ? AND league_id IS NULL LIMIT 1");
     $q->execute([$user_id]);
     $row = $q->fetch(PDO::FETCH_ASSOC);
+    $q->closeCursor();
     if ($row) return array_map('intval_or_string', $row);
     return default_session_defaults();
 }
@@ -257,6 +260,7 @@ function pk_user_beta_pref(PDO $db, $user_id): int {
     $q = $db->prepare('SELECT beta_timer FROM users WHERE id = ?');
     $q->execute([(int)$user_id]);
     $row = $q->fetch(PDO::FETCH_NUM);
+    $q->closeCursor();
     if (!$row) return 0;
     return ($row[0] !== null && (int)$row[0] === 0) ? 0 : 1;
 }
@@ -268,6 +272,7 @@ function pk_ensure_timer_row(PDO $db, int $session_id, int $use_beta = 0): array
     $q = $db->prepare('SELECT * FROM timer_state WHERE session_id = ?');
     $q->execute([$session_id]);
     $timer = $q->fetch();
+    $q->closeCursor();
     if ($timer) return $timer;
     $remote_key = bin2hex(random_bytes(8));
     $db->prepare("INSERT INTO timer_state (session_id, preset_id, current_level, time_remaining_seconds, is_running, remote_key, use_beta, updated_at)
@@ -328,7 +333,7 @@ function verify_event_access($db, $event_id, $current, $isAdmin) {
     // 404 for missing event keeps the old contract.
     $stmt = $db->prepare('SELECT 1 FROM events WHERE id = ?');
     $stmt->execute([$event_id]);
-    if (!$stmt->fetch()) {
+    if (!db_one($stmt)) {
         http_response_code(404);
         echo json_encode(['ok' => false, 'error' => 'Event not found']);
         exit;
@@ -394,6 +399,7 @@ function calc_pool($db, $session_id) {
     $sess = $db->prepare('SELECT buyin_amount, rebuy_amount, addon_amount, rebuys_included, addons_included, addons_share_rebuys, starting_chips, addon_chips, game_type, bounty_amount, jackpot_amount, bounty_optional, jackpot_optional, payout_round FROM poker_sessions WHERE id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     // Rebuys and add-ons that came with the buy-in: a player's first N of each
     // are part of the entry fee, so the pool charges only what they took beyond.
     $included    = (int)($s['rebuys_included'] ?? 0);
@@ -432,6 +438,7 @@ function calc_pool($db, $session_id) {
     $stats->bindValue(4, (int)$session_id, PDO::PARAM_INT);
     $stats->execute();
     $r = $stats->fetch();
+    $stats->closeCursor();
 
     $bounty_withheld        = 0;
     $jackpot_baked_withheld = 0;
@@ -472,10 +479,12 @@ function calc_pool($db, $session_id) {
             $tw = $db->prepare('SELECT COALESCE(SUM(ticket_cents), 0) FROM poker_payouts WHERE session_id = ?');
             $tw->execute([$session_id]);
             $ticket_withheld = (int)$tw->fetchColumn();
+            $tw->closeCursor();
             $ti = $db->prepare("SELECT COALESCE(SUM(CASE WHEN value_cents > ? THEN value_cents - ? ELSE 0 END), 0)
                                 FROM poker_entry_tickets WHERE redeemed_session_id = ? AND status = 'redeemed'");
             $ti->execute([(int)$s['buyin_amount'], (int)$s['buyin_amount'], $session_id]);
             $ticket_in = (int)$ti->fetchColumn();
+            $ti->closeCursor();
         } catch (Exception $e) { /* pre-migration DB */ }
 
         $pool_total = $pool_gross - $bounty_withheld - $jackpot_baked_withheld - $ticket_withheld + $ticket_in;
@@ -651,6 +660,7 @@ function pick_random_seat(PDO $db, int $session_id, int $table_number): int {
     $sess = $db->prepare('SELECT seats_per_table FROM poker_sessions WHERE id = ?');
     $sess->execute([$session_id]);
     $seats_per_table = (int)($sess->fetchColumn() ?: 8);
+    $sess->closeCursor();
 
     $occupied = $db->prepare('SELECT seat_number FROM poker_players WHERE session_id = ? AND table_number = ? AND removed = 0 AND seat_number IS NOT NULL');
     $occupied->execute([$session_id, $table_number]);
@@ -979,7 +989,7 @@ function pk_ticket_ensure_invite($db, int $target_event_id, ?int $user_id, strin
     try {
         $chk = $db->prepare('SELECT id FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL');
         $chk->execute([$target_event_id, $display_name]);
-        if ($chk->fetch()) return;
+        if (db_one($chk)) return;
 
         $phone = null; $email = null; $username = $display_name;
         if ($user_id) {
@@ -1255,10 +1265,12 @@ function pk_session_blind_levels(PDO $db, int $session_id, bool $effective = fal
     $t = $db->prepare('SELECT preset_id FROM timer_state WHERE session_id = ?');
     $t->execute([$session_id]);
     $pid = (int)($t->fetchColumn() ?: 0);
+    $t->closeCursor();
     if (!$pid && $effective) {
         $d = $db->prepare('SELECT id FROM blind_presets WHERE is_default = 1 AND session_id IS NULL ORDER BY id LIMIT 1');
         $d->execute();
         $pid = (int)($d->fetchColumn() ?: 0);
+        $d->closeCursor();
     }
     if (!$pid) return [];
     $l = $db->prepare('SELECT small_blind, big_blind, ante, duration_minutes, is_break
@@ -1287,6 +1299,7 @@ function pk_preset_is_modified(PDO $db, array $struct, array $sess): bool {
         $ev = $db->prepare('SELECT league_id FROM events WHERE id = ?');
         $ev->execute([(int)$sess['event_id']]);
         $wantJp = (int)$ev->fetchColumn() ? (int)$struct['jackpot_amount'] : 0;
+        $ev->closeCursor();
         if ($wantJp !== (int)$sess['jackpot_amount']) return true;
     }
 
@@ -1315,6 +1328,7 @@ function pk_preset_is_modified(PDO $db, array $struct, array $sess): bool {
         $t  = $db->prepare('SELECT use_beta, layout_id, layout_builtin FROM timer_state WHERE session_id = ?');
         $t->execute([$session_id]);
         $row = $t->fetch(PDO::FETCH_ASSOC) ?: ['use_beta' => 0, 'layout_id' => null, 'layout_builtin' => null];
+        $t->closeCursor();
         if ((int)!empty($tc['use_beta']) !== (int)($row['use_beta'] ?? 0)) return true;
         if ((int)($tc['layout_id'] ?? 0) !== (int)($row['layout_id'] ?? 0)) return true;
         if ((string)($tc['layout_builtin'] ?? '') !== (string)($row['layout_builtin'] ?? '')) return true;
@@ -1352,6 +1366,7 @@ function pk_payout_structure_for(PDO $db, int $structure_id, int $uid, bool $isA
     $q = $db->prepare($sql);
     $q->execute($args);
     $row = $q->fetch(PDO::FETCH_ASSOC);
+    $q->closeCursor();
     return $row ?: null;
 }
 
@@ -1516,6 +1531,7 @@ function pk_timer_blind_level($db, int $session_id): int {
                            ORDER BY level_number DESC LIMIT 1');
         $q->execute([(int)$timer['preset_id'], $level]);
         $last = (int)$q->fetchColumn();
+        $q->closeCursor();
         if ($last > 0) $level = $last;
     }
     return $level;

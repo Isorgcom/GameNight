@@ -32,6 +32,7 @@ function _login_verify_2fa(int $uid, string $method, string $code, string $recov
         if ($method === 'totp') {
             $ur = get_db()->prepare('SELECT mfa_totp_secret FROM users WHERE id = ?'); $ur->execute([$uid]);
             $secret = decrypt_value((string)($ur->fetchColumn() ?: ''));
+            $ur->closeCursor();
             if ($secret !== '' && totp_verify_consume(get_db(), $uid, $secret, $clean)) return true;
         } else {
             $r = verify_mfa_sms_code($uid, $clean);
@@ -67,7 +68,7 @@ if (($_GET['resend'] ?? '') === '1' && !empty($_SESSION['mfa_user_id']) && ($_SE
         $ph = get_db()->prepare('SELECT phone FROM users WHERE id = ?'); $ph->execute([$pu]);
         // Nothing is sent to an unverified number or past the send cap
         // (send_mfa_sms_code refuses and counts every send itself).
-        if (($phone = $ph->fetchColumn()) && send_mfa_sms_code($pu, (string)$phone) === 'ok') db_log_activity($pu, 'mfa_sms_resend');
+        if (($phone = db_val($ph)) && send_mfa_sms_code($pu, (string)$phone) === 'ok') db_log_activity($pu, 'mfa_sms_resend');
     }
     header('Location: /login.php'); exit;
 }
@@ -121,6 +122,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if ($method === 'sms') {
                         $ph = get_db()->prepare('SELECT phone FROM users WHERE id = ?'); $ph->execute([$uid]);
                         $phone = (string)($ph->fetchColumn() ?: '');
+                        $ph->closeCursor();
                         $smsSent = $phone !== '' ? send_mfa_sms_code($uid, $phone) : 'unverified';
                         if ($smsSent === 'ok') {
                             $notice = 'We texted you a code. Enter it below to finish signing in.';
@@ -173,7 +175,7 @@ if ($needCode) {
     if ($pendingDisplay === '' && !empty($_SESSION['mfa_user_id'])) {
         $pd = get_db()->prepare('SELECT email, username FROM users WHERE id = ?');
         $pd->execute([(int)$_SESSION['mfa_user_id']]);
-        if ($row = $pd->fetch()) $pendingDisplay = $row['email'] ?: $row['username'];
+        if ($row = db_one($pd)) $pendingDisplay = $row['email'] ?: $row['username'];
     }
 }
 

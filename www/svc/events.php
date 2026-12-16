@@ -132,12 +132,13 @@ function gn_event_get(PDO $db, array $actor, int $event_id): array {
         $l = $db->prepare('SELECT name FROM leagues WHERE id = ?');
         $l->execute([(int)$r['league_id']]);
         $out['league_name'] = $l->fetchColumn() ?: null;
+        $l->closeCursor();
     }
     $out['game'] = null;
     if ((int)$r['is_poker'] === 1) {
         $g = $db->prepare('SELECT status, game_type, buyin_amount, num_tables, seats_per_table FROM poker_sessions WHERE event_id = ?');
         $g->execute([$event_id]);
-        if ($s = $g->fetch(PDO::FETCH_ASSOC)) {
+        if ($s = db_one($g, PDO::FETCH_ASSOC)) {
             $out['game'] = [
                 'status' => (string)$s['status'], 'game_type' => (string)($s['game_type'] ?? 'tournament'),
                 'buyin_cents' => (int)$s['buyin_amount'], 'tables' => (int)$s['num_tables'],
@@ -358,6 +359,7 @@ function gn_guests_resolve(PDO $db, array $actor, $guests): array {
                                LEFT JOIN users u ON u.id = c.linked_user_id WHERE c.id = ? AND c.owner_user_id = ?');
             $c->execute([(int)$g['contact_id'], (int)$actor['id']]);
             $cr = $c->fetch(PDO::FETCH_ASSOC);
+            $c->closeCursor();
             if (!$cr) return gn_err('guest_not_found', "guests[$i]: no such contact.", 404);
             if (!empty($cr['username'])) { $name = (string)$cr['username']; $email = ''; $phone = ''; }
             else { $name = (string)$cr['contact_name']; $email = (string)($cr['contact_email'] ?? ''); $phone = (string)($cr['contact_phone'] ?? ''); }
@@ -366,6 +368,7 @@ function gn_guests_resolve(PDO $db, array $actor, $guests): array {
             $u = $db->prepare('SELECT id, username FROM users WHERE id = ?');
             $u->execute([$uid]);
             $row = $u->fetch(PDO::FETCH_ASSOC);
+            $u->closeCursor();
             // Someone the actor cannot already name is "no such person": an id
             // is not a way to find out who has an account.
             if (!$row || !gn_can_name_user($db, $actor, $uid)) return gn_err('guest_not_found', "guests[$i]: no such person among your leagues or contacts.", 404);
@@ -391,7 +394,7 @@ function gn_can_name_user(PDO $db, array $actor, int $user_id): bool {
     $q = $db->prepare('SELECT 1 FROM league_members a JOIN league_members b ON b.league_id = a.league_id
                        WHERE a.user_id = ? AND b.user_id = ? LIMIT 1');
     $q->execute([(int)$actor['id'], $user_id]);
-    if ($q->fetchColumn()) return true;
+    if (db_val($q)) return true;
     $c = $db->prepare('SELECT 1 FROM user_contacts WHERE owner_user_id = ? AND linked_user_id = ? LIMIT 1');
     $c->execute([(int)$actor['id'], $user_id]);
     return (bool)$c->fetchColumn();
@@ -440,7 +443,7 @@ function gn_event_create(PDO $db, array $actor, array $body): array {
     // Left out, the reminder schedule is the site's default (stored as NULL).
     $opts = $x['opts'] + ['reminder_offsets_json' => null];
 
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     try {
         $res = event_save($db, gn_actor_user($db, $actor), (bool)$actor['is_admin'], get_setting('allow_maybe_rsvp', '1') === '1', $in, $opts);
         if (empty($res['ok'])) { $db->rollBack(); return gn_err('event_not_saved', (string)$res['error'], 400); }
@@ -469,7 +472,7 @@ function gn_event_stored_input(PDO $db, array $actor, array $ev): array {
     }
     $ps = $db->prepare('SELECT game_type, buyin_amount, num_tables, seats_per_table FROM poker_sessions WHERE event_id = ?');
     $ps->execute([(int)$ev['id']]);
-    if ($s = $ps->fetch(PDO::FETCH_ASSOC)) {
+    if ($s = db_one($ps, PDO::FETCH_ASSOC)) {
         $in += ['poker_game_type' => (string)($s['game_type'] ?? 'tournament'), 'poker_buyin' => (int)$s['buyin_amount'] / 100,
                 'poker_tables' => (int)$s['num_tables'], 'poker_seats' => (int)($s['seats_per_table'] ?: 8)];
     }
@@ -511,7 +514,7 @@ function gn_event_update(PDO $db, array $actor, int $event_id, array $body): arr
     $opts = $x['opts'] + ['reminder_offsets_json' => $ev['reminder_offsets'], 'keep_invites' => true];
     $opts['keep_invites'] = true;
 
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     try {
         $res = event_save($db, gn_actor_user($db, $actor), (bool)$actor['is_admin'], get_setting('allow_maybe_rsvp', '1') === '1', $in, $opts);
         if (empty($res['ok'])) { $db->rollBack(); return gn_err('event_not_saved', (string)$res['error'], 400); }
@@ -526,6 +529,7 @@ function gn_event_update(PDO $db, array $actor, int $event_id, array $body): arr
         $now = $db->prepare('SELECT start_date, start_time FROM events WHERE id = ?');
         $now->execute([$event_id]);
         $n = $now->fetch(PDO::FETCH_ASSOC);
+        $now->closeCursor();
         $moved = $n['start_date'] !== $ev['start_date'] || (string)($n['start_time'] ?? '') !== (string)($ev['start_time'] ?? '');
         $db->commit();
     } catch (Throwable $e) { if ($db->inTransaction()) $db->rollBack(); throw $e; }
@@ -542,7 +546,7 @@ function gn_event_cancel(PDO $db, array $actor, int $event_id, array $body = [])
         $n = $db->prepare("SELECT COUNT(*) FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND COALESCE(approval_status, 'approved') = 'approved'");
         $n->execute([$event_id]);
         if ($e = gn_confirm($db, $actor, 'cancel_event', 'event:' . $event_id, $body['confirm'] ?? null,
-                'Cancelling "' . $ev['title'] . '" tells every guest on the list (' . (int)$n->fetchColumn() . ') by email or text that it is off. The event is kept, marked cancelled.')) return $e;
+                'Cancelling "' . $ev['title'] . '" tells every guest on the list (' . (int)db_val($n) . ') by email or text that it is off. The event is kept, marked cancelled.')) return $e;
     }
     $res = cancel_event_keep($db, $event_id, (int)$actor['id']);
     if ($res === null) return gn_err('event_not_found', 'No such event.', 404);
@@ -570,12 +574,12 @@ function gn_event_delete(PDO $db, array $actor, int $event_id, array $body): arr
     // The code covers whether guests are told: one shown for a silent delete
     // does not authorise a delete that tells everyone (v1.38.0).
     if ($e = gn_confirm($db, $actor, 'delete_event', 'event:' . $event_id . ':' . ($wouldTell ? 'tell' : 'quiet'), $body['confirm'] ?? null,
-            'Deleting "' . $ev['title'] . '" removes it for good, with its guest list (' . (int)$n->fetchColumn()
+            'Deleting "' . $ev['title'] . '" removes it for good, with its guest list (' . (int)db_val($n)
             . '), messages, comments and any game results. It cannot be undone. '
             . ($wouldTell ? 'Every guest is told it is cancelled; send "notify": false to delete without telling anyone. '
                           : 'Nobody is notified. ')
             . 'To keep the record and only call it off, use cancel.')) return $e;
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     try {
         $db->prepare('DELETE FROM pending_notifications WHERE event_id = ?')->execute([$event_id]);
         $sids = $db->prepare('SELECT id FROM poker_sessions WHERE event_id = ?');
@@ -639,7 +643,7 @@ function gn_event_duplicate(PDO $db, array $actor, int $event_id, array $body): 
         $in['invite_phone'][] = (string)($r['phone'] ?? ''); $in['invite_rsvp'][] = '';
         $in['invite_role'][] = (string)($r['event_role'] ?: 'invitee'); $in['invite_sort_order'][] = ++$n;
     }
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     try {
         $res = event_save($db, gn_actor_user($db, $actor), (bool)$actor['is_admin'], get_setting('allow_maybe_rsvp', '1') === '1', $in,
                           ['reminder_offsets_json' => $ev['reminder_offsets']]);
@@ -786,10 +790,11 @@ function gn_invites_add(PDO $db, array $actor, int $event_id, array $body): arra
     $ms = $db->prepare('SELECT COALESCE(MAX(sort_order), 0) FROM event_invites WHERE event_id = ?');
     $ms->execute([$event_id]);
     $sort = (int)$ms->fetchColumn();
+    $ms->closeCursor();
     $league_id = (int)($ev['league_id'] ?? 0);
 
     $added = []; $skipped = [];
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     try {
         $acct = $db->prepare('SELECT id, username FROM users WHERE LOWER(username) = LOWER(?)');
         $ins  = $db->prepare("INSERT INTO event_invites (event_id, username, user_id, phone, email, rsvp, event_role, approval_status, sort_order, rsvp_token)
@@ -801,6 +806,7 @@ function gn_invites_add(PDO $db, array $actor, int $event_id, array $body): arra
             // a typed-in name for someone with no account stays unlinked.
             $acct->execute([$canon]);
             $u = $acct->fetch(PDO::FETCH_ASSOC) ?: null;
+            $acct->closeCursor();
             if ($u && isset($alreadyUid[(int)$u['id']])) { $skipped[] = $canon; continue; }
             if ($u) $alreadyUid[(int)$u['id']] = true;
             // A guest with an account is reached through it: the row keeps no email
@@ -868,15 +874,15 @@ function gn_invite_update(PDO $db, array $actor, int $event_id, int $invite_id, 
     }
     $promoted = 0;
     if ($set) {
-        $db->beginTransaction();
+        $db->exec('BEGIN IMMEDIATE');
         try {
             $cols = implode(', ', array_map(fn($c) => "$c = ?", array_keys($set)));
             $db->prepare("UPDATE event_invites SET $cols WHERE id = ?")->execute(array_merge(array_values($set), [$invite_id]));
             if (($set['rsvp'] ?? null) === 'no') {
                 $cnt = $db->prepare("SELECT COUNT(*) FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'approved'");
-                $cnt->execute([$event_id]); $before = (int)$cnt->fetchColumn();
+                $cnt->execute([$event_id]); $before = (int)db_val($cnt);
                 maybe_promote_waitlisted($db, $event_id);
-                $cnt->execute([$event_id]); $promoted = max(0, (int)$cnt->fetchColumn() - $before);
+                $cnt->execute([$event_id]); $promoted = max(0, (int)db_val($cnt) - $before);
             }
             $db->commit();
         } catch (Throwable $e) { if ($db->inTransaction()) $db->rollBack(); throw $e; }
@@ -906,7 +912,7 @@ function gn_invite_remove(PDO $db, array $actor, int $event_id, int $invite_id, 
     if ($bad = array_diff(array_keys($body), ['confirm'])) return gn_err('unknown_field', 'Unknown field: ' . implode(', ', $bad) . '.', 400);
     if ($notify && ($e = gn_confirm($db, $actor, 'remove_guest', 'invite:' . $event_id . ':' . $invite_id, $body['confirm'] ?? null,
             'Removing ' . $inv['username'] . ' from "' . $ev['title'] . '" tells them by email or text that they are off the list.'))) return $e;
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     try {
         if ($notify) {
             queue_event_notification($db, $event_id, (string)$inv['username'], 'cancel_event', null,

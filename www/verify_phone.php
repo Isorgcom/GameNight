@@ -83,7 +83,7 @@ $token = csrf_token();
             // We still want to show the seat they were told to take.
             $pp = get_db()->prepare('SELECT table_number, seat_number FROM poker_players WHERE id = ?');
             $pp->execute([$wi_player_id]);
-            if ($pr = $pp->fetch()) {
+            if ($pr = db_one($pp)) {
                 $wi_table = $pr['table_number'] ?: null;
                 $wi_seat  = $pr['seat_number']  ?: null;
             }
@@ -100,7 +100,7 @@ $token = csrf_token();
                  ORDER BY pp.id DESC LIMIT 1'
             );
             $fb->execute([$wi_event_id, $user_id]);
-            if ($fbr = $fb->fetch()) {
+            if ($fbr = db_one($fb)) {
                 $wi_table = $fbr['table_number'] ?: null;
                 $wi_seat  = $fbr['seat_number']  ?: null;
             }
@@ -111,6 +111,7 @@ $token = csrf_token();
                 $un = get_db()->prepare('SELECT username FROM users WHERE id = ?');
                 $un->execute([$user_id]);
                 $uname = $un->fetchColumn();
+                $un->closeCursor();
                 if ($uname) {
                     $fb2 = get_db()->prepare(
                         'SELECT pp.table_number, pp.seat_number FROM poker_players pp
@@ -119,7 +120,7 @@ $token = csrf_token();
                          ORDER BY pp.id DESC LIMIT 1'
                     );
                     $fb2->execute([$wi_event_id, $uname]);
-                    if ($fbr2 = $fb2->fetch()) {
+                    if ($fbr2 = db_one($fb2)) {
                         $wi_table = $fbr2['table_number'] ?: null;
                         $wi_seat  = $fbr2['seat_number']  ?: null;
                     }

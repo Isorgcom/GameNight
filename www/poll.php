@@ -21,6 +21,7 @@ if ($token !== '' && strlen($token) <= 64) {
     $rs = $db->prepare('SELECT * FROM poll_recipients WHERE token = ?');
     $rs->execute([$token]);
     $recipient = $rs->fetch();
+    $rs->closeCursor();
 }
 $poll  = $recipient ? poll_load($db, (int)$recipient['poll_id']) : null;
 $event = null;
@@ -28,6 +29,7 @@ if ($poll) {
     $es = $db->prepare('SELECT id, title, start_date, start_time FROM events WHERE id = ?');
     $es->execute([(int)$poll['event_id']]);
     $event = $es->fetch();
+    $es->closeCursor();
 }
 
 $site_name = get_setting('site_name', 'Game Night');

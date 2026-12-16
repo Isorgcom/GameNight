@@ -34,7 +34,7 @@ function dm_can_initiate(PDO $db, array $sender, array $recipient): bool {
                        JOIN league_members b ON b.league_id = a.league_id AND b.user_id = ?
                        WHERE a.user_id = ? LIMIT 1');
     $q->execute([$rid, $sid]);
-    if ($q->fetchColumn()) return true;
+    if (db_val($q)) return true;
 
     // Shared event (base invite rows, matched by the account id the host linked)
     $q = $db->prepare('SELECT 1 FROM event_invites a
@@ -42,7 +42,7 @@ function dm_can_initiate(PDO $db, array $sender, array $recipient): bool {
                        WHERE a.occurrence_date IS NULL
                          AND a.user_id = ? AND b.user_id = ? LIMIT 1');
     $q->execute([$sid, $rid]);
-    if ($q->fetchColumn()) return true;
+    if (db_val($q)) return true;
 
     // Host <-> guest: one created an event the other is invited to
     $q = $db->prepare('SELECT 1 FROM events e
@@ -50,7 +50,7 @@ function dm_can_initiate(PDO $db, array $sender, array $recipient): bool {
                        WHERE (e.created_by = ? AND i.user_id = ?)
                           OR (e.created_by = ? AND i.user_id = ?) LIMIT 1');
     $q->execute([$sid, $rid, $rid, $sid]);
-    if ($q->fetchColumn()) return true;
+    if (db_val($q)) return true;
 
     // Linked contact in the sender's address book
     $q = $db->prepare('SELECT 1 FROM user_contacts WHERE owner_user_id = ? AND linked_user_id = ? LIMIT 1');
@@ -63,6 +63,7 @@ function dm_conversation_for(PDO $db, int $x, int $y): ?array {
     $q = $db->prepare('SELECT * FROM dm_conversations WHERE pair_key = ?');
     $q->execute([min($x, $y) . ':' . max($x, $y)]);
     $row = $q->fetch();
+    $q->closeCursor();
     return $row ?: null;
 }
 
@@ -71,6 +72,7 @@ function dm_conversation(PDO $db, int $conv_id): ?array {
     $q = $db->prepare('SELECT * FROM dm_conversations WHERE id = ?');
     $q->execute([$conv_id]);
     $row = $q->fetch();
+    $q->closeCursor();
     return $row ?: null;
 }
 
@@ -79,6 +81,7 @@ function dm_participant(PDO $db, int $conv_id, int $uid): ?array {
     $q = $db->prepare('SELECT * FROM dm_participants WHERE conversation_id = ? AND user_id = ?');
     $q->execute([$conv_id, $uid]);
     $row = $q->fetch();
+    $q->closeCursor();
     return $row ?: null;
 }
 
@@ -135,7 +138,7 @@ function dm_can_send_pair(PDO $db, array $sender, array $recipient): bool {
     if ($conv && dm_participant($db, (int)$conv['id'], (int)$sender['id'])) {
         $q = $db->prepare('SELECT 1 FROM dm_messages WHERE conversation_id = ? LIMIT 1');
         $q->execute([(int)$conv['id']]);
-        if ($q->fetchColumn()) return true;
+        if (db_val($q)) return true;
     }
     return dm_can_initiate($db, $sender, $recipient);
 }
@@ -213,6 +216,7 @@ function dm_event_chat(PDO $db, int $event_id): ?array {
     $q = $db->prepare('SELECT * FROM dm_conversations WHERE event_id = ?');
     $q->execute([$event_id]);
     $row = $q->fetch();
+    $q->closeCursor();
     return $row ?: null;
 }
 
@@ -249,6 +253,7 @@ function dm_sync_event_chat(PDO $db, array $conv): void {
     $eq = $db->prepare('SELECT id, title, created_by FROM events WHERE id = ?');
     $eq->execute([$event_id]);
     $event = $eq->fetch();
+    $eq->closeCursor();
     if (!$event) return; // event deleted: freeze membership, act as normal group
 
     $conv_id = (int)$conv['id'];
@@ -272,6 +277,7 @@ function dm_sync_event_chat(PDO $db, array $conv): void {
     $tailQ = $db->prepare('SELECT COALESCE(MAX(id),0) FROM dm_messages WHERE conversation_id = ?');
     $tailQ->execute([$conv_id]);
     $tail = (int)$tailQ->fetchColumn();
+    $tailQ->closeCursor();
 
     $currentIds = [];
     foreach (dm_participants($db, $conv_id) as $p) {
@@ -290,6 +296,7 @@ function dm_sync_event_chat(PDO $db, array $conv): void {
         $rq = $db->prepare('SELECT role FROM users WHERE id = ?');
         $rq->execute([$pid]);
         $role = (string)$rq->fetchColumn();
+        $rq->closeCursor();
         if (can_manage_event($db, $event_id, $pid, $role === 'admin')) continue;
         $db->prepare('DELETE FROM dm_participants WHERE conversation_id = ? AND user_id = ?')
            ->execute([$conv_id, $pid]);
@@ -389,6 +396,7 @@ function dm_notify(PDO $db, array $conv, array $sender, string $body): int {
                            ORDER BY id DESC LIMIT 1");
         $q->execute([$rid, $link]);
         $existing = $q->fetch();
+        $q->closeCursor();
         if ($existing) {
             $db->prepare('UPDATE user_notifications SET created_at = CURRENT_TIMESTAMP WHERE id = ?')
                ->execute([(int)$existing['id']]);

@@ -14,6 +14,7 @@ function poll_load(PDO $db, int $pollId): ?array {
     $p = $db->prepare('SELECT * FROM event_polls WHERE id = ?');
     $p->execute([$pollId]);
     $poll = $p->fetch();
+    $p->closeCursor();
     if (!$poll) return null;
     $poll['questions'] = [];
     $q = $db->prepare('SELECT id, question, sort_order FROM poll_questions WHERE poll_id = ? ORDER BY sort_order, id');
@@ -84,7 +85,7 @@ function poll_record_answer(PDO $db, array $recipient, int $questionId, int $opt
          WHERE o.id = ? AND q.id = ? AND p.id = ? AND p.status = "open"'
     );
     $chk->execute([$optionId, $questionId, (int)$recipient['poll_id']]);
-    if (!$chk->fetchColumn()) return false;
+    if (!db_val($chk)) return false;
     $db->prepare(
         'INSERT INTO poll_answers (question_id, recipient_id, option_id, answered_at)
          VALUES (?, ?, ?, datetime("now"))
@@ -189,11 +190,13 @@ function poll_handle_inbound(PDO $db, string $phoneRaw, string $body): ?string {
     $s = $db->prepare('SELECT * FROM sms_pending_poll WHERE phone = ?');
     $s->execute([$key]);
     $state = $s->fetch();
+    $s->closeCursor();
     if (!$state) return null;
 
     $rec = $db->prepare('SELECT * FROM poll_recipients WHERE id = ?');
     $rec->execute([(int)$state['recipient_id']]);
     $recipient = $rec->fetch();
+    $rec->closeCursor();
     if (!$recipient) {
         $db->prepare('DELETE FROM sms_pending_poll WHERE phone = ?')->execute([$key]);
         return null;

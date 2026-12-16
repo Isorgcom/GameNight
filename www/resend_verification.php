@@ -21,6 +21,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $rlStmt = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE ip = ? AND action LIKE 'resend_verification%' AND created_at > datetime('now', '-1 hour')");
         $rlStmt->execute([$ip]);
         $recent = (int)$rlStmt->fetchColumn();
+        $rlStmt->closeCursor();
         if ($identifier === '') {
             // A blank box names no account: refused with a message instead of
             // "sent", and neither logged nor counted against the hourly limit

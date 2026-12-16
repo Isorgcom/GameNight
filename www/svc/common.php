@@ -114,6 +114,7 @@ function gn_event_visible(PDO $db, array $actor, int $event_id): ?array {
     $st = $db->prepare("SELECT e.* FROM events e WHERE e.id = ? AND {$vis['sql']}");
     $st->execute(array_merge([$event_id], $vis['params']));
     $row = $st->fetch(PDO::FETCH_ASSOC);
+    $st->closeCursor();
     return $row ?: null;
 }
 
@@ -131,6 +132,7 @@ function gn_event_guard(PDO $db, array $actor, int $event_id, bool $allow_cancel
     $st = $db->prepare('SELECT * FROM events WHERE id = ?');
     $st->execute([$event_id]);
     $ev = $st->fetch(PDO::FETCH_ASSOC);
+    $st->closeCursor();
     // An event the actor cannot even see is "not found", like a missing one.
     if (!$ev || !gn_event_visible($db, $actor, $event_id)) {
         return gn_err('event_not_found', 'No such event.', 404);
