@@ -18,10 +18,22 @@ $raw_input  = file_get_contents('php://input');
 $raw_post   = !empty($_POST) ? json_encode($_POST, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) : '';
 
 // ── Ignore outbound delivery receipt events (e.g. Telnyx message.finalized) ──
+// Three of Surge's events are not ignored: contact.opted_out and
+// contact.opted_in (a guest texted STOP or START, which Surge answers itself
+// and never passes on as a message), and a message.failed whose reason is the
+// opt-out. They are acted on further down, once the request has shown where
+// it came from.
+$event_check  = null;
+$event_type   = '';
+$optout_event = false;
 if ($raw_input !== '') {
     $event_check = json_decode($raw_input, true);
-    $event_type  = $event_check['data']['event_type'] ?? $event_check['event_type'] ?? $event_check['type'] ?? '';
-    if ($event_type !== '' && $event_type !== 'message.received') {
+    if (!is_array($event_check)) $event_check = null;
+    $_ed         = is_array($event_check['data'] ?? null) ? $event_check['data'] : [];
+    $event_type  = (string)($_ed['event_type'] ?? $event_check['event_type'] ?? $event_check['type'] ?? '');
+    $optout_event = $provider === 'surge'
+        && in_array($event_type, ['contact.opted_out', 'contact.opted_in', 'message.failed'], true);
+    if ($event_type !== '' && $event_type !== 'message.received' && !$optout_event) {
         // Delivery receipt or other status event — acknowledge and stop
         http_response_code(200);
         exit;
@@ -88,6 +100,43 @@ if (!$webhook_verified) {
     // in the SMS settings tab, which warns when the active provider has no
     // usable credential configured.
     http_response_code(403);
+    exit;
+}
+
+// ── Surge's own word that a guest stopped or restarted texts ────────────────
+// Surge answers STOP and START itself and sends these instead of the message.
+// Until v1.50.0 they were acknowledged and dropped with every other event, so
+// the site never knew a guest had opted out and went on texting them.
+if ($optout_event) {
+    $ev_data = is_array($event_check['data'] ?? null) ? $event_check['data'] : [];
+    $ev_at   = is_string($event_check['timestamp'] ?? null) ? $event_check['timestamp'] : null;
+    if ($event_type === 'message.failed') {
+        // A text Surge accepted and then held back. Only the opt-out is ours to act on.
+        $ev_contact = $ev_data['conversation']['contact'] ?? null;
+        if (($ev_data['failure_reason'] ?? '') === 'opted_out' && is_array($ev_contact)) {
+            sms_optout_stop((string)($ev_contact['phone_number'] ?? ''), 'provider', 'surge',
+                isset($ev_contact['id']) ? (string)$ev_contact['id'] : null, $ev_at);
+        }
+        http_response_code(200);
+        exit;
+    }
+    // The notice names the contact by Surge's id, not by number.
+    $ev_contact_id = (string)($ev_data['id'] ?? '');
+    $ev_phone      = (string)($ev_data['phone_number'] ?? '');
+    if ($ev_phone === '') $ev_phone = sms_optout_surge_contact_phone(get_db(), $ev_contact_id);
+    if ($ev_phone === null) {
+        // Surge could not be asked whose number it is. Anything but a 2xx and it sends the notice again.
+        http_response_code(503);
+        exit;
+    }
+    if ($ev_phone === '') {
+        error_log("GameNight: Surge sent $event_type for a contact this site has no number for ($ev_contact_id)");
+    } elseif ($event_type === 'contact.opted_out') {
+        sms_optout_stop($ev_phone, 'provider', 'surge', $ev_contact_id, $ev_at);
+    } else {
+        sms_optout_start($ev_phone, 'provider', $ev_at);
+    }
+    http_response_code(200);
     exit;
 }
 
@@ -184,7 +233,7 @@ $normalized = substr($digits, 0, 3) . '-' . substr($digits, 3, 3) . '-' . substr
 
 // ── Look up user by phone ────────────────────────────────────────────────────
 $db   = get_db();
-$stmt = $db->prepare('SELECT id, username, role FROM users WHERE phone = ? OR phone = ?');
+$stmt = $db->prepare('SELECT id, username, role, email, preferred_contact FROM users WHERE phone = ? OR phone = ?');
 $stmt->execute([$normalized, $digits]);
 $user = $stmt->fetch();
 $stmt->closeCursor();
@@ -195,6 +244,46 @@ $stmt->closeCursor();
 require_once __DIR__ . '/_sms_conversations.php';
 $conv_attr = sms_conv_attribute($db, $digits, $user ?: null);
 if ($inbound_log_id) sms_conv_tag_inbound($db, $inbound_log_id, $digits, $conv_attr);
+
+// ── STOP / START ────────────────────────────────────────────────────────────
+// For anyone, with an account or without: before v1.50.0 only an account
+// holder's STOP was acted on, and a typed-in guest's was passed to the host as
+// if it were a message. The number goes on the stopped list (_sms_optout.php),
+// which holds back its texts, sends its email instead where there is one, and
+// tells the hosts of the events it is on. A provider that answers STOP itself
+// (Surge) never sends it here; its own notice is handled near the top.
+$optout_word = strtolower(trim($body));
+if (in_array($optout_word, SMS_STOP_WORDS, true) || in_array($optout_word, SMS_START_WORDS, true)) {
+    // The hosts are told once this request has answered (sms_optout_flush()),
+    // and that needs the notification code. It is loaded here, before the
+    // reply is written: auth.php sets headers as it loads, and a TwiML reply
+    // has already sent them by then.
+    require_once __DIR__ . '/_notifications.php';
+}
+if (in_array($optout_word, SMS_STOP_WORDS, true)) {
+    sms_optout_stop($digits, 'keyword', (string)$provider);
+    if ($user) db_log_activity((int)$user['id'], 'SMS opt-out via STOP command');
+    http_response_code(200);
+    respond_to_provider($provider, ($user && trim((string)($user['email'] ?? '')) !== '')
+        ? "You've been unsubscribed from SMS notifications. You'll still receive emails. Text START to re-enable."
+        : "You've been unsubscribed from texts. Text START to re-enable.", false);
+    exit;
+}
+if (in_array($optout_word, SMS_START_WORDS, true)) {
+    sms_optout_start($digits, 'keyword');
+    if ($user) {
+        // An account whose STOP was taken before v1.50.0 was switched to email
+        // by it. Asking for texts back switches it to texts, as it always did;
+        // an account that also wants email, or WhatsApp, keeps its choice.
+        if (in_array((string)($user['preferred_contact'] ?? ''), ['email', 'none'], true)) {
+            $db->prepare('UPDATE users SET preferred_contact = ? WHERE id = ?')->execute(['sms', (int)$user['id']]);
+        }
+        db_log_activity((int)$user['id'], 'SMS opt-in via START command');
+    }
+    http_response_code(200);
+    respond_to_provider($provider, 'SMS notifications re-enabled.');
+    exit;
+}
 
 // A numeric reply may be answering a pending "which event is your message
 // about?" question - consume it before the RSVP flows can misread the number.
@@ -333,23 +422,7 @@ if (in_array($keyword, ['events', 'list', 'e', 'status', 's'], true)) {
     exit;
 }
 
-// ── STOP command ────────────────────────────────────────────────────────────
-if (in_array($keyword, ['stop', 'unsubscribe', 'quit'], true)) {
-    $db->prepare('UPDATE users SET preferred_contact = ? WHERE id = ?')->execute(['email', $user['id']]);
-    db_log_activity($user['id'], 'SMS opt-out via STOP command');
-    http_response_code(200);
-    respond_to_provider($provider, "You've been unsubscribed from SMS notifications. You'll still receive emails. Text START to re-enable.");
-    exit;
-}
-
-// ── START command ───────────────────────────────────────────────────────────
-if (in_array($keyword, ['start', 'subscribe'], true)) {
-    $db->prepare('UPDATE users SET preferred_contact = ? WHERE id = ?')->execute(['sms', $user['id']]);
-    db_log_activity($user['id'], 'SMS opt-in via START command');
-    http_response_code(200);
-    respond_to_provider($provider, 'SMS notifications re-enabled.');
-    exit;
-}
+// (STOP and START are handled above, before the account check, for everyone.)
 
 // ── Parse RSVP keyword ───────────────────────────────────────────────────────
 $rsvpMap = [

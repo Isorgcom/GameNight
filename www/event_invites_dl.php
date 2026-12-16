@@ -76,6 +76,10 @@ $ls = $db->prepare(
 $ls->execute([$eid]);
 foreach ($ls->fetchAll() as $r) $log_state[$r['u']] = $r;
 
+// Guests the site cannot text because their number replied STOP (_sms_optout.php).
+require_once __DIR__ . '/_sms_optout.php';
+$texts_stopped = sms_optout_names_on_event($db, $eid);
+
 function _invite_delivery(?array $q, ?array $l): array {
     // A fresh queue row (e.g. after Retry) outranks an old dead one.
     if ($q && (int)$q['waiting'] > 0) {
@@ -106,7 +110,15 @@ foreach ($stmt->fetchAll() as $inv) {
     if ($inv['occurrence_date'] === null) {
         $u = strtolower($inv['username']);
         $delivery = _invite_delivery($q_state[$u] ?? null, $log_state[$u] ?? null);
-        $row = ['username' => $inv['username'], 'rsvp' => $inv['rsvp'], 'approval_status' => $inv['approval_status'], 'sort_order' => $inv['sort_order'], 'event_role' => $inv['event_role'] ?? 'invitee', 'sent' => !empty($inv['invite_sent']) || !empty($inv['join_source']), 'via' => (string)($inv['join_source'] ?? ''), 'phone' => $inv['phone'] ?? '', 'email' => $inv['email'] ?? '', 'has_account' => (bool)$inv['acct'],
+        // A guest who replied STOP: the page says so in its own words. A text
+        // held back for that reason is not a delivery failure to retry.
+        $stop      = isset($texts_stopped[$u]);
+        $can_email = $inv['acct'] ? (bool)$inv['acct_email'] : trim((string)($inv['email'] ?? '')) !== '';
+        if ($stop && $delivery['state'] === 'failed' && (($log_state[$u]['provider'] ?? '') !== 'email')) {
+            $delivery = ['state' => 'stopped', 'error' => null];
+        }
+        $row = ['texts_stopped' => $stop, 'can_email' => $can_email,
+                'username' => $inv['username'], 'rsvp' => $inv['rsvp'], 'approval_status' => $inv['approval_status'], 'sort_order' => $inv['sort_order'], 'event_role' => $inv['event_role'] ?? 'invitee', 'sent' => !empty($inv['invite_sent']) || !empty($inv['join_source']), 'via' => (string)($inv['join_source'] ?? ''), 'phone' => $inv['phone'] ?? '', 'email' => $inv['email'] ?? '', 'has_account' => (bool)$inv['acct'],
                 // A guest with an account is reached through it (v1.35.0): reachable
                 // when the account has an email or a phone, though the row holds neither.
                 'no_contact' => (trim((string)($inv['phone'] ?? '')) === '' && trim((string)($inv['email'] ?? '')) === ''

@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/_sms_optout.php';
 
 /**
  * Provider configuration: fields needed for each SMS provider.
@@ -275,9 +276,26 @@ function sms_with_optout(string $body, string $optout): string {
     return $body . "\n" . $optout;
 }
 
-function send_sms(string $to, string $body, bool $append_optout = true): ?string {
+/**
+ * $answering is true only for a reply to a text the number has just sent us
+ * (respond_to_provider()). It matters for one thing: a number that replied
+ * STOP is not texted (_sms_optout.php), but an answer to its own message is
+ * still handed to the provider, which refuses it if the number is still
+ * opted out. That is how the STOP itself gets its confirmation, and how a
+ * person who has texted START since is noticed when the provider never told
+ * us: Surge refuses a send to an opted-out number on the spot, so an answer
+ * it accepts means texts are back on.
+ */
+function send_sms(string $to, string $body, bool $append_optout = true, bool $answering = false): ?string {
     $e164 = sms_normalize_phone($to);
     if (!$e164) return 'Invalid phone number.';
+
+    $stopped = sms_optout_is_stopped($e164);
+    if ($stopped && !$answering) {
+        // Logged, so the event's history shows why this guest got no text.
+        sms_log('outbound', $e164, $body, get_setting('sms_provider', 'twilio'), 'failed', SMS_OPTOUT_NOTE);
+        return SMS_OPTOUT_NOTE;
+    }
 
     // Append opt-out instruction for carrier compliance. Admin/host command
     // replies pass $append_optout=false so their conversational responses stay
@@ -325,6 +343,15 @@ function send_sms(string $to, string $body, bool $append_optout = true): ?string
     }
 
     sms_log('outbound', $e164, $body, $provider, $err === null ? 'sent' : 'failed', $err, $raw);
+
+    if ($err !== null && sms_optout_refusal((string)$provider, $raw)) {
+        // The provider says this number has opted out. Noted here so the next
+        // message goes by email and the hosts are told; for a number that
+        // stopped before the site kept track, this is where it is found.
+        sms_optout_stop($e164, 'refused', (string)$provider);
+    } elseif ($err === null && $stopped && $provider === 'surge') {
+        sms_optout_start($e164, 'accepted');
+    }
     return $err;
 }
 
@@ -662,7 +689,7 @@ function respond_to_provider(string $provider, string $message, bool $append_opt
         case 'telnyx':
         case 'vonage':
         case 'surge':
-            send_sms($from, $message, $append_optout);
+            send_sms($from, $message, $append_optout, true);
             break;
         case 'whatsapp':
             send_whatsapp($from, $message);

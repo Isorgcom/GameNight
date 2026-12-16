@@ -48,15 +48,12 @@ if ($mode === 'thread') {
     }
     if ($display === '') $display = $fmt_phone($f_phone);
 
-    // Soft opt-out hint: STOP sets preferred_contact='email', indistinguishable
-    // from the default, so warn rather than block (carriers enforce STOP anyway).
-    $pq = $db->prepare("SELECT preferred_contact FROM users WHERE phone = ? OR phone = ?");
-    $pq->execute([$fmt_phone($f_phone), $f_phone]);
-    $pc = $pq->fetchColumn();
-    $pq->closeCursor();
-    $optout_hint = ($pc !== false && in_array((string)$pc, ['email', 'none'], true));
-
     $channel = sms_conv_channel($db, $f_phone);
+    // The number replied STOP (_sms_optout.php): a text typed here is not
+    // sent. Until v1.50.0 this was a guess from the account's preferred
+    // channel, which was wrong for everyone who simply prefers email.
+    require_once __DIR__ . '/_sms_optout.php';
+    $optout_hint = $channel !== 'whatsapp' && sms_optout_is_stopped($f_phone);
     $last_id = $messages ? (int)end($messages)['id'] : 0;
 } elseif ($mode === 'list') {
     $q = $db->prepare("SELECT phone_digits, MAX(id) AS last_id, MAX(created_at) AS last_at, COUNT(*) AS cnt
@@ -151,7 +148,7 @@ if ($mode === 'thread') {
         <?= htmlspecialchars($fmt_phone($f_phone)) ?> &middot; <?= htmlspecialchars($event_title) ?>
     </p>
     <?php if ($optout_hint): ?>
-    <div class="conv-warn">This player's preferred channel is not texting — they may have opted out (STOP). A reply here may not reach them.</div>
+    <div class="conv-warn">This guest replied STOP, so the site cannot text them. A reply typed here will not be sent until they text START.</div>
     <?php endif; ?>
 
     <div class="conv-thread" id="convThread">

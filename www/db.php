@@ -540,6 +540,23 @@ function db_init(PDO $pdo): void {
     )"); } catch (Exception $e) {}
     try { $pdo->exec("ALTER TABLE sms_pending_conv ADD COLUMN log_id INTEGER"); } catch (Exception $e) {}
 
+    // Numbers that asked for texts to stop (v1.50.0; read and written only
+    // through _sms_optout.php). One row per 10-digit number, kept when the
+    // person opts back in (stopped = 0) so that a late or repeated notice from
+    // the provider can be told from a new one by changed_at. source says how
+    // the site learned of it: 'keyword' (a STOP that reached sms_webhook.php),
+    // 'provider' (the provider's own notice) or 'refused' (a send the provider
+    // refused). hosts_told_at is the claim on the one notice each host gets.
+    try { $pdo->exec("CREATE TABLE IF NOT EXISTS sms_optouts (
+        phone_digits  TEXT PRIMARY KEY,
+        stopped       INTEGER NOT NULL DEFAULT 1,
+        source        TEXT    NOT NULL DEFAULT 'keyword',
+        provider      TEXT,
+        contact_ref   TEXT,
+        changed_at    DATETIME DEFAULT CURRENT_TIMESTAMP,
+        hosts_told_at DATETIME
+    )"); } catch (Exception $e) {}
+
     // Conversation flag: only rows that are part of a real host<->guest exchange
     // (attributed free text in, host composer replies out) appear in the
     // conversation view. Commands, RSVPs, reminders and other automated traffic

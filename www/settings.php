@@ -821,6 +821,14 @@ $site_name = get_setting('site_name', 'Game Night');
                     <?php elseif ($_hasPhone && !$_phoneOk): ?>
                     <p class="hint" style="margin-top:.3rem">Verify your number to use SMS for two-factor sign-in. If you just changed it, click Save Profile first.</p>
                     <?php endif; ?>
+                    <?php
+                    // This number replied STOP: say so, or the Text choice below looks broken.
+                    require_once __DIR__ . '/_sms_optout.php';
+                    if ($_hasPhone && sms_optout_is_stopped((string)$me['phone'])):
+                        $_smsFrom = trim((string)get_setting('sms_from', ''));
+                    ?>
+                    <p class="hint" style="margin-top:.3rem;color:var(--fg-92400e, #92400e)">Texts to this number are off because it replied STOP. Text START to <?= $_smsFrom !== '' ? htmlspecialchars($_smsFrom, ENT_QUOTES | ENT_SUBSTITUTE) : 'the number our texts come from' ?> to get them again.</p>
+                    <?php endif; ?>
                     <p style="margin-top:.4rem;font-size:.75rem;line-height:1.4;color:var(--fg-64748b, #64748b)">By providing your phone number, you consent to receive event-related SMS messages (invites, reminders, RSVP updates). Message frequency varies. Message and data rates may apply. Reply STOP to unsubscribe, HELP for help. <a href="/privacy.php" target="_blank">Privacy Policy</a>.</p>
                 </div>
                 <div class="form-group">
