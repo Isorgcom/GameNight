@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.50.0] - 2026-12-16
+
 ### Added
 
 - **A host is told when a guest replies STOP to the site's texts.** The text provider cuts such a guest off itself, and until now the site never learned of it: Surge answers STOP on its own and does not pass it to the webhook, and the notice it sends instead (`contact.opted_out`) was acknowledged and dropped with every other event in `www/sms_webhook.php`. So the site went on texting, the provider went on refusing, and the host saw at most a red "failed" beside the name. The site now keeps a list of numbers that have stopped (`sms_optouts`, all of it in the new `www/_sms_optout.php`) and learns of a stop three ways: Surge's own notice, a STOP that does reach the webhook, and a send the provider refuses because the number has opted out (Surge, Twilio and Telnyx say so in their answer). The last one is how a guest who stopped before this release is found: the next text to them is refused, and that is noted. The creator and managers of every upcoming event the guest is on then get one notice, in the bell and by their own email or text, naming the guest and saying whether email takes over or nothing reaches them at all; a second notice, in the bell only, says when the guest turns texts back on. The outbound copy follows the "RSVP replies (hosts)" notification setting. **Operator note for Surge:** on the webhook in Surge's dashboard, send `contact.opted_out`, `contact.opted_in` and `message.failed` to the same URL as incoming messages. Without them the site still finds a stop the next time it tries to text that guest, but a guest who texts START is only noticed when they next text the site something.
