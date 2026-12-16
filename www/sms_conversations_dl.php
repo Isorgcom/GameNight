@@ -62,6 +62,7 @@ if ($action === 'send') {
     $linked = $db->prepare('SELECT 1 FROM sms_log WHERE event_id = ? AND phone_digits = ? LIMIT 1');
     $linked->execute([$event, $phone]);
     $isLinked = (bool)$linked->fetchColumn();
+    $linked->closeCursor();
     if (!$isLinked) {
         // Guest-list match. Normalizing in PHP (sms_conv_digits) rather than SQL
         // so stored formats like "(555) 123-4567" compare the same way the
@@ -82,7 +83,7 @@ if ($action === 'send') {
                         WHERE direction = 'outbound' AND phone_digits = ?
                           AND created_at > datetime('now', '-1 hour')");
     $rl->execute([$phone]);
-    if ((int)$rl->fetchColumn() >= 30) fail('Rate limit reached for this number (30 messages/hour).', 429);
+    if ((int)db_val($rl) >= 30) fail('Rate limit reached for this number (30 messages/hour).', 429);
 
     // Recipient username for log attribution: latest known name on this thread.
     $nq = $db->prepare("SELECT username FROM sms_log
@@ -90,6 +91,7 @@ if ($action === 'send') {
                         ORDER BY id DESC LIMIT 1");
     $nq->execute([$phone]);
     $recip_username = $nq->fetchColumn() ?: null;
+    $nq->closeCursor();
 
     $before_id = (int)$db->query('SELECT COALESCE(MAX(id), 0) FROM sms_log')->fetchColumn();
 
@@ -110,6 +112,7 @@ if ($action === 'send') {
                         ORDER BY id DESC LIMIT 1");
     $mq->execute([$phone, $before_id]);
     $m = $mq->fetch();
+    $mq->closeCursor();
     if (!$m) fail($err ?? 'Send failed and was not logged.');
 
     sms_conv_mark($db, (int)$m['id']);
@@ -129,7 +132,7 @@ if ($action === 'assign') {
     if ($event <= 0 || $phone === '') fail('Bad request');
     $eq = $db->prepare('SELECT COUNT(*) FROM events WHERE id = ?');
     $eq->execute([$event]);
-    if (!(int)$eq->fetchColumn()) fail('No such event');
+    if (!(int)db_val($eq)) fail('No such event');
 
     $upd = $db->prepare("UPDATE sms_log SET event_id = ?, is_conversation = 1
                          WHERE phone_digits = ? AND event_id IS NULL AND direction = 'inbound'");

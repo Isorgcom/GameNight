@@ -345,6 +345,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $stmt2 = $db->prepare("SELECT email, username FROM users WHERE id=? AND email IS NOT NULL AND email != ''");
                     $stmt2->execute([$uid]);
                     $row = $stmt2->fetch();
+                    $stmt2->closeCursor();
                     if ($row) $recipients[] = [$row['email'], $row['username']];
                 }
 

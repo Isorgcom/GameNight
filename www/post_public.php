@@ -36,6 +36,7 @@ $stmt = $db->prepare(
 );
 $stmt->execute([$token]);
 $post = $stmt->fetch();
+$stmt->closeCursor();
 
 // 404 for any miss: revoked token, hidden post, or somehow a global post
 // (share tokens are never minted on global posts, but be defensive).

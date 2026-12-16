@@ -57,6 +57,7 @@ $where_sql = $where ? ('WHERE ' . implode(' AND ', $where)) : '';
 $cnt = $db->prepare("SELECT COUNT(*) FROM sms_log $where_sql");
 $cnt->execute($params);
 $smsLogCount = (int)$cnt->fetchColumn();
+$cnt->closeCursor();
 
 $smsLogPage  = max(1, (int)($_GET['page'] ?? 1));
 $smsPerPage  = 50;
@@ -76,6 +77,7 @@ if ($f_event > 0) {
     $et = $db->prepare('SELECT title FROM events WHERE id = ?');
     $et->execute([$f_event]);
     $f_event_title = (string)($et->fetchColumn() ?: '');
+    $et->closeCursor();
 }
 
 $flash = $_SESSION['flash'] ?? null;

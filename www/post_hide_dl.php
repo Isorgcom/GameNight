@@ -42,6 +42,7 @@ if ($action === 'hide') {
     $stmt = $db->prepare('SELECT id, league_id, hidden, is_rules_post, created_at FROM posts WHERE id = ?');
     $stmt->execute([$post_id]);
     $post = $stmt->fetch();
+    $stmt->closeCursor();
     if (!$post || !post_is_visible_to($db, $post, $uid, $isAdmin)) {
         echo json_encode(['ok' => false, 'error' => 'Post not found']);
         exit;

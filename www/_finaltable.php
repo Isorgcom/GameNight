@@ -226,6 +226,7 @@ function finaltable_roster(PDO $db, array $ev): array {
     $h = $db->prepare('SELECT id, username FROM users WHERE id = ?');
     $h->execute([(int)$ev['created_by']]);
     $host = $h->fetch() ?: null;
+    $h->closeCursor();
     if ($host) {
         $invitees[] = ['user_id' => (int)$host['id'], 'username' => (string)$host['username'], 'manager' => true];
         $seen[(int)$host['id']] = true;
@@ -262,10 +263,11 @@ function finaltable_blind_levels(PDO $db, int $session_id, int $user_id = 0): ar
         $n = $db->prepare('SELECT bp.name FROM timer_state ts JOIN blind_presets bp ON bp.id = ts.preset_id WHERE ts.session_id = ?');
         $n->execute([$session_id]);
         $name = (string)($n->fetchColumn() ?: 'GameNight');
+        $n->closeCursor();
     } else {
         $d = $db->prepare('SELECT id, name FROM blind_presets WHERE is_default = 1 AND session_id IS NULL ORDER BY id LIMIT 1');
         $d->execute();
-        if ($def = $d->fetch()) {
+        if ($def = db_one($d)) {
             $l = $db->prepare('SELECT small_blind, big_blind, ante, duration_minutes, is_break
                                FROM blind_preset_levels WHERE preset_id = ? ORDER BY level_number');
             $l->execute([(int)$def['id']]);
@@ -311,6 +313,7 @@ function finaltable_setup_preview(PDO $db, array $ev, int $user_id = 0): array {
         $a = $db->prepare('SELECT name, enabled FROM sso_apps WHERE id = ?');
         $a->execute([(int)$ev['online_app_id']]);
         $ar = $a->fetch();
+        $a->closeCursor();
         $out['error'] = !$ar ? 'The app this event was to be played on no longer exists.'
                       : (!(int)$ar['enabled'] ? "{$ar['name']} is disabled under Connected Apps."
                       : "{$ar['name']} has no game key; an admin sets it under Connected Apps.");
@@ -320,6 +323,7 @@ function finaltable_setup_preview(PDO $db, array $ev, int $user_id = 0): array {
     $s = $db->prepare('SELECT * FROM poker_sessions WHERE event_id = ?');
     $s->execute([(int)$ev['id']]);
     $sess = $s->fetch();
+    $s->closeCursor();
     if (!$sess) { $out['error'] = 'This event has no game session.'; return $out; }
     if (($sess['game_type'] ?? '') !== 'tournament') { $out['error'] = 'Only a tournament can be played on FinalTable.'; return $out; }
     $out['session'] = $sess;
@@ -410,6 +414,7 @@ function finaltable_cancel_if_live(PDO $db, int $event_id): void {
         $a = $db->prepare('SELECT * FROM sso_apps WHERE id = ?');
         $a->execute([(int)$row['app_id']]);
         $app = $a->fetch();
+        $a->closeCursor();
         if (!$app) return;
         $r = finaltable_request($app, 'POST', '/api/games/' . rawurlencode((string)$row['game_id']) . '/cancel');
         db_log_anon_activity('finaltable cancel event #' . $event_id . ' game=' . $row['game_id'] . ' (event deleted) ok=' . ($r['ok'] ? 1 : 0));
@@ -428,6 +433,7 @@ function finaltable_player_row(PDO $db, int $session_id, int $event_id, int $use
     $q = $db->prepare('SELECT * FROM poker_players WHERE session_id = ? AND user_id = ? ORDER BY removed ASC, id ASC LIMIT 1');
     $q->execute([$session_id, $user_id]);
     $row = $q->fetch();
+    $q->closeCursor();
     if ($row) {
         if ((int)$row['removed'] === 1) {
             $db->prepare('UPDATE poker_players SET removed = 0 WHERE id = ?')->execute([(int)$row['id']]);
@@ -438,6 +444,7 @@ function finaltable_player_row(PDO $db, int $session_id, int $event_id, int $use
     $u = $db->prepare('SELECT username FROM users WHERE id = ?');
     $u->execute([$user_id]);
     $uname = (string)($u->fetchColumn() ?: ($name ?: 'Player ' . $user_id));
+    $u->closeCursor();
     pk_ticket_ensure_invite($db, $event_id, $user_id, $uname, null);
     $db->prepare("INSERT INTO poker_players (session_id, user_id, display_name, rsvp, checked_in, bought_in)
                   VALUES (?, ?, ?, 'yes', 1, 1)")->execute([$session_id, $user_id, $uname]);
@@ -463,6 +470,7 @@ function finaltable_apply_event(PDO $db, array $game, string $event, array $d): 
     $s = $db->prepare('SELECT id, status, game_type FROM poker_sessions WHERE event_id = ?');
     $s->execute([$eid]);
     $sess = $s->fetch() ?: null;
+    $s->closeCursor();
     $sid  = $sess ? (int)$sess['id'] : 0;
 
     $put = function (array $set) use ($db, $gid, $now): void {
@@ -574,7 +582,7 @@ function finaltable_apply_event(PDO $db, array $game, string $event, array $d): 
                 $db->prepare("UPDATE poker_sessions SET status = 'finished' WHERE id = ?")->execute([$sid]);
                 $cb = $db->prepare('SELECT created_by FROM events WHERE id = ?');
                 $cb->execute([$eid]);
-                pk_finish_session($db, $sid, (int)$cb->fetchColumn());
+                pk_finish_session($db, $sid, (int)db_val($cb));
                 pk_log($db, $sid, null, 'note', null, null, null,
                        'FinalTable: finished - ' . (string)($d['winner']['name'] ?? '?') . ' won, '
                        . (int)($d['entrants'] ?? 0) . ' players, ' . (int)($d['hands'] ?? 0) . ' hands');

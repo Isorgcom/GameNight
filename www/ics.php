@@ -27,6 +27,7 @@ if ($token !== '') {
     $st = $db->prepare('SELECT e.* FROM event_invites ei JOIN events e ON e.id = ei.event_id WHERE ei.rsvp_token = ?');
     $st->execute([$token]);
     $event = $st->fetch();
+    $st->closeCursor();
     if ($event) $event_link = get_site_url() . '/event.php?token=' . urlencode($token);
 } elseif ($id > 0) {
     $current = current_user();
@@ -36,6 +37,7 @@ if ($token !== '') {
     $st  = $db->prepare("SELECT * FROM events WHERE id = ? AND {$vis['sql']}");
     $st->execute(array_merge([$id], $vis['params']));
     $event = $st->fetch();
+    $st->closeCursor();
     if ($event) {
         $event_link = get_site_url() . '/calendar.php?m=' . urlencode(substr($event['start_date'], 0, 7))
                     . '&open=' . (int)$event['id'] . '&date=' . urlencode($event['start_date']);

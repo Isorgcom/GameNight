@@ -53,6 +53,7 @@ function share_link_state(PDO $db, int $eid): array {
     $s = $db->prepare('SELECT share_token, share_requires_approval FROM events WHERE id = ?');
     $s->execute([$eid]);
     $r = $s->fetch() ?: ['share_token' => null, 'share_requires_approval' => 1];
+    $s->closeCursor();
     $tok = (string)($r['share_token'] ?? '');
     $c = $db->prepare("SELECT COUNT(*) AS joined,
                               SUM(CASE WHEN approval_status = 'pending' THEN 1 ELSE 0 END) AS waiting
@@ -60,6 +61,7 @@ function share_link_state(PDO $db, int $eid): array {
                        WHERE event_id = ? AND occurrence_date IS NULL AND join_source = 'share'");
     $c->execute([$eid]);
     $n = $c->fetch() ?: [];
+    $c->closeCursor();
     return [
         'ok'       => true,
         'on'       => $tok !== '',

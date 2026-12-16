@@ -11,6 +11,11 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A chat message, a comment or an event save is no longer refused because another screen saved at the same moment.** 1.49.2 dealt with the check-in console, the clock, game actions through the API, "Remember me" and the notification sender. The same fault was left in the rest of the site: a page looked something up, kept that read open, and then saved. If another request was saving at that instant, or had saved since the lookup, the save was refused at once with "database is locked", however long the site is set to wait. Played beside a process that never stops saving, 1.49.2 refused 37 of 40 chat messages and 13 of 15 comments with an error page, and 34 of 40 event changes through the API with "the site is busy"; now none of 137 requests is refused. A live site is far quieter than that test, so there it was an occasional failure, not a constant one.
+- **No page of the site saves while it still has a read open.** To find every such place, the dev site ran 105 test suites with a detector that logs each save made while a read is open, with the file and line of both. On 1.49.2 it logged 1,613 of them from 93 places on 47 pages: saving an event in the editor, sending a message and opening a chat, joining from an invite link, a password reset, confirming an email address or a phone number, changing your details in Settings, a comment, a league's member changes, pairing a TV or a DealerButton, uploading a picture, a poll, connecting an app, and every request to either API or the Claude connector (each stamped the token's "last used" time with the token's own lookup still open). Now it logs none, over the same suites and over both browser sweeps signed in as an admin. Every single-row read is finished where it is made (496 of them: `closeCursor()`, or `db_one()` / `db_val()` from `www/db.php` when the read sits inside a condition), the nine loops that walked a live result read it whole first, and all 26 transactions take the write lock when they start (`BEGIN IMMEDIATE`), so a save inside one waits its turn; 117 files in all. Nothing looks different and the database is unchanged.
+
 ## [v1.49.2] - 2026-12-16
 
 ### Changed

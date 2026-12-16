@@ -54,6 +54,7 @@ function gn_invite_resend(PDO $db, array $actor, int $event_id, string $username
     $chk = $db->prepare('SELECT username, user_id FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL');
     $chk->execute([$event_id, $username]);
     $row = $chk->fetch(PDO::FETCH_ASSOC);
+    $chk->closeCursor();
     if (!$row) return gn_err('invite_not_found', 'Invitee not found on this event.', 404);
     if ($off = gn_notifications_off()) return $off;
     // A brake on repeats (v1.36.0): a connected app may resend one guest's
@@ -62,7 +63,7 @@ function gn_invite_resend(PDO $db, array $actor, int $event_id, string $username
     $per_day = ($actor['via'] ?? '') === 'web' ? 3 : 1;
     $rc = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE action = ? AND created_at > datetime('now', '-1 day')");
     $rc->execute(["resent invite to $username on event id: $event_id"]);
-    if ((int)$rc->fetchColumn() >= $per_day) {
+    if ((int)db_val($rc) >= $per_day) {
         return gn_err('resend_limit', "$username's invitation was already resent today. Try again tomorrow.", 429);
     }
     // Clear the "already invited" marker so the send actually goes out.
@@ -163,7 +164,7 @@ function gn_host_message_limit(PDO $db, int $event_id, int $sender_id = 0, int $
     if ($cap > 0) {
         $c = $db->prepare("SELECT COUNT(*) FROM host_sends WHERE event_id = ? AND kind <> 'poll_resend' AND created_at > datetime('now', '-1 day')");
         $c->execute([$event_id]);
-        if ((int)$c->fetchColumn() >= $cap) {
+        if ((int)db_val($c) >= $cap) {
             return gn_err('host_message_limit', "This event has already sent $cap messages to its guests in the last 24 hours. Try again tomorrow.", 429);
         }
     }
@@ -171,7 +172,7 @@ function gn_host_message_limit(PDO $db, int $event_id, int $sender_id = 0, int $
     if ($scap > 0 && $sender_id > 0) {
         $c = $db->prepare("SELECT COUNT(*) FROM host_sends WHERE user_id = ? AND kind <> 'poll_resend' AND created_at > datetime('now', '-1 day')");
         $c->execute([$sender_id]);
-        if ((int)$c->fetchColumn() >= $scap) {
+        if ((int)db_val($c) >= $scap) {
             return gn_err('host_message_limit', "You have sent $scap messages to guests in the last 24 hours, across all your events. Try again tomorrow.", 429);
         }
     }
@@ -190,6 +191,7 @@ function gn_host_delivery_limit(PDO $db, int $sender_id, int $recipients = 0): ?
     $c = $db->prepare("SELECT COALESCE(SUM(recipients), 0) FROM host_sends WHERE user_id = ? AND created_at > datetime('now', '-1 day')");
     $c->execute([$sender_id]);
     $used = (int)$c->fetchColumn();
+    $c->closeCursor();
     if ($used < $dcap && ($recipients <= 0 || $used + $recipients <= $dcap)) return null;
     $left = max(0, $dcap - $used);
     return gn_err('host_message_limit', "Your messages have reached $used guests in the last 24 hours, and the daily limit is $dcap."

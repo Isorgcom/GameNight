@@ -220,6 +220,7 @@ function shorten_url(string $url): string {
         $existing = $db->prepare('SELECT code FROM short_links WHERE target_url = ?');
         $existing->execute([$url]);
         $cached = $existing->fetchColumn();
+        $existing->closeCursor();
         if ($cached) return $cached;
 
         // Call Short.io API

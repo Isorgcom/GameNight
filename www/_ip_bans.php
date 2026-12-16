@@ -40,7 +40,7 @@ function ip_bans_admin_rows(?array $fw): array {
     $out     = [];
     $q = get_db()->query("SELECT b.id, b.cidr, b.note, b.created_at, b.expires_at, b.hits, b.last_hit_at, u.username
                           FROM ip_bans b LEFT JOIN users u ON u.id = b.created_by ORDER BY b.id DESC");
-    foreach ($q as $r) {
+    foreach ($q->fetchAll() as $r) {
         $net = ip_cidr_parse((string)$r['cidr']);
         if (!$net) continue;
         $v6 = strlen($net[0]) === 16;
@@ -147,7 +147,7 @@ function ip_bans_recent_signins(): array {
     $q = get_db()->query("SELECT DISTINCT a.ip, u.username, u.role FROM activity_log a JOIN users u ON u.id = a.user_id
                           WHERE a.action = 'login' AND a.created_at > datetime('now', '-30 days')
                             AND a.ip IS NOT NULL AND a.ip != ''");
-    foreach ($q as $r) {
+    foreach ($q->fetchAll() as $r) {
         $net = ip_cidr_parse((string)$r['ip']);
         if ($net) $out[] = [$net, (string)$r['username'], $r['role'] === 'admin'];
     }
@@ -237,7 +237,7 @@ function ip_bans_admin_add(array $admin, string $text, string $note, string $exp
     }
 
     $ins = $db->prepare('INSERT INTO ip_bans (cidr, note, created_by, expires_at) VALUES (?, ?, ?, ?)');
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     try {
         foreach ($new as $cidr => $net) $ins->execute([$cidr, $note, (int)$admin['id'], $expires]);
         $db->commit();
@@ -261,6 +261,7 @@ function ip_bans_admin_update(array $admin, int $id, string $note, string $expir
     $q  = $db->prepare('SELECT cidr FROM ip_bans WHERE id = ?');
     $q->execute([$id]);
     $cidr = $q->fetchColumn();
+    $q->closeCursor();
     if ($cidr === false) return ['ok' => false, 'error' => 'That ban is no longer on the list.'];
     $note = trim(preg_replace('/[\x00-\x1F\x7F]+/', ' ', $note));
     if (mb_strlen($note) > IP_BAN_NOTE_MAX) return ['ok' => false, 'error' => 'Keep the note to ' . IP_BAN_NOTE_MAX . ' characters.'];
@@ -284,6 +285,7 @@ function ip_bans_admin_delete(array $admin, int $id): array {
     $q  = $db->prepare('SELECT cidr FROM ip_bans WHERE id = ?');
     $q->execute([$id]);
     $cidr = $q->fetchColumn();
+    $q->closeCursor();
     if ($cidr === false) return ['ok' => true, 'msg' => 'That ban was already gone.'];
     $db->prepare('DELETE FROM ip_bans WHERE id = ?')->execute([$id]);
     db_log_activity((int)$admin['id'], 'lifted ban on address: ' . ip_ban_display((string)$cidr), 'warning');

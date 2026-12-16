@@ -16,6 +16,7 @@ function gn_game_session(PDO $db, int $event_id): ?array {
     $st = $db->prepare('SELECT * FROM poker_sessions WHERE event_id = ?');
     $st->execute([$event_id]);
     $row = $st->fetch(PDO::FETCH_ASSOC);
+    $st->closeCursor();
     return $row ?: null;
 }
 
@@ -260,6 +261,7 @@ function gn_player_ledger(PDO $db, array $actor, int $event_id, int $player_id):
     $p = $db->prepare('SELECT id, display_name FROM poker_players WHERE id = ? AND session_id = ?');
     $p->execute([$player_id, (int)$s['id']]);
     $pl = $p->fetch(PDO::FETCH_ASSOC);
+    $p->closeCursor();
     if (!$pl) return gn_err('player_not_found', 'No such player in this game.', 404);
     $rows = get_player_ledger($db, (int)$s['id'], $player_id);
     return gn_ok([
@@ -884,7 +886,7 @@ function gn_setup_library(PDO $db, array $actor): array {
             'league' => $r['league_id'] ? ['id' => (int)$r['league_id'], 'name' => (string)$r['league_name']] : null,
             'buyin_cents' => isset($gc['buyin_amount']) ? (int)$gc['buyin_amount'] : null,
             'starting_chips' => isset($gc['starting_chips']) ? (int)$gc['starting_chips'] : null,
-            'paid_places' => (int)$places->fetchColumn(),
+            'paid_places' => (int)db_val($places),
             'has_blinds' => !empty($r['blind_levels']),
             'has_timer_layout' => !empty($tc['layout_id']) || !empty($tc['layout_builtin']),
             'bounty_cents' => $r['bounty_amount'] !== null ? (int)$r['bounty_amount'] : null,
@@ -912,6 +914,7 @@ function gn_timer_shape(PDO $db, int $session_id): array {
     $t = $db->prepare('SELECT use_beta, layout_id, layout_builtin FROM timer_state WHERE session_id = ?');
     $t->execute([$session_id]);
     $row = $t->fetch(PDO::FETCH_ASSOC) ?: [];
+    $t->closeCursor();
     $layout = null;
     if (!empty($row['layout_builtin']) && isset(GN_TIMER_BUILTINS[$row['layout_builtin']])) {
         $layout = ['id' => null, 'key' => (string)$row['layout_builtin'], 'name' => GN_TIMER_BUILTINS[$row['layout_builtin']][0]];
@@ -919,6 +922,7 @@ function gn_timer_shape(PDO $db, int $session_id): array {
         $n = $db->prepare('SELECT name FROM timer_layouts WHERE id = ?');
         $n->execute([(int)$row['layout_id']]);
         $name = $n->fetchColumn();
+        $n->closeCursor();
         if ($name !== false) $layout = ['id' => (int)$row['layout_id'], 'key' => null, 'name' => (string)$name];
     }
     return ['display' => (int)($row['use_beta'] ?? 0) === 1 ? 'layout' : 'classic', 'layout' => $layout];

@@ -61,6 +61,7 @@ if ($token === '' && $page_eid > 0) {
                          WHERE e.id = ? AND {$vis['sql']}");
     $evq->execute(array_merge([$page_eid], $vis['params']));
     $ev = $evq->fetch();
+    $evq->closeCursor();
     if (!$ev) {
         http_response_code(404);
         ev_show_simple('Event not found', 'This event does not exist or you do not have access to it.');
@@ -113,6 +114,7 @@ if ($token === '' && $page_eid > 0) {
         $fa = $db->prepare("SELECT id, slug, name, base_url, enabled, (api_key IS NOT NULL AND api_key <> '') AS has_key FROM sso_apps WHERE id = ?");
         $fa->execute([(int)$ev['online_app_id']]);
         $ftApp = $fa->fetch() ?: null;
+        $fa->closeCursor();
         if ($ftApp) {
             $ftGame  = finaltable_game_for_event($db, $page_eid);
             if ($ftGame) $ftLinks = finaltable_links($ftApp, $ftGame);
@@ -154,6 +156,7 @@ if ($token === '' && $page_eid > 0) {
     $psq = $db->prepare('SELECT seats_per_table, num_tables, game_type FROM poker_sessions WHERE event_id = ?');
     $psq->execute([$page_eid]);
     $psRow = $psq->fetch();
+    $psq->closeCursor();
     $isTournament = $psRow && (($psRow['game_type'] ?? '') === 'tournament');
 
     // Entry ticket the viewer holds for THIS event (won at a satellite game).
@@ -167,6 +170,7 @@ if ($token === '' && $page_eid > 0) {
                             LIMIT 1");
         $tq->execute([$page_eid, (int)$current['id']]);
         $myTicket = $tq->fetch() ?: null;
+        $tq->closeCursor();
     } catch (Exception $e) { /* pre-migration DB */ }
 
     // Comments (registered users only, newest last — same order as the modal)
@@ -195,6 +199,7 @@ if ($token === '' && $page_eid > 0) {
             $rq2 = $db->prepare("SELECT 1 FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'approved' AND user_id = ?");
             $rq2->execute([$page_eid, (int)$current['id']]);
             $ftIsRoster = (bool)$rq2->fetchColumn();
+            $rq2->closeCursor();
         }
     }
 
@@ -1488,6 +1493,7 @@ $stmt = $db->prepare('SELECT ei.id, ei.event_id, ei.username, ei.user_id, ei.rsv
                       WHERE ei.rsvp_token = ?');
 $stmt->execute([$token]);
 $invite = $stmt->fetch();
+$stmt->closeCursor();
 
 if (!$invite) {
     ev_show_simple('Link Expired', 'This event link is no longer valid. The event may have been updated or removed.');
@@ -1566,6 +1572,7 @@ if ($ogImg === null && !empty($invite['league_id'])) {
     $lb = $db->prepare('SELECT banner_path FROM leagues WHERE id = ?');
     $lb->execute([(int)$invite['league_id']]);
     $lbp = (string)($lb->fetchColumn() ?: '');
+    $lb->closeCursor();
     if ($lbp !== '') $ogImg = get_site_url() . $lbp;
 }
 if ($ogImg === null) {

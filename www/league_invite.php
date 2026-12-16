@@ -25,6 +25,7 @@ if ($token !== '') {
     );
     $s->execute([$token]);
     $row = $s->fetch() ?: null;
+    $s->closeCursor();
 }
 
 $current = current_user();

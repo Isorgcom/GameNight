@@ -53,7 +53,7 @@ function tv_pair_new(PDO $db, ?string $device = null): array {
             $code .= TV_CODE_ALPHABET[random_int(0, strlen(TV_CODE_ALPHABET) - 1)];
         }
         $live->execute([$code]);
-        if (!$live->fetchColumn()) break;
+        if (!db_val($live)) break;
     }
     db_log_anon_activity('tv_pair_mint');
     $secret = bin2hex(random_bytes(16));

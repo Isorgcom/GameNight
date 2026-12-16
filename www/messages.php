@@ -47,6 +47,7 @@ foreach ($convos as $i => $c) {
         // 1:1 row → the other user's avatar (photo or colored initial).
         $avq->execute([$otherId]);
         $ou = $avq->fetch();
+        $avq->closeCursor();
         $convos[$i]['avatar'] = avatar_html($ou['username'] ?? $convos[$i]['display'], $ou['avatar_path'] ?? null, 40);
     } else {
         // Group/event → colored initial of the group title.

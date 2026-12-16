@@ -50,7 +50,7 @@ function handle_pending_contacts_patch(): void {
             AND created_at > datetime('now','-1 hour')"
     );
     $rl->execute([$key_id]);
-    if ((int)$rl->fetchColumn() >= 60) {
+    if ((int)db_val($rl) >= 60) {
         api_log_request($key_id, 429);
         api_fail('Rate limit exceeded: 60 pending-contact updates per hour per key', 429);
     }
@@ -70,6 +70,7 @@ function handle_pending_contacts_patch(): void {
     );
     $rowStmt->execute([$member_id, $league_id]);
     $row = $rowStmt->fetch();
+    $rowStmt->closeCursor();
     if (!$row) {
         api_log_request($key_id, 404);
         api_fail('pending_contact_not_found', 404);
@@ -165,7 +166,7 @@ function handle_pending_contacts_patch(): void {
                 AND id <> ?"
         );
         $dup->execute([$league_id, $updates['contact_email'], $member_id]);
-        if ($dup->fetchColumn()) {
+        if (db_val($dup)) {
             api_log_request($key_id, 400);
             api_fail('email_already_pending', 400);
         }
@@ -181,7 +182,7 @@ function handle_pending_contacts_patch(): void {
     }
 
     try {
-        $db->beginTransaction();
+        $db->exec('BEGIN IMMEDIATE');
         $sets = [];
         $args = [];
         foreach ($updates as $col => $val) { $sets[] = "$col = ?"; $args[] = $val; }
@@ -229,7 +230,7 @@ function handle_pending_contacts_delete(): void {
             AND created_at > datetime('now','-1 hour')"
     );
     $rl->execute([$key_id]);
-    if ((int)$rl->fetchColumn() >= 60) {
+    if ((int)db_val($rl) >= 60) {
         api_log_request($key_id, 429);
         api_fail('Rate limit exceeded: 60 pending-contact deletions per hour per key', 429);
     }

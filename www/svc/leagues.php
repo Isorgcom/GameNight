@@ -45,6 +45,7 @@ function gn_league_guard(PDO $db, array $actor, int $league_id, array $need_role
     $st = $db->prepare('SELECT * FROM leagues WHERE id = ?');
     $st->execute([$league_id]);
     $l = $st->fetch(PDO::FETCH_ASSOC);
+    $st->closeCursor();
     $standing = $l ? gn_league_standing($actor, $league_id) : null;
     if (!$l || $standing === null) return gn_err('league_not_found', 'No such league.', 404);
     if ($need_roles && $standing !== 'admin' && !in_array($standing, $need_roles, true)) {
@@ -60,6 +61,7 @@ function gn_league_get(PDO $db, array $actor, int $league_id): array {
     $c = $db->prepare('SELECT COUNT(*) FROM league_members WHERE league_id = ? AND user_id IS NOT NULL');
     $c->execute([$league_id]);
     $out = gn_league_shape($l, $l['_standing'], (int)$c->fetchColumn());
+    $c->closeCursor();
     $s = $db->prepare('SELECT id, name, start_date, end_date FROM league_seasons WHERE league_id = ? ORDER BY start_date DESC, id DESC');
     $s->execute([$league_id]);
     $out['seasons'] = array_map(fn($r) => ['id' => (int)$r['id'], 'name' => (string)$r['name'],
@@ -231,6 +233,7 @@ function gn_league_member_remove(PDO $db, array $actor, int $league_id, int $mem
         $rs->execute([$league_id, $user_id]);
     }
     $row = $rs->fetch(PDO::FETCH_ASSOC);
+    $rs->closeCursor();
     if (!$row) return gn_err('member_not_found', 'Not a member', 404);
     $tRole = $row['role'] ?? 'member';
     if ($tRole === 'owner') return gn_err('cannot_remove_owner', 'Cannot remove the owner — transfer ownership first', 409);
@@ -245,6 +248,7 @@ function gn_league_member_remove(PDO $db, array $actor, int $league_id, int $mem
         $u = $db->prepare('SELECT username, email, phone, preferred_contact FROM users WHERE id = ?');
         $u->execute([(int)$row['user_id']]);
         $who = $u->fetch(PDO::FETCH_ASSOC) ?: [];
+        $u->closeCursor();
         $name = (string)(($who['username'] ?? '') ?: $name);
         // Linked member: clean up any historic join-request rows and notify.
         $db->prepare('DELETE FROM league_join_requests WHERE league_id = ? AND user_id = ?')->execute([$league_id, (int)$row['user_id']]);
@@ -277,6 +281,7 @@ function gn_league_member_update(PDO $db, array $actor, int $league_id, int $mem
     $rs = $db->prepare('SELECT * FROM league_members WHERE id = ? AND league_id = ?');
     $rs->execute([$member_id, $league_id]);
     $row = $rs->fetch(PDO::FETCH_ASSOC);
+    $rs->closeCursor();
     if (!$row) return gn_err('member_not_found', 'No such person on this league\'s roster.', 404);
     $linked = !empty($row['user_id']);
 
@@ -313,7 +318,7 @@ function gn_league_member_update(PDO $db, array $actor, int $league_id, int $mem
             if ($v !== '') {
                 $dup = $db->prepare('SELECT 1 FROM league_members WHERE league_id = ? AND user_id IS NULL AND LOWER(contact_email) = ? AND id <> ? LIMIT 1');
                 $dup->execute([$league_id, $v, $member_id]);
-                if ($dup->fetchColumn()) return gn_err('duplicate_contact', 'Another pending contact in this league already uses that email.', 409);
+                if (db_val($dup)) return gn_err('duplicate_contact', 'Another pending contact in this league already uses that email.', 409);
             }
             $set['contact_email'] = $v;
         }
@@ -349,6 +354,7 @@ function gn_league_invite_resend(PDO $db, array $actor, int $league_id, int $mem
     $rs = $db->prepare('SELECT * FROM league_members WHERE id = ? AND league_id = ?');
     $rs->execute([$member_id, $league_id]);
     $row = $rs->fetch(PDO::FETCH_ASSOC);
+    $rs->closeCursor();
     if (!$row) return gn_err('member_not_found', 'No such person on this league\'s roster.', 404);
     if (!empty($row['user_id'])) return gn_err('already_member', 'They have already joined the league; there is no invitation to resend.', 409);
 
@@ -364,7 +370,7 @@ function gn_league_invite_resend(PDO $db, array $actor, int $league_id, int $mem
     if (!empty($row['invited_user_id'])) {
         $au = $db->prepare('SELECT username, email, phone, preferred_contact FROM users WHERE id = ?');
         $au->execute([(int)$row['invited_user_id']]);
-        if ($a = $au->fetch(PDO::FETCH_ASSOC)) $to = ['name' => (string)$a['username'], 'email' => (string)($a['email'] ?? ''), 'phone' => (string)($a['phone'] ?? ''), 'pref' => (string)($a['preferred_contact'] ?? 'email')];
+        if ($a = db_one($au, PDO::FETCH_ASSOC)) $to = ['name' => (string)$a['username'], 'email' => (string)($a['email'] ?? ''), 'phone' => (string)($a['phone'] ?? ''), 'pref' => (string)($a['preferred_contact'] ?? 'email')];
     }
     send_notification(
         $to['name'], $to['email'], $to['phone'], $to['pref'],
@@ -403,6 +409,7 @@ function gn_season_delete(PDO $db, array $actor, int $league_id, int $season_id)
     $st = $db->prepare('SELECT name FROM league_seasons WHERE id = ? AND league_id = ?');
     $st->execute([$season_id, $league_id]);
     $name = $st->fetchColumn();
+    $st->closeCursor();
     if ($name === false) return gn_err('season_not_found', 'No such season in this league.', 404);
     $db->prepare('DELETE FROM league_seasons WHERE id = ? AND league_id = ?')->execute([$season_id, $league_id]);
     db_log_activity((int)$actor['id'], "deleted season id=$season_id from league id=$league_id");
@@ -427,6 +434,7 @@ function gn_join_request_decide(PDO $db, array $actor, int $request_id, bool $ap
     $r = $db->prepare('SELECT * FROM league_join_requests WHERE id = ?');
     $r->execute([$request_id]);
     $req = $r->fetch(PDO::FETCH_ASSOC);
+    $r->closeCursor();
     // A request in a league the actor cannot see is "not found", as is one
     // addressed through the wrong league.
     if (!$req || ($league_id !== null && (int)$req['league_id'] !== $league_id) || gn_league_standing($actor, (int)$req['league_id']) === null) {
@@ -440,7 +448,7 @@ function gn_join_request_decide(PDO $db, array $actor, int $request_id, bool $ap
     if ($req['status'] !== 'pending') return gn_err('already_decided', 'That request was already answered.', 409);
 
     $status = $approve ? 'approved' : 'denied';
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     try {
         // Clear any earlier approved/denied row for this person so the
         // UNIQUE(league_id, user_id, status) constraint lets the pending row flip.
@@ -455,7 +463,7 @@ function gn_join_request_decide(PDO $db, array $actor, int $request_id, bool $ap
     $lname = (string)$l['name'];
     $u = $db->prepare('SELECT username, email, phone, preferred_contact FROM users WHERE id = ?');
     $u->execute([$target]);
-    if ($who = $u->fetch(PDO::FETCH_ASSOC)) {
+    if ($who = db_one($u, PDO::FETCH_ASSOC)) {
         if ($approve) {
             $lurl = get_site_url() . '/league.php?id=' . $lid;
             if (get_setting('url_shortener_enabled') === '1') $lurl = shorten_url($lurl);

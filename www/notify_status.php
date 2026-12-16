@@ -22,6 +22,7 @@ try {
     $q = $db->prepare('SELECT COUNT(*) FROM user_notifications WHERE user_id = ? AND is_read = 0');
     $q->execute([$uid]);
     $bell = (int)$q->fetchColumn();
+    $q->closeCursor();
 } catch (Throwable $e) {}
 
 $dm = 0;

@@ -27,6 +27,7 @@ if (preg_match('/^[a-z0-9-]{1,60}$/', $slug)) {
     $L = $db->prepare("SELECT id, name, slug FROM leagues WHERE slug = ? AND public_page = 1 AND is_hidden = 0");
     $L->execute([$slug]);
     $league = $L->fetch();
+    $L->closeCursor();
 }
 if (!$league) {
     http_response_code(404);

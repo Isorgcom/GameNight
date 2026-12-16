@@ -177,6 +177,7 @@ function oauth_client(PDO $db, string $client_id): ?array {
     $st = $db->prepare('SELECT * FROM oauth_clients WHERE client_id = ?');
     $st->execute([$client_id]);
     $row = $st->fetch(PDO::FETCH_ASSOC) ?: null;
+    $st->closeCursor();
     if (!str_starts_with($client_id, 'https://')) return ($row && $row['kind'] === 'dcr') ? $row : null;
 
     $fresh = $row && $row['fetched_at'] && strtotime($row['fetched_at'] . ' UTC') > time() - 86400;
@@ -188,10 +189,10 @@ function oauth_client(PDO $db, string $client_id): ?array {
     $key = 'oauth_cimd_fail: ' . hash('sha256', $client_id);
     $nf = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE action = ? AND created_at > datetime('now', '-10 minutes')");
     $nf->execute([$key]);
-    if ((int)$nf->fetchColumn() > 0) return $row;
+    if ((int)db_val($nf) > 0) return $row;
     $rl = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE action = 'oauth_cimd_fetch' AND ip = ? AND created_at > datetime('now', '-10 minutes')");
     $rl->execute([get_client_ip()]);
-    if ((int)$rl->fetchColumn() >= 10) return $row;
+    if ((int)db_val($rl) >= 10) return $row;
     db_log_anon_activity('oauth_cimd_fetch');
     $doc = oauth_cimd_fetch($client_id);
     $ok  = $doc && ($doc['client_id'] ?? null) === $client_id ? oauth_client_document($doc) : null;

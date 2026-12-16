@@ -93,6 +93,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $lk = $db->prepare('SELECT user_id FROM event_invites WHERE event_id=? AND LOWER(username)=? AND occurrence_date IS NULL');
             $lk->execute([$id, $target_user]);
             $lkRow = $lk->fetch();
+            $lk->closeCursor();
             $target_uid = ($lkRow && $lkRow['user_id'] !== null) ? (int)$lkRow['user_id'] : null;
             // Delete base row and future per-occurrence rows
             $db->prepare("DELETE FROM event_invites WHERE event_id=? AND LOWER(username)=? AND (occurrence_date IS NULL OR occurrence_date >= ?)")
@@ -143,6 +144,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $gate = $db->prepare("SELECT e.id FROM events e WHERE e.id = ? AND {$vis['sql']}");
             $gate->execute(array_merge([$eid], $vis['params']));
             $rsvp_event_visible = (bool)$gate->fetch();
+            $gate->closeCursor();
         }
 
         if ($rsvp_locked) {
@@ -167,6 +169,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $statusStmt = $db->prepare('SELECT approval_status FROM event_invites WHERE event_id=? AND user_id=? AND occurrence_date IS NULL');
             $statusStmt->execute([$eid, (int)$current['id']]);
             $currentApproval = $statusStmt->fetchColumn() ?: 'approved';
+            $statusStmt->closeCursor();
             if ($currentApproval === 'waitlisted') {
                 $wlMsg = 'You are on the waitlist for this event. You\'ll be notified if a seat opens up.';
                 if (!empty($_SERVER['HTTP_X_REQUESTED_WITH'])) {
@@ -192,7 +195,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 // Per-occurrence RSVP: update or insert occurrence-specific row
                 $chk = $db->prepare('SELECT id FROM event_invites WHERE event_id=? AND user_id=? AND occurrence_date=?');
                 $chk->execute([$eid, (int)$current['id'], $occ_date]);
-                if ($chk->fetch()) {
+                if (db_one($chk)) {
                     $db->prepare('UPDATE event_invites SET rsvp=? WHERE event_id=? AND user_id=? AND occurrence_date=?')
                        ->execute([$rsvp, $eid, (int)$current['id'], $occ_date]);
                 } else {
@@ -200,6 +203,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $base_stmt2 = $db->prepare('SELECT phone, email, approval_status FROM event_invites WHERE event_id=? AND user_id=? AND occurrence_date IS NULL');
                     $base_stmt2->execute([$eid, (int)$current['id']]);
                     $base_row2 = $base_stmt2->fetch() ?: [];
+                    $base_stmt2->closeCursor();
                     $base_approval2 = $base_row2['approval_status'] ?? 'approved';
                     $db->prepare('INSERT INTO event_invites (event_id, username, user_id, phone, email, rsvp, occurrence_date, approval_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
                        ->execute([$eid, $current['username'], (int)$current['id'], $base_row2['phone'] ?? null, $base_row2['email'] ?? null, $rsvp, $occ_date, $base_approval2]);
@@ -228,6 +232,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $urow = $db->prepare('SELECT phone, email FROM users WHERE id=?');
         $urow->execute([$current['id']]);
         $udata = $urow->fetch();
+        $urow->closeCursor();
         $signup_pending = false;
         // Authorization: only allow self-signup to events this user is permitted to
         // see/join (public, a league they belong to, created by them, already invited,
@@ -239,6 +244,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $gate = $db->prepare("SELECT e.id FROM events e WHERE e.id = ? AND {$vis['sql']}");
             $gate->execute(array_merge([$eid], $vis['params']));
             $signup_allowed = (bool)$gate->fetch();
+            $gate->closeCursor();
         }
         if (!$signup_allowed) {
             if (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && $_SERVER['HTTP_X_REQUESTED_WITH'] === 'XMLHttpRequest') {
@@ -252,6 +258,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $chk = $db->prepare('SELECT id, approval_status FROM event_invites WHERE event_id=? AND user_id=?');
             $chk->execute([$eid, (int)$current['id']]);
             $existing_signup = $chk->fetch();
+            $chk->closeCursor();
             if (!$existing_signup) {
                 // Self-signup: approval gate fires if the event has requires_approval=1.
                 $approval = invite_approval_status($eid, 'self');

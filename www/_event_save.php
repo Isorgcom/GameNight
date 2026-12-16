@@ -253,7 +253,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         if ($cand > 0) {
             $oa = $db->prepare("SELECT id FROM sso_apps WHERE id = ? AND enabled = 1 AND api_key IS NOT NULL AND api_key <> ''");
             $oa->execute([$cand]);
-            if ($oa->fetchColumn()) $online_app_id = $cand;
+            if (db_val($oa)) $online_app_id = $cand;
         }
     }
     // The game and the betting the table plays, only with an app to play it
@@ -298,7 +298,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         if (!$may && $action === 'edit' && $id > 0) {
             $curLg = $db->prepare('SELECT league_id FROM events WHERE id = ?');
             $curLg->execute([$id]);
-            if ((int)$curLg->fetchColumn() === $req_league_id) $may = true;
+            if ((int)db_val($curLg) === $req_league_id) $may = true;
         }
         if ($may) $league_id = $req_league_id;
     }
@@ -392,7 +392,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         if (!$requires_approval) {
             $prev = $db->prepare('SELECT requires_approval FROM events WHERE id=?');
             $prev->execute([$id]);
-            if ((int)$prev->fetchColumn() === 1) {
+            if ((int)db_val($prev) === 1) {
                 $db->prepare("UPDATE event_invites SET approval_status='approved' WHERE event_id=? AND approval_status='pending'")
                    ->execute([$id]);
                 league_enrol_if_approved($db, (int)$id);
@@ -402,6 +402,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         $oldRow = $db->prepare('SELECT start_date, start_time, reminder_offsets, reminders_enabled FROM events WHERE id=?');
         $oldRow->execute([$id]);
         $oldEv = $oldRow->fetch();
+        $oldRow->closeCursor();
 
         $db->prepare('UPDATE events SET title=?, description=?, location=?, venue_name=?, max_guests=?, start_date=?, end_date=?, start_time=?, end_time=?, color=?, is_poker=?, requires_approval=?, hide_guest_list=?, league_id=?, visibility=?, rsvp_deadline_hours=?, waitlist_enabled=?, reminders_enabled=?, reminder_offsets=? WHERE id=?')
            ->execute([$title, $desc ?: null, $location, $venue_name, $max_guests, $sd, $ed, $st, $et, $color, $is_poker, $requires_approval, $hide_guest_list, $league_id, $visibility, $rsvp_deadline_hrs, $waitlist_enabled, $reminders_enabled, $reminder_offsets_json, $id]);
@@ -431,7 +432,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         if ($is_poker) {
             $chkPs = $db->prepare('SELECT id FROM poker_sessions WHERE event_id = ?');
             $chkPs->execute([$id]);
-            if ($chkPs->fetch()) {
+            if (db_one($chkPs)) {
                 $db->prepare('UPDATE poker_sessions SET buyin_amount=?, num_tables=?, seats_per_table=?, game_type=? WHERE event_id=?')
                    ->execute([$poker_buyin, $poker_tables, $poker_seats, $poker_game_type, $id]);
             } else {

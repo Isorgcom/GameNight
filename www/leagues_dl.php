@@ -46,6 +46,7 @@ function notify_user(PDO $db, int $user_id, string $subject, string $smsBody, st
     $stmt = $db->prepare('SELECT username, email, phone, preferred_contact FROM users WHERE id = ?');
     $stmt->execute([$user_id]);
     $u = $stmt->fetch();
+    $stmt->closeCursor();
     if (!$u) return;
     send_notification(
         $u['username'] ?? '',
@@ -71,7 +72,7 @@ function league_unique_slug(PDO $db, string $base, int $excludeId = 0): string {
     $n    = 2;
     while (true) {
         $chk->execute([$slug, $excludeId]);
-        if (!$chk->fetchColumn()) return $slug;
+        if (!db_val($chk)) return $slug;
         $slug = $base . '-' . $n++;
     }
 }
@@ -90,7 +91,7 @@ case 'create_league': {
     if ($name === '') fail('Name required');
     if (strlen($name) > 120) fail('Name too long');
 
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     try {
         $ins = $db->prepare(
             'INSERT INTO leagues (name, description, owner_id, default_visibility, approval_mode, is_hidden, invite_code, slug)
@@ -103,7 +104,7 @@ case 'create_league': {
             ->execute([$league_id, $uid, 'owner']);
         $db->commit();
     } catch (Throwable $e) {
-        $db->rollBack();
+        if ($db->inTransaction()) $db->rollBack();
         fail('Failed to create league', 500);
     }
     db_log_activity($uid, "created league: $name (id=$league_id)");
@@ -139,6 +140,7 @@ case 'update_league_public': {
     $L = $db->prepare('SELECT name, is_hidden FROM leagues WHERE id = ?');
     $L->execute([$league_id]);
     $league = $L->fetch();
+    $L->closeCursor();
     if (!$league) fail('League not found', 404);
 
     $enable = !empty($_POST['public_page']) ? 1 : 0;
@@ -155,7 +157,7 @@ case 'update_league_public': {
 
     $chk = $db->prepare('SELECT 1 FROM leagues WHERE slug = ? AND id <> ?');
     $chk->execute([$slug, $league_id]);
-    if ($chk->fetchColumn()) fail('That URL name is already taken by another league.');
+    if (db_val($chk)) fail('That URL name is already taken by another league.');
 
     // Search-engine listing is opt-in and only meaningful with a public page;
     // turning the page off clears it so it cannot silently survive a re-enable.
@@ -219,13 +221,16 @@ case 'delete_league_preview': {
     $L = $db->prepare('SELECT name FROM leagues WHERE id = ?');
     $L->execute([$league_id]);
     $name = (string)$L->fetchColumn();
+    $L->closeCursor();
 
     $mStmt = $db->prepare('SELECT COUNT(*) FROM league_members WHERE league_id = ?');
     $mStmt->execute([$league_id]);
     $members = (int)$mStmt->fetchColumn();
+    $mStmt->closeCursor();
     $rStmt = $db->prepare('SELECT COUNT(*) FROM league_join_requests WHERE league_id = ?');
     $rStmt->execute([$league_id]);
     $requests = (int)$rStmt->fetchColumn();
+    $rStmt->closeCursor();
 
     $evRows = $db->prepare(
         "SELECT e.id, e.title, e.start_date, e.is_poker,
@@ -269,6 +274,7 @@ case 'delete_league': {
     $L = $db->prepare('SELECT name FROM leagues WHERE id = ?');
     $L->execute([$league_id]);
     $actualName = (string)$L->fetchColumn();
+    $L->closeCursor();
     if ($actualName === '')                                     fail('League not found', 404);
     if (strcasecmp($confirmName, $actualName) !== 0)            fail('Confirmation name did not match.');
 
@@ -276,13 +282,14 @@ case 'delete_league': {
     $evStmt = $db->prepare('SELECT COUNT(*) FROM events WHERE league_id = ?');
     $evStmt->execute([$league_id]);
     $evCount = (int)$evStmt->fetchColumn();
+    $evStmt->closeCursor();
 
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     try {
         delete_league_cascade($db, $league_id);
         $db->commit();
     } catch (Throwable $e) {
-        $db->rollBack();
+        if ($db->inTransaction()) $db->rollBack();
         fail('Delete failed: ' . $e->getMessage(), 500);
     }
 
@@ -298,6 +305,7 @@ case 'request_join': {
     $L = $db->prepare('SELECT * FROM leagues WHERE id = ?');
     $L->execute([$league_id]);
     $league = $L->fetch();
+    $L->closeCursor();
     if (!$league) fail('League not found', 404);
 
     // Hidden leagues are excluded from Browse and from viewing, so an enumerated
@@ -471,6 +479,7 @@ case 'update_member': {
     $rs = $db->prepare('SELECT * FROM league_members WHERE id = ? AND league_id = ?');
     $rs->execute([$member_id, $league_id]);
     $row = $rs->fetch();
+    $rs->closeCursor();
     if (!$row) fail('Member not found', 404);
 
     // Roles stay here; everything else the grid edits is shared with the API
@@ -485,6 +494,7 @@ case 'update_member': {
         $L = $db->prepare('SELECT name FROM leagues WHERE id = ?');
         $L->execute([$league_id]);
         $lname = (string)$L->fetchColumn();
+        $L->closeCursor();
         notify_user($db, (int)$row['user_id'],
             'Role changed in ' . $lname,
             'You are now a ' . $value . ' in "' . $lname . '".',
@@ -534,6 +544,7 @@ case 'demote_manager': {
     $L = $db->prepare('SELECT name FROM leagues WHERE id = ?');
     $L->execute([$league_id]);
     $lname = (string)$L->fetchColumn();
+    $L->closeCursor();
     notify_user($db, $target,
         'Role changed in ' . $lname,
         'You are now a ' . $newRole . ' in "' . $lname . '".',
@@ -551,7 +562,7 @@ case 'transfer_ownership': {
     $tRole = league_role($league_id, $target);
     if ($tRole === null) fail('Target user is not a member');
 
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     try {
         $db->prepare('UPDATE league_members SET role = ? WHERE league_id = ? AND user_id = ?')
             ->execute(['member', $league_id, $uid]);
@@ -561,13 +572,14 @@ case 'transfer_ownership': {
             ->execute([$target, $league_id]);
         $db->commit();
     } catch (Throwable $e) {
-        $db->rollBack();
+        if ($db->inTransaction()) $db->rollBack();
         fail('Transfer failed', 500);
     }
 
     $L = $db->prepare('SELECT name FROM leagues WHERE id = ?');
     $L->execute([$league_id]);
     $lname = (string)$L->fetchColumn();
+    $L->closeCursor();
     notify_user($db, $target,
         'You are now owner of ' . $lname,
         'Ownership of "' . $lname . '" was transferred to you.',

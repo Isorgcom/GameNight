@@ -134,12 +134,14 @@ if (!$invalid && $_SERVER['REQUEST_METHOD'] === 'POST') {
                         $pp = $db->prepare('SELECT id FROM poker_players WHERE session_id = ? AND LOWER(display_name) = LOWER(?) AND removed = 0');
                         $pp->execute([$psRow['id'], $username]);
                         $ppRow = $pp->fetch();
+                        $pp->closeCursor();
                         if ($ppRow) {
                             $assigned_table = auto_assign_table($db, $psRow['id'], $ppRow['id']);
                             if ($assigned_table !== null) {
                                 $seatStmt = $db->prepare('SELECT seat_number FROM poker_players WHERE id = ?');
                                 $seatStmt->execute([$ppRow['id']]);
                                 $assigned_seat = $seatStmt->fetchColumn() ?: null;
+                                $seatStmt->closeCursor();
                                 // Stash player id so verify_phone.php can re-surface the seat tile.
                                 if (!$res['is_new_user']) {
                                     if (session_status() === PHP_SESSION_NONE) session_start_safe();

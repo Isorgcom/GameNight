@@ -230,6 +230,7 @@ function v2_me(PDO $db, array $actor): array {
     $u = $db->prepare('SELECT id, username, role, timezone FROM users WHERE id = ?');
     $u->execute([$actor['id']]);
     $user = $u->fetch(PDO::FETCH_ASSOC);
+    $u->closeCursor();
     $leagues = gn_leagues_list($db, $actor);
     return gn_ok([
         'user' => [
@@ -413,7 +414,7 @@ if ($method !== 'GET') {
             $idb->exec("DELETE FROM api_idempotency WHERE created_at < datetime('now', '-1 day')");
             $prev = $idb->prepare('SELECT status, body FROM api_idempotency WHERE token_id = ? AND idem_key = ? AND path = ?');
             $prev->execute([$idem['token_id'], $ik, $path]);
-            if ($row = $prev->fetch(PDO::FETCH_ASSOC)) {
+            if ($row = db_one($prev, PDO::FETCH_ASSOC)) {
                 api_token_log($actor['token_id'], (int)$row['status'], API_V2_BASE . $match[1]);
                 header('Idempotent-Replay: true');
                 api_send_headers(0);

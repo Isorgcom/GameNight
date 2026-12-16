@@ -21,6 +21,7 @@ if ($token_hash) {
     ");
     $stmt->execute([$token_hash]);
     $reset = $stmt->fetch();
+    $stmt->closeCursor();
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {

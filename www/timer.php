@@ -44,6 +44,7 @@ if ($_want_eid > 0 && empty($_GET['embed'])) {
                         WHERE ps.event_id = ?');
     $_u->execute([$_want_eid]);
     $_row = $_u->fetch();
+    $_u->closeCursor();
     // No timer row yet means this game has never opened a timer: Classic owns
     // the code that creates the row from the host's own default, so send it
     // there and let it decide (it forwards back here when the answer is this
@@ -67,6 +68,7 @@ if ($remote_key !== '') {
     $kq = $db->prepare('SELECT id, session_id FROM timer_state WHERE remote_key = ?');
     $kq->execute([$remote_key]);
     $key_timer = $kq->fetch();
+    $kq->closeCursor();
     if (!$key_timer) {
         http_response_code(404);
         exit('<!doctype html><meta charset="utf-8"><title>Invalid link</title><body style="background:#0f172a;color:#e2e8f0;font-family:sans-serif;text-align:center;padding-top:4rem"><h1>That timer link is not valid</h1><p>Ask the host to show the QR code again.</p></body>');
@@ -109,12 +111,13 @@ if ($key_timer) {
     if ($session_id) {
         $eq = $db->prepare('SELECT e.id, e.title FROM poker_sessions ps JOIN events e ON e.id = ps.event_id WHERE ps.id = ?');
         $eq->execute([$session_id]);
-        if ($erow = $eq->fetch()) { $event_id = (int)$erow['id']; $event_title = (string)$erow['title']; }
+        if ($erow = db_one($eq)) { $event_id = (int)$erow['id']; $event_title = (string)$erow['title']; }
     }
 } elseif ($event_id) {
     $t = $db->prepare('SELECT title FROM events WHERE id = ?');
     $t->execute([$event_id]);
     $event_title = $t->fetchColumn();
+    $t->closeCursor();
     // Minimal denial pages: this page keeps zero dependencies on partials, so
     // it renders on its own. Wording matches _event_denied.php.
     if ($event_title === false) {
@@ -128,6 +131,7 @@ if ($key_timer) {
     $s = $db->prepare('SELECT id FROM poker_sessions WHERE event_id = ?');
     $s->execute([$event_id]);
     $session_id = (int)($s->fetchColumn() ?: 0);
+    $s->closeCursor();
     $event_title = (string)$event_title;
 }
 // The remote_key a QR cell encodes so another screen can join. Same key the
@@ -137,6 +141,7 @@ if ($session_id) {
     $ck = $db->prepare('SELECT remote_key FROM timer_state WHERE session_id = ?');
     $ck->execute([$session_id]);
     $cast_key = (string)($ck->fetchColumn() ?: '');
+    $ck->closeCursor();
 }
 
 // The event's chosen layout (event_display.php stores it on the timer row).
@@ -148,6 +153,7 @@ if ($session_id) {
     $lq = $db->prepare('SELECT layout_id, layout_builtin FROM timer_state WHERE session_id = ?');
     $lq->execute([$session_id]);
     $lrow = $lq->fetch();
+    $lq->closeCursor();
     $event_layout_id = (int)($lrow['layout_id'] ?? 0) ?: null;
     $event_layout_key = ($lrow['layout_builtin'] ?? null) ?: null;
 }

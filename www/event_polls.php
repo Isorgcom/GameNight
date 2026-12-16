@@ -23,6 +23,7 @@ if ($eventId <= 0 || !can_manage_event($db, $eventId, (int)$current['id'], $isAd
 $evStmt = $db->prepare('SELECT id, title, start_date, start_time FROM events WHERE id = ?');
 $evStmt->execute([$eventId]);
 $event = $evStmt->fetch();
+$evStmt->closeCursor();
 if (!$event) { http_response_code(404); exit('Event not found.'); }
 
 session_start_safe();
@@ -92,7 +93,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $pid = (int)($_POST['poll_id'] ?? 0);
         $chk = $db->prepare('SELECT id FROM event_polls WHERE id = ? AND event_id = ?');
         $chk->execute([$pid, $eventId]);
-        if ($chk->fetchColumn()) {
+        if (db_val($chk)) {
             if ($action === 'close') {
                 $db->prepare("UPDATE event_polls SET status='closed', closed_at=datetime('now') WHERE id = ?")->execute([$pid]);
                 db_log_activity((int)$current['id'], "closed poll id=$pid");
@@ -111,7 +112,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $pid = (int)($_POST['poll_id'] ?? 0);
         $chk = $db->prepare('SELECT id FROM event_polls WHERE id = ? AND event_id = ?');
         $chk->execute([$pid, $eventId]);
-        if ($chk->fetchColumn()) {
+        if (db_val($chk)) {
             // FK cascades remove questions/options/recipients/answers and any
             // sms_pending_poll conversations; unsent queue rows self-clean on
             // dispatch (missing poll => handled).

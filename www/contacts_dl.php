@@ -74,6 +74,7 @@ case 'update_contact': {
     $rs = $db->prepare('SELECT * FROM user_contacts WHERE id = ? AND owner_user_id = ?');
     $rs->execute([$cid, $uid]);
     $row = $rs->fetch();
+    $rs->closeCursor();
     if (!$row) fail('Contact not found.', 404);
     $f = ['name' => $row['contact_name'], 'email' => $row['contact_email'], 'phone' => $row['contact_phone'],
           'notes' => $row['notes'], 'invite_via' => $row['invite_via'] ?: 'email'];

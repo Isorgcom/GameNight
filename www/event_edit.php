@@ -123,6 +123,7 @@ if ($eid > 0) {
     $row = $db->prepare('SELECT * FROM events WHERE id = ?');
     $row->execute([$eid]);
     $event = $row->fetch();
+    $row->closeCursor();
     if (!$event) { http_response_code(404); exit('Event not found.'); }
     if (!empty($event['cancelled_at'])) {
         $_SESSION['flash'] = ['type' => 'error', 'msg' => EVENT_CANCELLED_MSG . ' Duplicate it to plan a new one.'];
@@ -158,6 +159,7 @@ if ($eid > 0) {
     $ps = $db->prepare('SELECT event_id, game_type, buyin_amount, num_tables, seats_per_table FROM poker_sessions WHERE event_id = ?');
     $ps->execute([$eid]);
     $pokerRow = $ps->fetch() ?: null;
+    $ps->closeCursor();
 } else {
     if (!$canCreateEvents) {
         http_response_code(403); exit('Access denied.');
@@ -174,6 +176,7 @@ if ($eid > 0) {
         $row = $db->prepare('SELECT * FROM events WHERE id = ?');
         $row->execute([$copyId]);
         $src = $row->fetch();
+        $row->closeCursor();
         if (!$src) { http_response_code(404); exit('Event not found.'); }
 
         $site_tz   = new DateTimeZone(get_setting('timezone', 'UTC'));
@@ -210,6 +213,7 @@ if ($eid > 0) {
         $ps = $db->prepare('SELECT event_id, game_type, buyin_amount, num_tables, seats_per_table FROM poker_sessions WHERE event_id = ?');
         $ps->execute([$copyId]);
         $pokerRow = $ps->fetch() ?: null;
+        $ps->closeCursor();
     }
 }
 

@@ -62,6 +62,7 @@ if ($event_id > 0 && ($token !== '' || $preview)) {
                        WHERE e.id = ?');
     $s->execute([$event_id]);
     $row = $s->fetch();
+    $s->closeCursor();
     if ($row && $preview) {
         // The host is looking at the design, whatever the link's state.
         $event = $row;
@@ -91,10 +92,10 @@ function share_rate_limited(PDO $db, int $eid): string {
     $ip = get_client_ip();
     $a = $db->prepare("SELECT COUNT(*) FROM share_attempts WHERE event_id = ? AND ip = ? AND created_at > datetime('now', '-1 hour')");
     $a->execute([$eid, $ip]);
-    if ((int)$a->fetchColumn() >= SHARE_JOINS_PER_IP_PER_HOUR) return 'Too many sign-ups from this connection. Please try again in an hour.';
+    if ((int)db_val($a) >= SHARE_JOINS_PER_IP_PER_HOUR) return 'Too many sign-ups from this connection. Please try again in an hour.';
     $b = $db->prepare("SELECT COUNT(*) FROM share_attempts WHERE event_id = ? AND created_at > datetime('now', '-1 day')");
     $b->execute([$eid]);
-    if ((int)$b->fetchColumn() >= SHARE_JOINS_PER_EVENT_PER_DAY) return 'This invite link has had a lot of sign-ups today. Please ask the host to add you.';
+    if ((int)db_val($b) >= SHARE_JOINS_PER_EVENT_PER_DAY) return 'This invite link has had a lot of sign-ups today. Please ask the host to add you.';
     return '';
 }
 
@@ -186,6 +187,7 @@ if ($previewImg === null && $event && !empty($event['league_id'])) {
     $b = $db->prepare('SELECT banner_path FROM leagues WHERE id = ?');
     $b->execute([(int)$event['league_id']]);
     $bp = (string)($b->fetchColumn() ?: '');
+    $b->closeCursor();
     if ($bp !== '') $previewImg = get_site_url() . $bp;
 }
 $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE);

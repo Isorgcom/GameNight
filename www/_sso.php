@@ -113,6 +113,7 @@ function sso_app_by_slug(string $slug): ?array {
     $st = get_db()->prepare('SELECT * FROM sso_apps WHERE slug = ?');
     $st->execute([$slug]);
     $row = $st->fetch();
+    $st->closeCursor();
     return $row ?: null;
 }
 

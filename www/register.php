@@ -168,6 +168,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             $uidStmt = get_db()->prepare('SELECT id FROM users WHERE phone = ?');
                             $uidStmt->execute([$phone]);
                             $registered_uid = (int)$uidStmt->fetchColumn() ?: -1;
+                            $uidStmt->closeCursor();
                         }
                         $_SESSION['verify_user_id'] = $registered_uid;
                         $_SESSION['verify_method']  = $verify_method;

@@ -17,6 +17,7 @@ $tid = (int)($_GET['id'] ?? 0);
 $t = $db->prepare('SELECT t.*, u.username AS owner_name FROM tickets t JOIN users u ON u.id = t.user_id WHERE t.id = ?');
 $t->execute([$tid]);
 $ticket = $t->fetch();
+$t->closeCursor();
 if (!$ticket || (!$isAdmin && (int)$ticket['user_id'] !== $uid)) {
     http_response_code(404);
     exit('Ticket not found.');

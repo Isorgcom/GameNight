@@ -128,6 +128,7 @@ if (preg_match('/^[a-z0-9-]{1,60}$/', $slug)) {
     );
     $L->execute([$slug]);
     $league = $L->fetch();
+    $L->closeCursor();
 }
 
 if (!$league) {
@@ -162,6 +163,7 @@ if ($user && $myRole === null) {
     $p = $db->prepare("SELECT 1 FROM league_join_requests WHERE league_id = ? AND user_id = ? AND status = 'pending'");
     $p->execute([$league_id, (int)$user['id']]);
     $pending = (bool)$p->fetchColumn();
+    $p->closeCursor();
 }
 $csrf = $user ? csrf_token() : '';
 

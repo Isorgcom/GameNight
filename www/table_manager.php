@@ -40,6 +40,7 @@ if ($event_id <= 0) { http_response_code(400); exit('Missing event_id'); }
 $evq = $db->prepare('SELECT id, title, cancelled_at FROM events WHERE id = ?');
 $evq->execute([$event_id]);
 $event = $evq->fetch();
+$evq->closeCursor();
 if (!$event) { http_response_code(404); exit('Event not found'); }
 
 if (!can_manage_event($db, $event_id, (int)$current['id'], $isAdmin)) {
@@ -55,6 +56,7 @@ if (!empty($event['cancelled_at'])) {
 $sq = $db->prepare('SELECT * FROM poker_sessions WHERE event_id = ?');
 $sq->execute([$event_id]);
 $session = $sq->fetch();
+$sq->closeCursor();
 if (!$session) {
     header('Location: /checkin.php?event_id=' . $event_id);
     exit;
@@ -68,6 +70,7 @@ $is_cash = ($session['game_type'] ?? '') === 'cash';
 $tq = $db->prepare('SELECT id FROM timer_state WHERE session_id = ?');
 $tq->execute([(int)$session['id']]);
 $has_timer = (bool)$tq->fetchColumn();
+$tq->closeCursor();
 
 $csrf      = csrf_token();
 $site_name = get_setting('site_name', 'Game Night');

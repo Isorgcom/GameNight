@@ -58,6 +58,7 @@ if ($action === 'add') {
         $pStmt = $db->prepare('SELECT league_id, hidden, is_rules_post, created_at FROM posts WHERE id = ?');
         $pStmt->execute([$content_id]);
         $pRow = $pStmt->fetch();
+        $pStmt->closeCursor();
         if (!$pRow || !post_is_visible_to($db, $pRow, (int)$user['id'], $user['role'] === 'admin')) {
             http_response_code(403);
             header('Location: ' . $redirect);
@@ -72,7 +73,7 @@ if ($action === 'add') {
         $vis = event_visibility_sql('e', (int)$user['id']);
         $eStmt = $db->prepare("SELECT e.id FROM events e WHERE e.id = ? AND {$vis['sql']}");
         $eStmt->execute(array_merge([$content_id], $vis['params']));
-        if (!$eStmt->fetch()) {
+        if (!db_one($eStmt)) {
             http_response_code(403);
             if (!empty($_SERVER['HTTP_X_REQUESTED_WITH'])) {
                 header('Content-Type: application/json');
@@ -111,6 +112,7 @@ if ($action === 'add') {
             $row    = $db->prepare('SELECT c.id, c.user_id, c.body, c.attachment, c.created_at, u.username FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=?');
             $row->execute([$new_id]);
             $cm = $row->fetch();
+            $row->closeCursor();
             if ($cm) { $cm['attachments'] = pictures_urls(attachment_list($cm['attachment'] ?? null), COMMENT_UPLOAD_URL); unset($cm['attachment']); }
             header('Content-Type: application/json');
             echo json_encode(['ok' => true, 'comment' => $cm]);
@@ -126,6 +128,7 @@ if ($action === 'add') {
         $stmt = $db->prepare('SELECT user_id FROM comments WHERE id = ?');
         $stmt->execute([$comment_id]);
         $row = $stmt->fetch();
+        $stmt->closeCursor();
         if ($row && ($row['user_id'] == $user['id'] || $user['role'] === 'admin')) {
             $db->prepare('UPDATE comments SET body = ? WHERE id = ?')->execute([$body, $comment_id]);
             db_log_activity($user['id'], "edited comment $comment_id");
@@ -144,6 +147,7 @@ if ($action === 'add') {
         $stmt = $db->prepare('SELECT user_id FROM comments WHERE id = ?');
         $stmt->execute([$comment_id]);
         $row = $stmt->fetch();
+        $stmt->closeCursor();
         if ($row && ($row['user_id'] == $user['id'] || $user['role'] === 'admin')) {
             comment_unlink_attachments($db, 'id = ?', [$comment_id]);
             $db->prepare('DELETE FROM comments WHERE id = ?')->execute([$comment_id]);

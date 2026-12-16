@@ -82,12 +82,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $chk = $db->prepare('SELECT id FROM users WHERE LOWER(email)=? AND id != ?');
                     $chk->execute([$email, $current['id']]);
                     $emailTaken = (bool)$chk->fetch();
+                    $chk->closeCursor();
                 }
                 $phoneTaken = false;
                 if ($phoneChanged && $phone !== '') {
                     $chk = $db->prepare('SELECT id FROM users WHERE phone = ? AND id != ?');
                     $chk->execute([$phone, $current['id']]);
                     $phoneTaken = (bool)$chk->fetch();
+                    $chk->closeCursor();
                 }
                 if ($pwCheck !== 'ok') {
                     $flash = ['type' => 'error', 'msg' => password_confirm_message($pwCheck)];
@@ -155,6 +157,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $phone = $db->prepare('SELECT phone FROM users WHERE id = ?');
             $phone->execute([$current['id']]);
             $phoneVal = $phone->fetchColumn();
+            $phone->closeCursor();
             if (!$phoneVal) {
                 $flash = ['type' => 'error', 'msg' => 'Save a phone number first.'];
             } elseif (get_setting('sms_provider') !== 'surge') {
@@ -184,7 +187,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // profile edit in between must not let it mark a different one.
             $nowPhone = $db->prepare('SELECT phone FROM users WHERE id = ?');
             $nowPhone->execute([$current['id']]);
-            if ($verifyId && (string)($_SESSION['phone_verify_for'] ?? '') !== (string)($nowPhone->fetchColumn() ?: '')) {
+            $phoneNow = (string)(db_val($nowPhone) ?: '');   // read here, not after the &&
+            if ($verifyId && (string)($_SESSION['phone_verify_for'] ?? '') !== $phoneNow) {
                 unset($_SESSION['phone_verify_id'], $_SESSION['phone_verify_for']);
                 $verifyId = '';
             }
@@ -303,6 +307,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $nm  = $db->prepare('SELECT label FROM api_tokens WHERE user_id = ? AND client_id = ? LIMIT 1');
             $nm->execute([$current['id'], $cpk]);
             $label = $nm->fetchColumn();
+            $nm->closeCursor();
             if ($label === false) {
                 $flash = ['type' => 'error', 'msg' => 'That app is no longer connected.'];
             } else {
@@ -321,6 +326,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $bq  = $db->prepare('SELECT name FROM button_devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL');
             $bq->execute([$bid, $current['id']]);
             $bname = $bq->fetchColumn();
+            $bq->closeCursor();
             if ($bname === false) {
                 $flash = ['type' => 'error', 'msg' => 'That button is no longer paired.'];
             } elseif ($action === 'button_rename') {
@@ -340,6 +346,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $row = $db->prepare('SELECT label FROM api_tokens WHERE id = ? AND user_id = ?');
             $row->execute([$tid, $current['id']]);
             $label = $row->fetchColumn();
+            $row->closeCursor();
             if ($label === false) {
                 $flash = ['type' => 'error', 'msg' => 'That token no longer exists.'];
             } else {

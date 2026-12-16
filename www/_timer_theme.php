@@ -34,11 +34,13 @@ function timer_resolve_theme(PDO $db, ?int $theme_id): array {
         $stmt = $db->prepare('SELECT properties FROM timer_themes WHERE id = ?');
         $stmt->execute([$theme_id]);
         $row = $stmt->fetch();
+        $stmt->closeCursor();
     }
     if (!$row) {
         $stmt = $db->prepare('SELECT properties FROM timer_themes WHERE is_default = 1 LIMIT 1');
         $stmt->execute();
         $row = $stmt->fetch();
+        $stmt->closeCursor();
     }
     if ($row) {
         $props = json_decode($row['properties'] ?? '{}', true);

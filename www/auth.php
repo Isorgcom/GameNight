@@ -521,6 +521,7 @@ function current_user(): ?array {
     $stmt = get_db()->prepare('SELECT id, username, email, role, last_login, must_change_password, my_events_past_days, my_events_future_days, timezone, last_poker_default, mfa_enabled, mfa_method, mfa_offer_dismissed, avatar_path, beta_timer, push_prompt_dismissed, session_epoch, pending_email, theme FROM users WHERE id = ?');
     $stmt->execute([$id]);
     $row = $stmt->fetch() ?: null;
+    $stmt->closeCursor();
     // A password change or reset bumps users.session_epoch; a session still
     // carrying the old value (or none, from before the column existed) is
     // signed out here, on its next request, whatever device it is on.
@@ -611,10 +612,11 @@ function mfa_failures_locked(int $uid): bool {
                        WHERE action = ? AND created_at > datetime('now', '-1 day')");
     $s->execute(['failed_mfa: ' . $uid]);
     [$recent, $day] = array_map('intval', $s->fetch(PDO::FETCH_NUM) ?: [0, 0]);
+    $s->closeCursor();
     if ($day >= MFA_FAILS_PER_DAY) {
         $told = $db->prepare("SELECT 1 FROM activity_log WHERE user_id = ? AND action = 'mfa_daily_lock' AND created_at > datetime('now', '-1 day') LIMIT 1");
         $told->execute([$uid]);
-        if (!$told->fetchColumn()) {
+        if (!db_val($told)) {
             db_log_activity($uid, 'mfa_daily_lock', 'warning');
             security_alert('mfa_lock', 'account ' . $uid);
             send_account_notice($uid, 'Your sign-in code was guessed at',
@@ -797,6 +799,7 @@ function find_user_by_identifier(string $identifier): ?array {
         $s = $db->prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)');
         $s->execute([$id]);
         $row = $s->fetch();
+        $s->closeCursor();
         if ($row) return $row;
     }
 
@@ -806,6 +809,7 @@ function find_user_by_identifier(string $identifier): ?array {
         $s = $db->prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?)');
         $s->execute([$id]);
         $row = $s->fetch();
+        $s->closeCursor();
         if ($row) return $row;
     }
 
@@ -816,6 +820,7 @@ function find_user_by_identifier(string $identifier): ?array {
         $s = $db->prepare('SELECT * FROM users WHERE phone = ?');
         $s->execute([$normalized]);
         $row = $s->fetch();
+        $s->closeCursor();
         if ($row) return $row;
     }
 
@@ -1090,13 +1095,13 @@ function register_user(string $username, string $email, string $password, string
     // "username taken" message for a free one.
     $stmt = $db->prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)');
     $stmt->execute([$username]);
-    if ($stmt->fetch()) {
+    if (db_one($stmt)) {
         return 'That username is already taken.';
     }
     if ($email !== '') {
         $stmt = $db->prepare('SELECT id FROM users WHERE LOWER(email) = ?');
         $stmt->execute([$email]);
-        if ($stmt->fetch()) {
+        if (db_one($stmt)) {
             return REGISTER_EXISTS_SENTINEL;
         }
     }
@@ -1110,7 +1115,7 @@ function register_user(string $username, string $email, string $password, string
     if ($phone !== '') {
         $stmt = $db->prepare('SELECT id FROM users WHERE phone = ?');
         $stmt->execute([$phone]);
-        if ($stmt->fetch()) {
+        if (db_one($stmt)) {
             return REGISTER_EXISTS_SENTINEL;
         }
     }
@@ -1204,7 +1209,7 @@ function verify_code(int $user_id, string $code): string {
     $cumCap  = defined('MAX_VERIFY_CODE_ATTEMPTS_PER_DAY') ? MAX_VERIFY_CODE_ATTEMPTS_PER_DAY : 20;
     $cumStmt = $db->prepare("SELECT COALESCE(SUM(attempts), 0) FROM phone_verifications WHERE user_id = ? AND created_at >= datetime('now', '-1 day')");
     $cumStmt->execute([$user_id]);
-    if ((int)$cumStmt->fetchColumn() >= $cumCap) {
+    if ((int)db_val($cumStmt) >= $cumCap) {
         return 'exhausted';
     }
 
@@ -1212,6 +1217,7 @@ function verify_code(int $user_id, string $code): string {
     $stmt = $db->prepare('SELECT id, code_hash, expires_at, attempts FROM phone_verifications WHERE user_id=? AND used=0 ORDER BY id DESC LIMIT 1');
     $stmt->execute([$user_id]);
     $row = $stmt->fetch();
+    $stmt->closeCursor();
 
     if (!$row) return 'expired';
 
@@ -1240,7 +1246,7 @@ function verify_code(int $user_id, string $code): string {
     $db->prepare('UPDATE users SET email_verified=1, phone_verified=1 WHERE id=?')->execute([$user_id]);
     // The phone is what was just proven; pending rows carrying it are claimed now.
     $pc = $db->prepare('SELECT phone FROM users WHERE id = ?'); $pc->execute([$user_id]);
-    if ($pcPhone = $pc->fetchColumn()) claim_verified_contact($user_id, '', (string)$pcPhone);
+    if ($pcPhone = db_val($pc)) claim_verified_contact($user_id, '', (string)$pcPhone);
     db_log_activity($user_id, 'phone verified');
 
     return 'ok';
@@ -1278,6 +1284,7 @@ function phone_verify_send_limited(PDO $db, int $user_id): bool {
         FROM activity_log WHERE user_id = ? AND action = 'phone_verify_send' AND created_at > datetime('now', '-1 day')");
     $q->execute([$user_id]);
     [$recent, $day] = array_map('intval', $q->fetch(PDO::FETCH_NUM) ?: [0, 0]);
+    $q->closeCursor();
     return $recent >= MFA_SMS_SENDS_PER_15MIN || $day >= PHONE_VERIFY_SENDS_PER_DAY;
 }
 function send_mfa_sms_code(int $user_id, string $phone): string {
@@ -1285,10 +1292,11 @@ function send_mfa_sms_code(int $user_id, string $phone): string {
     $pv = $db->prepare('SELECT phone, phone_verified FROM users WHERE id = ?');
     $pv->execute([$user_id]);
     $acct = $pv->fetch();
+    $pv->closeCursor();
     if (!$acct || (int)($acct['phone_verified'] ?? 0) !== 1 || (string)$acct['phone'] !== $phone) return 'unverified';
     $sent = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE user_id = ? AND action = 'mfa_sms_send' AND created_at > datetime('now', '-15 minutes')");
     $sent->execute([$user_id]);
-    if ((int)$sent->fetchColumn() >= MFA_SMS_SENDS_PER_15MIN) return 'limited';
+    if ((int)db_val($sent) >= MFA_SMS_SENDS_PER_15MIN) return 'limited';
     db_log_activity($user_id, 'mfa_sms_send');
     $code = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
     $hash = hash('sha256', $code);
@@ -1319,13 +1327,14 @@ function verify_mfa_sms_code(int $user_id, string $code): string {
     $cumCap  = defined('MAX_VERIFY_CODE_ATTEMPTS_PER_DAY') ? MAX_VERIFY_CODE_ATTEMPTS_PER_DAY : 20;
     $cumStmt = $db->prepare("SELECT COALESCE(SUM(attempts), 0) FROM phone_verifications WHERE user_id = ? AND method='mfa' AND created_at >= datetime('now', '-1 day')");
     $cumStmt->execute([$user_id]);
-    if ((int)$cumStmt->fetchColumn() >= $cumCap) {
+    if ((int)db_val($cumStmt) >= $cumCap) {
         return 'exhausted';
     }
 
     $stmt = $db->prepare("SELECT id, code_hash, expires_at, attempts FROM phone_verifications WHERE user_id=? AND method='mfa' AND used=0 ORDER BY id DESC LIMIT 1");
     $stmt->execute([$user_id]);
     $row = $stmt->fetch();
+    $stmt->closeCursor();
     if (!$row) return 'expired';
 
     if (strtotime($row['expires_at']) < time()) {
@@ -1412,6 +1421,7 @@ function claim_verified_contact(int $user_id, string $email = '', string $phone 
         $un = $db->prepare('SELECT username FROM users WHERE id = ?');
         $un->execute([$user_id]);
         $username = (string)($un->fetchColumn() ?: '');
+        $un->closeCursor();
         $carry = "known_as = COALESCE(known_as, CASE WHEN LOWER(COALESCE(contact_name, '')) IN ('', LOWER(?)) THEN NULL ELSE contact_name END)";
         if ($email !== '') {
             $db->prepare("UPDATE league_members
@@ -1506,7 +1516,7 @@ function claim_verified_invites(PDO $db, int $user_id, string $email, string $ph
     foreach ($rows as $r) {
         $eid = (int)$r['event_id'];
         $onEvent->execute([$eid, $user_id, (string)($r['occurrence_date'] ?? '')]);
-        if ($onEvent->fetchColumn()) continue;
+        if (db_val($onEvent)) continue;
         $tie->execute([$user_id, (int)$r['id']]);
         if ($tie->rowCount() < 1) continue;
         try { $roster->execute([$user_id, (string)$r['username'], $eid, $user_id]); } catch (Exception $e) {}
@@ -1633,10 +1643,11 @@ function confirm_current_password(int $user_id, string $password): string {
     $db = get_db();
     $l = $db->prepare("SELECT COUNT(*) FROM activity_log WHERE user_id = ? AND action = 'failed_password_confirm' AND created_at > datetime('now', '-15 minutes')");
     $l->execute([$user_id]);
-    if ((int)$l->fetchColumn() >= 5) return 'locked';
+    if ((int)db_val($l) >= 5) return 'locked';
     $s = $db->prepare('SELECT password_hash FROM users WHERE id = ?');
     $s->execute([$user_id]);
     $hash = (string)($s->fetchColumn() ?: '');
+    $s->closeCursor();
     if ($hash === '') return 'none';
     if ($password === '' || !password_verify($password, $hash)) {
         db_log_activity($user_id, 'failed_password_confirm');
@@ -1693,6 +1704,7 @@ function send_account_notice(int $user_id, string $subject, string $text, ?strin
     $s = get_db()->prepare('SELECT username, email FROM users WHERE id = ?');
     $s->execute([$user_id]);
     $u = $s->fetch();
+    $s->closeCursor();
     $to = $to ?? (string)($u['email'] ?? '');
     if (!$u || $to === '') return;
     $site = get_setting('site_name', 'Game Night');

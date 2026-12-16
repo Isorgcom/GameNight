@@ -30,6 +30,7 @@ if ($f_event > 0) {
     $et = $db->prepare('SELECT title FROM events WHERE id = ?');
     $et->execute([$f_event]);
     $event_title = (string)($et->fetchColumn() ?: '');
+    $et->closeCursor();
 }
 
 $mode = $f_event > 0 ? ($f_phone !== '' ? 'thread' : 'list') : 'unassigned';
@@ -52,6 +53,7 @@ if ($mode === 'thread') {
     $pq = $db->prepare("SELECT preferred_contact FROM users WHERE phone = ? OR phone = ?");
     $pq->execute([$fmt_phone($f_phone), $f_phone]);
     $pc = $pq->fetchColumn();
+    $pq->closeCursor();
     $optout_hint = ($pc !== false && in_array((string)$pc, ['email', 'none'], true));
 
     $channel = sms_conv_channel($db, $f_phone);
@@ -70,8 +72,10 @@ if ($mode === 'thread') {
     foreach ($convos as &$c) {
         $detail->execute([(int)$c['last_id']]);
         $c['last'] = $detail->fetch() ?: ['direction' => '', 'body' => '', 'provider' => '', 'username' => ''];
+        $detail->closeCursor();
         $name_q->execute([$f_event, $c['phone_digits']]);
         $c['display'] = (string)($name_q->fetchColumn() ?: $fmt_phone($c['phone_digits']));
+        $name_q->closeCursor();
     }
     unset($c);
 } else {
@@ -85,6 +89,7 @@ if ($mode === 'thread') {
     foreach ($unassigned as &$u) {
         $detail->execute([(int)$u['last_id']]);
         $u['last_body'] = (string)($detail->fetchColumn() ?: '');
+        $detail->closeCursor();
     }
     unset($u);
 

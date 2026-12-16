@@ -117,6 +117,7 @@ function handle_members_get_one(int $user_id): void {
     );
     $stmt->execute([$lid, $user_id]);
     $r = $stmt->fetch();
+    $stmt->closeCursor();
     if (!$r) {
         api_log_request($key_id, 404);
         api_fail('member_not_found', 404);
@@ -157,7 +158,7 @@ function handle_members_patch(): void {
             AND created_at > datetime('now','-1 hour')"
     );
     $rl->execute([$key_id]);
-    if ((int)$rl->fetchColumn() >= 60) {
+    if ((int)db_val($rl) >= 60) {
         api_log_request($key_id, 429);
         api_fail('Rate limit exceeded: 60 member updates per hour per key', 429);
     }
@@ -175,6 +176,7 @@ function handle_members_patch(): void {
     );
     $memStmt->execute([$league_id, $user_id]);
     $member = $memStmt->fetch();
+    $memStmt->closeCursor();
     if (!$member) {
         api_log_request($key_id, 404);
         api_fail('member_not_found', 404);
@@ -229,7 +231,7 @@ function handle_members_patch(): void {
     }
 
     try {
-        $db->beginTransaction();
+        $db->exec('BEGIN IMMEDIATE');
         $db->prepare('UPDATE league_members SET role = ? WHERE league_id = ? AND user_id = ?')
            ->execute([$new_role, $league_id, $user_id]);
         $db->commit();
@@ -271,7 +273,7 @@ function handle_members_delete(): void {
             AND created_at > datetime('now','-1 hour')"
     );
     $rl->execute([$key_id]);
-    if ((int)$rl->fetchColumn() >= 60) {
+    if ((int)db_val($rl) >= 60) {
         api_log_request($key_id, 429);
         api_fail('Rate limit exceeded: 60 member removals per hour per key', 429);
     }
@@ -289,6 +291,7 @@ function handle_members_delete(): void {
     );
     $memStmt->execute([$league_id, $user_id]);
     $member = $memStmt->fetch();
+    $memStmt->closeCursor();
     if (!$member) {
         api_log_request($key_id, 404);
         api_fail('member_not_found', 404);
@@ -309,15 +312,17 @@ function handle_members_delete(): void {
     );
     $userStmt->execute([$user_id]);
     $user = $userStmt->fetch();
+    $userStmt->closeCursor();
 
     $leagueStmt = $db->prepare('SELECT name FROM leagues WHERE id = ?');
     $leagueStmt->execute([$league_id]);
     $league_name = (string)($leagueStmt->fetchColumn() ?: '');
+    $leagueStmt->closeCursor();
 
     // The actual removal — wrapped in a transaction so the join-request cleanup
     // and the membership row drop succeed or fail together.
     try {
-        $db->beginTransaction();
+        $db->exec('BEGIN IMMEDIATE');
         $db->prepare(
             'DELETE FROM league_join_requests WHERE league_id = ? AND user_id = ?'
         )->execute([$league_id, $user_id]);
