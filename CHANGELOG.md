@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.49.3] - 2026-12-16
+
 ### Fixed
 
 - **A chat message, a comment or an event save is no longer refused because another screen saved at the same moment.** 1.49.2 dealt with the check-in console, the clock, game actions through the API, "Remember me" and the notification sender. The same fault was left in the rest of the site: a page looked something up, kept that read open, and then saved. If another request was saving at that instant, or had saved since the lookup, the save was refused at once with "database is locked", however long the site is set to wait. Played beside a process that never stops saving, 1.49.2 refused 37 of 40 chat messages and 13 of 15 comments with an error page, and 34 of 40 event changes through the API with "the site is busy"; now none of 137 requests is refused. A live site is far quieter than that test, so there it was an occasional failure, not a constant one.
