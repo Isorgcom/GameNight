@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.50.1] - 2026-12-16
+
 ### Fixed
 
 - **A timer screen now says when it cannot play sound, and one press fixes it.** A browser will not let a page make a sound until someone has pressed something on that page. A TV on the wall or a tablet propped up beside the table may never get that press, and the timer gave no sign: it simply stayed silent. Now a screen that has sound on and is being held back shows "Tap anywhere to turn sound on" ("Press OK on the remote to turn sound on" on a TV), and the line goes the moment it is pressed. On Send to TV the code screen asks for one press of OK on every TV, not only those that can go fullscreen; that press covers the timer when the game arrives, and a press made later is passed through to it (`www/tv.php`). The unlock also runs on every press until sound is really going (`tbUnlockAudio()` in `www/timer_display.js`). Before, it gave up after the first touch whether or not that worked, so a first touch that was a swipe left an iPad silent until the page was reloaded.
