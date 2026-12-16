@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.49.2] - 2026-12-16
+
 ### Changed
 
 - **The check-in console's refresh saves only what changed.** Every ten seconds each open console and each Game Day screen brings the roster level with the guest list. It did that by writing every guest's RSVP again whether or not anything was different: a 16-player game with two screens open was about 200 writes a minute, all night. `sync_invitees()` in `www/_poker_helpers.php` now works out the difference first, and a refresh where nothing changed writes nothing. When something did change it is saved in one step, and two screens that notice the same new guest at the same moment can no longer both add them. Nothing looks different at the table.
