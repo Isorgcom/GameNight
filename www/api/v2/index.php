@@ -391,7 +391,10 @@ if ($method !== 'GET') {
     try {
         $wl = get_db()->prepare("SELECT COUNT(*) FROM api_request_log WHERE token_id = ? AND status = 200 AND method = ? AND path = ? AND created_at > datetime('now', '-1 hour')");
         $wl->execute([$actor['token_id'], $method, API_V2_BASE . $match[1]]);
-        if ((int)$wl->fetchColumn() >= 60) {
+        // db_val() finishes the count. Left open, it stayed open for the rest
+        // of the request and every save the route made was refused at once
+        // whenever another request was saving ("busy", 503).
+        if ((int)db_val($wl) >= 60) {
             header('Retry-After: 600');
             v2_finish($actor, $match[1], gn_err('write_limit', 'This token has made 60 of these changes in the last hour. Try again later.', 429));
         }

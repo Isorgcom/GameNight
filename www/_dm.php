@@ -485,6 +485,11 @@ function dm_alert_drain(PDO $db): int {
         $s = $db->prepare('SELECT id, username FROM users WHERE id = ?');
         $s->execute([(int)$r['last_sender_id']]);
         $senderRow = $s->fetch();
+        // Finished here: the send below takes seconds, and the next member's
+        // claim is saved after it. With this read still open that save was
+        // refused whenever anything else had been saved meanwhile, and the
+        // rest of the members waited for the next run.
+        $s->closeCursor();
         if (!$senderRow) continue;
         $conv = dm_conversation($db, (int)$r['conversation_id']);
         if (!$conv) continue;
@@ -504,6 +509,7 @@ function _dm_send_outbound(PDO $db, array $conv, array $sender, int $recipient_i
     $stmt = $db->prepare('SELECT username, email, phone, preferred_contact, notify_prefs FROM users WHERE id = ?');
     $stmt->execute([$recipient_id]);
     $u = $stmt->fetch();
+    $stmt->closeCursor();   // before the send, which takes seconds and then logs
     if (!$u || !user_notify_pref_enabled($u, 'dm')) return;
     $site_name = get_setting('site_name', 'GameNight');
     $threadUrl = get_site_url() . dm_thread_link($conv, (int)$sender['id']);

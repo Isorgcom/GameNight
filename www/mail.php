@@ -233,20 +233,25 @@ function _enqueue_email_retry(string $toAddress, string $toName, string $subject
     // A busy relay has every background drain writing at once, and the park
     // itself once lost a mail to "database is locked" past the 5 s
     // busy_timeout; three tries with a short pause before giving up.
+    // Each try goes through db_append(): when the refusal comes from a read
+    // this connection left open across the send, trying again on the same
+    // connection can never work, and a second connection does.
     for ($try = 1; $try <= 3; $try++) {
         try {
-            get_db()->prepare(
+            $parked = db_append(
                 "INSERT INTO email_retry_queue (to_address, to_name, subject, body, attempts, last_error, next_attempt_at, event_id, username, attachments, notify_type)
-                 VALUES (?, ?, ?, ?, 0, ?, datetime('now', ? || ' minutes'), ?, ?, ?, ?)"
-            )->execute([$toAddress, $toName, $subject, $stored, $error, '+' . $delay, $ctx_eid, $ctx_user, $attachments ? json_encode(array_values($attachments)) : null, $ctx_type]);
-            return true;
+                 VALUES (?, ?, ?, ?, 0, ?, datetime('now', ? || ' minutes'), ?, ?, ?, ?)",
+                [$toAddress, $toName, $subject, $stored, $error, '+' . $delay, $ctx_eid, $ctx_user, $attachments ? json_encode(array_values($attachments)) : null, $ctx_type]
+            );
+            if ($parked !== null) return true;
+            if ($try === 3) { error_log('email_retry_queue enqueue failed: database is locked'); return false; }
         } catch (Exception $e) {
             if ($try === 3 || stripos($e->getMessage(), 'locked') === false) {
                 error_log('email_retry_queue enqueue failed: ' . $e->getMessage());
                 return false;
             }
-            usleep(300000 * $try);
         }
+        usleep(300000 * $try);
     }
     return false;
 }
@@ -326,8 +331,11 @@ function _log_email(string $to, string $subject, string $status, ?string $error)
         // emailed invitation as sent. Before 1.13.1 email rows carried neither,
         // and every guest invited by email looked never-sent.
         [$ctx_eid, $ctx_user, $ctx_type] = notif_log_context_get();
-        $db = get_db();
-        $db->prepare('INSERT INTO sms_log (direction, phone, body, provider, status, error, event_id, username, notify_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-           ->execute(['outbound', $to, $subject, 'email', $status, $error, $ctx_eid, $ctx_user, $ctx_type]);
-    } catch (Exception $e) {}
+        // Through db_append(), as sms_log() does and for the same reason: a
+        // mail that went out must leave its row.
+        db_append('INSERT INTO sms_log (direction, phone, body, provider, status, error, event_id, username, notify_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            ['outbound', $to, $subject, 'email', $status, $error, $ctx_eid, $ctx_user, $ctx_type]);
+    } catch (Exception $e) {
+        error_log('GameNight: an email row for sms_log could not be saved: ' . $e->getMessage());
+    }
 }

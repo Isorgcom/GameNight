@@ -66,6 +66,19 @@ $user['role']             // 'admin' or 'user'
 
 Schema and migrations live entirely in `db_init()` inside `www/db.php`. New columns are added with `try/catch` around `ALTER TABLE` so they are safe to run against existing databases. No external migration tool is used.
 
+## Reads before writes (SQLite)
+
+A statement read with one `fetch()` / `fetchColumn()` and still held in a variable keeps a read open on the connection. While it is open, this request's next write is refused **at once** with `database is locked` if any other request is saving at that instant or has saved since. `busy_timeout` does not wait for it. Until v1.49.2 this failed about 1 in 100 refreshes of the check-in console on live.
+
+- **Finish the read before a write or a network send**: `$stmt->closeCursor()` after the single `fetch()`, or `fetchAll()`, or a chained `$db->query(...)->fetchColumn()`, or a function whose statement dies on return.
+- **A transaction that reads and then writes starts with `$db->exec('BEGIN IMMEDIATE')`**, not `beginTransaction()`. The plain one is deferred, so its write is the same refused upgrade. `$db->commit()` and `$db->inTransaction()` both work after the raw `BEGIN`.
+- **A row in an append-only log table** (`activity_log`, `poker_session_log`, `sms_log`) goes through `db_append()` in `db.php`, which saves it on a second connection when this one cannot write and notes that in the error log. Never wrap a log insert in a silent `catch`.
+- **A polled endpoint writes nothing when nothing changed.** `sync_invitees()` works out the difference first and returns; it runs on every 10-second refresh from every open screen.
+- **A fetch inside an expression uses `db_one($stmt)` / `db_val($stmt)`** (`db.php`): one row or one value, read finished. `if (!db_one($chk)) { ... }`, `'player' => db_one($p)`. In an `&&` or `||`, take the value on its own line first: a statement that was executed and then skipped by the short-circuit is still an open read.
+- **A query that has been run and not yet read is an open read too** (PDO steps to the first row inside `execute()`). Read it on the next line, not later inside the array a page answers with: the console's refresh ran its ticket queries early, and the level rollover saved in between was refused.
+- **A read counts for as long as its variable lives, including in a caller.** `gn_legacy_bridge()` runs a console script while it is itself still on the stack, and a page's own variables are alive while its shutdown functions run. Close the read where it is made; do not rely on scope.
+- `checkin_dl.php`, `timer_dl.php` and `_notifications.php` hold no open read anywhere (v1.49.2): `closeCursor()` after every single `fetch()`, `db_one()` / `db_val()` inside expressions, `BEGIN IMMEDIATE` / `exec('COMMIT')` for their transactions. Keep them that way when adding an action. The sender, `dispatch_queued_notification()`, is the one where it costs most: it saves its "sent" marker after a send that takes seconds, and when that save is refused the drain puts the row back and the next run sends the message again. The suites are `db_lock_check.js`, `console_lock_check.js` and `notify_lock_check.js`; the second plays a scripted game beside a process that never stops saving and names the file and line of any save that was refused. `close_reads.py`, `held_reads.py` and `late_fetch.py` beside them list what a file still holds.
+
 ## Security Conventions
 
 - All forms use `csrf_token()` / `csrf_verify()` — always include CSRF tokens in new forms
