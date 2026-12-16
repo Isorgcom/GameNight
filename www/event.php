@@ -1085,7 +1085,7 @@ async function deleteComment(id) {
     fetch('/comment.php', { method: 'POST', body: fd, headers: {'X-Requested-With': 'XMLHttpRequest'} })
         .then(function (r) { return r.json(); })
         .then(function (j) {
-            if (!j.ok) { pkAlert('Could not delete the comment.'); return; }
+            if (!j.ok) { pkAlert(j.error || 'Could not delete the comment.'); return; }
             var el = document.getElementById('evc-' + id);
             if (el) el.remove();
         }).catch(function () { pkAlert('Request failed.'); });
@@ -1104,7 +1104,7 @@ async function editComment(id) {
     fetch('/comment.php', { method: 'POST', body: fd, headers: {'X-Requested-With': 'XMLHttpRequest'} })
         .then(function (r) { return r.json(); })
         .then(function (j) {
-            if (!j.ok) { pkAlert('Could not save the comment.'); return; }
+            if (!j.ok) { pkAlert(j.error || 'Could not save the comment.'); return; }
             if (bodyEl) bodyEl.textContent = j.body;
             evToast('Comment updated');
         }).catch(function () { pkAlert('Request failed.'); });

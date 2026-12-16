@@ -156,7 +156,7 @@ $redir = '/' . ($monthFilter ? '?month=' . urlencode($monthFilter) : '') . '#pos
                 <button type="submit" class="btn btn-primary btn-post">Post</button>
             </form>
             <?php else: ?>
-            <p class="comment-login"><a href="/login.php">Log in</a> to leave a comment.</p>
+            <p class="comment-login"><a href="/login.php?redirect=<?= urlencode($redir) ?>">Log in</a> to leave a comment.</p>
             <?php endif; ?>
         </div><!-- /.comments-body -->
     </div><!-- /.comments-section -->

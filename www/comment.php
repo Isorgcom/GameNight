@@ -4,17 +4,29 @@ require_once __DIR__ . '/_posts.php';
 
 session_start_safe();
 
-$user = current_user();
-if (!$user) {
-    header('Location: /login.php');
-    exit;
-}
-
 // Validate redirect — only allow local relative paths. The leading char must be a
 // single "/" not followed by "/" or "\", so protocol-relative targets like //evil.com
 // (a redirect off-site) are rejected. The previous pattern used "*" and so matched
 // "//evil.com" by consuming zero chars after the slash.
 $redirect = safe_local_path(is_string($_POST['redirect'] ?? null) ? $_POST['redirect'] : '', '/');
+
+$user = current_user();
+if (!$user) {
+    // Signed out, usually because the session ran out while the page sat
+    // open. A script (the delete and edit buttons) gets an answer it can
+    // show; it used to follow a redirect to the sign-in page and report
+    // only "Request failed". A posted form goes to sign in carrying the page
+    // the form was on, so signing in returns to that post or event and not
+    // to the home page. login.php checks the address again before following it.
+    if (request_made_by_script()) {
+        http_response_code(401);
+        header('Content-Type: application/json');
+        echo json_encode(['ok' => false, 'error' => "You've been signed out. Reload the page and sign in again."]);
+        exit;
+    }
+    header('Location: /login.php' . ($redirect !== '/' ? '?redirect=' . urlencode($redirect) : ''));
+    exit;
+}
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !csrf_verify()) {
     header('Location: ' . $redirect);

@@ -67,7 +67,7 @@ $date_str     = $invite['start_date'] . ($invite['start_time'] ? ' at ' . date('
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     if ($rsvp_changed && $flipsSoFar >= MAX_RSVP_TOKEN_FLIPS) {
         show_page('Link Exhausted',
-            'This RSVP link has been used too many times. Please <a href="/login.php">sign in</a> to change your RSVP for <strong>' . htmlspecialchars($invite['title']) . '</strong>.',
+            'This RSVP link has been used too many times. Please <a href="/login.php?redirect=' . urlencode('/event.php?id=' . (int)$invite['event_id']) . '">sign in</a> to change your RSVP for <strong>' . htmlspecialchars($invite['title']) . '</strong>.',
             'error');
         exit;
     }
@@ -156,7 +156,7 @@ if (!csrf_verify()) {
 
 if ($rsvp_changed && $flipsSoFar >= MAX_RSVP_TOKEN_FLIPS) {
     show_page('Link Exhausted',
-        'This RSVP link has been used too many times. Please <a href="/login.php">sign in</a> to change your RSVP for <strong>' . htmlspecialchars($invite['title']) . '</strong>.',
+        'This RSVP link has been used too many times. Please <a href="/login.php?redirect=' . urlencode('/event.php?id=' . (int)$invite['event_id']) . '">sign in</a> to change your RSVP for <strong>' . htmlspecialchars($invite['title']) . '</strong>.',
         'error');
     exit;
 }

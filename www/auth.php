@@ -469,12 +469,21 @@ function login_url_for_request(): string {
     $path = (string)strtok($uri, '?');
     if (in_array($path, ['/', '/index.php', '/login.php', '/logout.php'], true)) return $plain;
     if (str_ends_with($path, '_dl.php')) return $plain;
-    // A browser says how a request was made. Anything but a navigation (a
-    // fetch, an image, a script) is not a page to come back to.
-    $mode = (string)($_SERVER['HTTP_SEC_FETCH_MODE'] ?? '');
-    if ($mode !== '' && $mode !== 'navigate') return $plain;
-    if (strcasecmp((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? ''), 'XMLHttpRequest') === 0) return $plain;
+    if (request_made_by_script()) return $plain;
     return $plain . '?redirect=' . urlencode($uri);
+}
+
+/**
+ * True when this request was made by script (a fetch, an XMLHttpRequest, an
+ * image) and not by somebody navigating. A browser says how a request was
+ * made in Sec-Fetch-Mode; the older X-Requested-With is what the site's own
+ * scripts send. Such a request is not a page to come back to, and its caller
+ * expects an answer it can read, not the sign-in page.
+ */
+function request_made_by_script(): bool {
+    $mode = (string)($_SERVER['HTTP_SEC_FETCH_MODE'] ?? '');
+    if ($mode !== '' && $mode !== 'navigate') return true;
+    return strcasecmp((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? ''), 'XMLHttpRequest') === 0;
 }
 
 function require_login(): array {
@@ -786,8 +795,8 @@ function attempt_login(string $identifier, string $password): bool|string {
     }
 
     // MFA gate: when a second factor is enabled, password success is NOT a full
-    // login. Stash the pending user + method and defer to the challenge screen
-    // (mfa_challenge.php), which finalizes via complete_login() once the code or
+    // login. Stash the pending user + method and defer to the code step on
+    // login.php, which finalizes via complete_login() once the code or
     // a recovery code checks out. The "remember me" device-token path bypasses
     // this entirely (consume_remember_cookie sets user_id directly).
     if ((int)($row['mfa_enabled'] ?? 0) === 1) {
@@ -805,7 +814,7 @@ function attempt_login(string $identifier, string $password): bool|string {
  * Finalize a login once all factors have passed: regenerate the session,
  * mark the user logged in, bump last_login, and audit-log it. Shared by the
  * no-MFA password path (attempt_login) and the post-challenge path
- * (mfa_challenge.php). The caller is responsible for issuing a "remember me"
+ * (the code step on login.php). The caller is responsible for issuing a "remember me"
  * token if desired.
  */
 function complete_login(int $user_id): void {

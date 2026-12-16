@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.49.1] - 2026-12-16
+
+### Fixed
+
+- **Signing in from a comment box, the stats link or a used-up RSVP link takes you back to where you were.** 1.48.1 made every page that needs an account return you to it after you sign in, but a few places had their own signed-out check and still ended on the home page. The Stats link (`www/stats.php`, linked from the welcome post) now carries itself like the rest. A comment posted after the session had run out sent you to a bare sign-in page; `www/comment.php` now sends you to sign in carrying the post or event the form was on, so you land back on it (the comment itself has to be typed again: a form cannot be replayed). Deleting or editing a comment in that state only said "Request failed."; it now says you have been signed out and to reload and sign in (`www/event.php`). Two sign-in links carry their page as well: "Log in to leave a comment" under a post on a public home page (`www/_post_card.php`), and the sign-in offered when an RSVP link has been used too many times, which now opens that event (`www/rsvp.php`). The address a form names is checked as a local path twice, in `comment.php` and again on the sign-in page, so it cannot send anyone off the site. Nothing to do on an existing install.
+
 ## [v1.49.0] - 2026-12-15
 
 ### Added
