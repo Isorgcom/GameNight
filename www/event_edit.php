@@ -224,8 +224,15 @@ if ($eid > 0) {
 if ($eventInvitesRows) {
     $prefOwner = $eid > 0 ? (int)($event['created_by'] ?? 0) : (int)$current['id'];
     $hostPrefs = host_contact_prefs($db, $prefOwner);
+    // Guests whose number replied STOP to the site's texts (_sms_optout.php):
+    // the row's phone glyph says so. Worked out here, so no number is sent to
+    // the page for a guest with an account.
+    require_once __DIR__ . '/_sms_optout.php';
+    $stoppedNames = sms_optout_names_on_event($db, $eid > 0 ? $eid : (int)($copyId ?? 0));
     foreach ($eventInvitesRows as &$_ir) {
-        if (($_ir['pref'] ?? '') === '') $_ir['pref'] = $hostPrefs[strtolower(trim((string)$_ir['username']))] ?? '';
+        $_irName = strtolower(trim((string)$_ir['username']));
+        if (($_ir['pref'] ?? '') === '') $_ir['pref'] = $hostPrefs[$_irName] ?? '';
+        $_ir['stop'] = isset($stoppedNames[$_irName]) ? 1 : 0;
     }
     unset($_ir);
 }
@@ -338,6 +345,7 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
            smaller, so the pair differs in shape and not only in hue. */
         .inv-contact-ctl .inv-ci { color:#fff;background:#16a34a;font-size:.88rem;line-height:1;border-radius:4px;padding:.14rem .22rem; }
         .inv-contact-ctl .inv-ci-off { color:var(--fg-64748b, #64748b);background:none;font-size:.8rem;padding:.14rem .12rem; }
+        .inv-contact-ctl .inv-ci-stop { color:var(--fg-92400e, #92400e);background:var(--bg-fef3c7, #fef3c7); }
         .inv-contact-ctl .inv-off { font-size:.6rem;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:var(--fg-92400e, #92400e);background:var(--bg-fef3c7, #fef3c7);border-radius:3px;padding:.05rem .3rem; }
         .inv-contact-ctl .inv-na { font-size:.6rem;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:var(--fg-991b1b, #991b1b);background:var(--bg-fee2e2, #fee2e2);border-radius:3px;padding:.05rem .3rem; }
         .inv-capacity-divider { padding:.2rem .6rem;font-size:.68rem;font-weight:700;color:var(--fg-b45309, #b45309);background:var(--bg-fef3c7, #fef3c7);border-radius:4px;text-align:center;cursor:default;margin:.15rem 0; }
@@ -1071,7 +1079,9 @@ function onHideNonMembersChange() {
 // acct: '' for a typed-in guest, else '1' plus 'e' / 'p' when their account has
 // an email / a phone. A guest with an account is reached through it (v1.35.0):
 // the page is told only THAT they are reachable, never the address.
-function inviteUser(username, phone, email, rsvp, role, approvalStatus, pref, acct) {
+// stop: '1' when the guest's number replied STOP to the site's texts (known
+// only for guests already saved on this event).
+function inviteUser(username, phone, email, rsvp, role, approvalStatus, pref, acct, stop) {
     // Skip if already invited
     const existing = Array.from(document.querySelectorAll('#eInvitedList li[data-iname]'))
         .map(li => li.dataset.iname.toLowerCase());
@@ -1087,6 +1097,7 @@ function inviteUser(username, phone, email, rsvp, role, approvalStatus, pref, ac
     li.dataset.istatus  = approvalStatus || 'approved';
     li.dataset.ipref    = pref   || '';   // how they are notified: email / sms / whatsapp / both / none, or '' for the default rule
     li.dataset.iacct    = acct   || '';
+    li.dataset.istop    = stop ? '1' : '';
     li.setAttribute('role', 'option'); li.setAttribute('aria-selected', 'false'); li.tabIndex = -1;
 
     const nameSpan = document.createElement('span');
@@ -1102,8 +1113,8 @@ function inviteUser(username, phone, email, rsvp, role, approvalStatus, pref, ac
     contactCtl.type = 'button';
     contactCtl.className = 'inv-contact-ctl inv-col-contact';
     contactCtl.title = 'Click to edit email / phone';
-    contactCtl.setAttribute('aria-label', contactLabel(username, invEffEmail(li), invEffPhone(li), li.dataset.ipref));
-    contactCtl.innerHTML = invContactCtlInner(invEffEmail(li), invEffPhone(li), li.dataset.ipref);
+    contactCtl.setAttribute('aria-label', contactLabel(username, invEffEmail(li), invEffPhone(li), li.dataset.ipref, li.dataset.istop));
+    contactCtl.innerHTML = invContactCtlInner(invEffEmail(li), invEffPhone(li), li.dataset.ipref, li.dataset.istop);
     if (li.dataset.iacct) contactCtl.title = 'Has an account: invitations go to the email and phone on it';
     contactCtl.addEventListener('click', function(e) {
         e.stopPropagation();
@@ -1226,26 +1237,34 @@ function contactChannelWord(ch) {
 function invEsc(v) { return String(v).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 function invEffEmail(li) { return li.dataset.iemail || ((li.dataset.iacct || '').indexOf('e') >= 0 ? 'account' : ''); }
 function invEffPhone(li) { return li.dataset.iphone || ((li.dataset.iacct || '').indexOf('p') >= 0 ? 'account' : ''); }
-function invContactCtlInner(email, phone, pref) {
+// A number that replied STOP cannot be texted (WhatsApp is a separate channel
+// and is not affected): the channel is worked out as if the phone were not
+// there, the way send_notification() falls back to email, and the phone glyph
+// says why.
+function textsStopped(pref, hasP, stop) { return !!stop && hasP && String(pref || '').toLowerCase() !== 'whatsapp'; }
+function invContactCtlInner(email, phone, pref, stop) {
     var hasE = !!(email && String(email).trim());
     var hasP = !!(phone && String(phone).trim());
     if (!hasE && !hasP) return '<span class="inv-na">NA</span>';
-    var ch = contactChannels(pref, hasE, hasP);
+    var stopped = textsStopped(pref, hasP, stop);
+    var ch = contactChannels(pref, hasE, hasP && !stopped);
     var word = contactChannelWord(ch);
     var s = '';
     if (hasE) s += '<span class="inv-ci' + (ch.email ? '' : ' inv-ci-off') + '" title="' + (ch.email ? (ch.phone ? 'Email and text' : 'Notified by email') : 'Has email; ' + word) + '">&#9993;</span>';
-    if (hasP) s += '<span class="inv-ci' + (ch.phone ? '' : ' inv-ci-off') + '" title="' + (ch.phone ? (ch.email ? 'Email and text' : ch.whatsapp ? 'Notified by WhatsApp' : 'Notified by text') : 'Has phone; ' + word) + '">&#9742;</span>';
+    if (hasP && stopped) s += '<span class="inv-ci inv-ci-stop" title="Replied STOP: the site cannot text this number' + (hasE ? '' : ', and there is no email on file') + '">&#9742;</span>';
+    else if (hasP) s += '<span class="inv-ci' + (ch.phone ? '' : ' inv-ci-off') + '" title="' + (ch.phone ? (ch.email ? 'Email and text' : ch.whatsapp ? 'Notified by WhatsApp' : 'Notified by text') : 'Has phone; ' + word) + '">&#9742;</span>';
     if (ch.off) s += '<span class="inv-off" title="Opted out of notifications">off</span>';
     return s;
 }
 // The spoken name of a row's contact button: what is on file, and where the
 // notifications go, in words.
-function contactLabel(name, email, phone, pref) {
+function contactLabel(name, email, phone, pref, stop) {
     var hasE = !!(email && String(email).trim());
     var hasP = !!(phone && String(phone).trim());
     var what = hasE && hasP ? 'email and phone' : hasE ? 'email' : hasP ? 'phone' : 'none on file';
-    var word = contactChannelWord(contactChannels(pref, hasE, hasP));
-    return 'Contact for ' + name + ': ' + what + (word ? ', ' + word : '');
+    var stopped = textsStopped(pref, hasP, stop);
+    var word = contactChannelWord(contactChannels(pref, hasE, hasP && !stopped));
+    return 'Contact for ' + name + ': ' + what + (word ? ', ' + word : '') + (stopped ? ', replied STOP so texts are off' : '');
 }
 function customRowRemoved() { updateDividerLine(); updateDirty(); }
 var _contactEditLi = null;
@@ -1279,11 +1298,14 @@ document.getElementById('invContactModal').addEventListener('keydown', function 
 function saveContactEdit() {
     if (!_contactEditLi) { closeContactEdit(); return; }
     _contactEditLi.dataset.iemail = document.getElementById('invContactEmail').value.trim();
-    _contactEditLi.dataset.iphone = document.getElementById('invContactPhone').value.trim();
+    var newPhone = document.getElementById('invContactPhone').value.trim();
+    // "Replied STOP" belongs to the number, not the guest: a different number starts clean.
+    if (newPhone.replace(/\D/g, '') !== (_contactEditLi.dataset.iphone || '').replace(/\D/g, '')) _contactEditLi.dataset.istop = '';
+    _contactEditLi.dataset.iphone = newPhone;
     var ctl = _contactEditLi.querySelector('.inv-contact-ctl');
     if (ctl) {
-        ctl.innerHTML = invContactCtlInner(_contactEditLi.dataset.iemail, _contactEditLi.dataset.iphone, _contactEditLi.dataset.ipref);
-        ctl.setAttribute('aria-label', contactLabel(_contactEditLi.dataset.iname, _contactEditLi.dataset.iemail, _contactEditLi.dataset.iphone, _contactEditLi.dataset.ipref));
+        ctl.innerHTML = invContactCtlInner(_contactEditLi.dataset.iemail, _contactEditLi.dataset.iphone, _contactEditLi.dataset.ipref, _contactEditLi.dataset.istop);
+        ctl.setAttribute('aria-label', contactLabel(_contactEditLi.dataset.iname, _contactEditLi.dataset.iemail, _contactEditLi.dataset.iphone, _contactEditLi.dataset.ipref, _contactEditLi.dataset.istop));
     }
     closeContactEdit();
     updateDirty();
@@ -2171,7 +2193,7 @@ function regenWalkinFromEdit() {
     document.getElementById('eInvitedList').innerHTML = '';
     EVENT_INVITES.forEach(function(inv) {
         inviteUser(inv.username, inv.phone || '', inv.email || '', inv.rsvp || '', inv.event_role || 'invitee', inv.approval_status || 'approved', inv.pref || '',
-            +inv.acct ? ('1' + (+inv.acct_email ? 'e' : '') + (+inv.acct_phone ? 'p' : '')) : '');
+            +inv.acct ? ('1' + (+inv.acct_email ? 'e' : '') + (+inv.acct_phone ? 'p' : '')) : '', +inv.stop ? '1' : '');
     });
     syncInviteState();
     filterAllUsers('');

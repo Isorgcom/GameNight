@@ -1746,6 +1746,18 @@ function send_notification(string $username, string $email, string $phone, strin
     $doSms      = in_array($preferred_contact, ['sms',   'both'], true) && $phone !== '';
     $doWhatsApp = in_array($preferred_contact, ['whatsapp'], true) && $phone !== '';
 
+    // A number that replied STOP is not texted (_sms_optout.php). With an
+    // email on file the message goes there instead, so the invitation or the
+    // reminder still arrives. With none, the text is still handed to
+    // send_sms(), which holds it back and leaves the reason in the send log.
+    if ($doSms && $email !== '') {
+        require_once __DIR__ . '/sms.php';
+        if (sms_optout_is_stopped($phone)) {
+            $doSms   = false;
+            $doEmail = true;
+        }
+    }
+
     $errors = [];
     if ($doEmail) {
         require_once __DIR__ . '/mail.php';

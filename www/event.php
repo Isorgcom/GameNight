@@ -1124,6 +1124,7 @@ async function editComment(id) {
 .modal{background:var(--bg-ffffff, #ffffff);border-radius:14px;padding:1.1rem 1.25rem;max-width:640px;width:100%;box-shadow:0 20px 50px rgba(0,0,0,.25)}
 .inv-rsvp-sel{padding:.2rem .35rem;border:1px solid var(--bd-cbd5e1, #cbd5e1);border-radius:5px;font-size:.78rem;background:var(--bg-ffffff, #ffffff)}
 .inv-nocontact-tag{font-size:.65rem;font-weight:700;color:var(--fg-991b1b, #991b1b);background:var(--bg-fef2f2, #fef2f2);border:1px solid var(--bd-fecaca, #fecaca);border-radius:4px;padding:.05rem .3rem}
+.inv-stopped-tag{font-size:.65rem;font-weight:700;color:var(--fg-92400e, #92400e);background:var(--bg-fffbeb, #fffbeb);border:1px solid var(--bd-fde68a, #fde68a);border-radius:4px;padding:.05rem .3rem;cursor:help;white-space:nowrap}
 .rsvp-yes{color:var(--fg-16a34a, #16a34a);font-weight:700;font-size:.78rem}.rsvp-no{color:var(--fg-dc2626, #dc2626);font-weight:700;font-size:.78rem}.rsvp-maybe{color:var(--fg-d97706, #d97706);font-weight:700;font-size:.78rem}
 </style>
 <div class="modal-overlay" id="eventMsgModal" data-act-self="closeEventMsgModal">
@@ -1226,6 +1227,12 @@ function renderInvPanel() {
         if (noContact.length) {
             ih += '<div style="background:var(--bg-fef2f2, #fef2f2);border:1px solid var(--bd-fecaca, #fecaca);border-radius:8px;padding:.5rem .7rem;margin-bottom:.7rem;font-size:.78rem;color:var(--fg-991b1b, #991b1b);line-height:1.45">&#9888; ' + noContact.length + ' ' + (noContact.length===1?'invitee has':'invitees have') + ' no email or phone and can’t be notified. Edit the event to add a contact for them.</div>';
         }
+        // Guests who replied STOP to the site's texts and have no email to
+        // fall back on: nothing the site sends reaches them (v1.50.0).
+        var stoppedNoMail = approved.filter(function(i){ return i.texts_stopped && !i.can_email; });
+        if (stoppedNoMail.length) {
+            ih += '<div style="background:var(--bg-fffbeb, #fffbeb);border:1px solid var(--bd-fde68a, #fde68a);border-radius:8px;padding:.5rem .7rem;margin-bottom:.7rem;font-size:.78rem;color:var(--fg-92400e, #92400e);line-height:1.45">&#9888; ' + stoppedNoMail.length + ' ' + (stoppedNoMail.length===1?'guest has':'guests have') + ' replied STOP to texts and ' + (stoppedNoMail.length===1?'has':'have') + ' no email on file, so the site cannot reach them. Edit the event to add an email, or let them know yourself.</div>';
+        }
         var nonresp = approved.filter(function(i){ return i.sent && !i.rsvp && !i.no_contact; });
         if (nonresp.length) {
             ih += '<div style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;background:var(--bg-f8fafc, #f8fafc);border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:8px;padding:.55rem .7rem;margin-bottom:.7rem">'
@@ -1253,7 +1260,10 @@ function renderInvPanel() {
     function invRow(inv) {
         ih += '<div style="font-size:.875rem;color:var(--fg-334155, #334155);display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">' + rsvpSel(inv)
             + '<span style="flex:1;min-width:0">' + escH(inv.username) + knownTag(inv.username) + viaTag(inv)
-            + (inv.no_contact ? ' <span class="inv-nocontact-tag" title="No email or phone on file">no contact</span>' : '') + '</span>';
+            + (inv.no_contact ? ' <span class="inv-nocontact-tag" title="No email or phone on file">no contact</span>' : '')
+            + (inv.texts_stopped ? ' <span class="inv-stopped-tag" title="' + (inv.can_email
+                ? 'Replied STOP, so the site cannot text them. Their invitations and reminders go by email instead.'
+                : 'Replied STOP, so the site cannot text them, and there is no email on file. They can text START to get texts again.') + '">texts stopped</span>' : '') + '</span>';
         if (inv.delivery === 'failed') {
             ih += '<span title="' + escH(inv.delivery_error || 'Delivery failed') + '" style="font-size:.68rem;font-weight:700;color:var(--fg-dc2626, #dc2626);background:var(--bg-fef2f2, #fef2f2);border:1px solid var(--bd-fecaca, #fecaca);border-radius:5px;padding:.1rem .4rem;cursor:help">&#10007; failed</span>';
         } else if (inv.delivery === 'sending') {
@@ -1261,7 +1271,7 @@ function renderInvPanel() {
         } else if (inv.delivery === 'delivered') {
             ih += '<span title="Handed to the provider successfully" style="font-size:.68rem;font-weight:700;color:var(--fg-166534, #166534);background:var(--bg-f0fdf4, #f0fdf4);border:1px solid var(--bd-bbf7d0, #bbf7d0);border-radius:5px;padding:.1rem .4rem">&#10003;</span>';
         }
-        if (NOTIFS_ON && (!inv.rsvp || inv.delivery === 'failed')) {
+        if (NOTIFS_ON && (!inv.rsvp || inv.delivery === 'failed') && !(inv.texts_stopped && !inv.can_email)) {
             var lbl = inv.delivery === 'failed' ? 'Retry' : (inv.sent ? 'Resend' : 'Send');
             ih += '<button type="button" class="btn-resend-inv" data-username="' + escH(inv.username) + '" title="' + lbl + ' invite SMS/email" style="font-size:.7rem;padding:.15rem .5rem;border-radius:5px;border:1px solid var(--bd-cbd5e1, #cbd5e1);background:var(--bg-ffffff, #ffffff);color:var(--fg-475569, #475569);font-weight:600;cursor:pointer">' + lbl + '</button>';
         }

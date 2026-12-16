@@ -601,7 +601,7 @@ function _notify_category(string $type): string {
         'event_comment'                                              => 'comments',
         'waitlist_promoted', 'rsvp_deadline_demoted', 'poker_approved', 'joined_event' => 'status',
         'event_message', 'event_poll', 'sms_reply'                   => 'messages',
-        'rsvp_to_creator'                                            => 'rsvp_replies',
+        'rsvp_to_creator', 'sms_optout'                              => 'rsvp_replies',
         'dm'                                                         => 'dms',
         'ticket_reply', 'ticket_admin'                               => 'tickets',
         'security_alert'                                             => 'security',

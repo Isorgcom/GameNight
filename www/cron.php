@@ -160,6 +160,18 @@ if ($notifications_on && !$drain_paused) {
     }
 }
 
+// ── 2e. Guests who replied STOP, and whose hosts were not told ───────────────
+// A host is told by the request that learns of the stop, once it has finished
+// its own work (sms_optout_flush() in _sms_optout.php). This catches a request
+// that died before it got that far.
+try {
+    require_once __DIR__ . '/sms.php';
+    $optout_told = sms_optout_tell_hosts_pending($db);
+    if ($optout_told > 0) echo "Text opt-outs: $optout_told host notice(s) sent.\n";
+} catch (\Throwable $e) {
+    error_log('cron text opt-out notices failed: ' . $e->getMessage());
+}
+
 // ── 3. RSVP deadline processor: demote non-responders, promote waitlisters ─────
 $deadline_processed = 0;
 $now_local = new DateTime('now', $local_tz);
