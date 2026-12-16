@@ -217,9 +217,16 @@ if ($cast_sender) csp_allow_cast_sdk();
 <button type="button" id="tbFsBtn" data-tb="fullscreen" title="Fullscreen" aria-label="Fullscreen">&#9974;</button>
 <?php /* Speaker toggle: trigger sounds and announcements obey it. A key-opened
          screen is someone's phone and starts muted; the choice persists per
-         display. Fades with the tray like the fullscreen button. */ ?>
-<button type="button" id="tbSndBtn" title="Sounds on/off" aria-label="Sounds on or off">&#128266;</button>
-<div id="tbFsHint" hidden></div>
+         display. Fades with the tray like the fullscreen button. Its icon,
+         label and pressed state are set by tbSyncSound() (timer_display.js),
+         which also turns it amber when sound is on and cannot be heard. */ ?>
+<button type="button" id="tbSndBtn" title="Sound on or off" aria-label="Sound on or off" aria-pressed="true">&#128266;</button>
+<div id="tbFsHint" role="status" hidden></div>
+<?php /* Shown while sound is on and the browser has not let it start: a page
+         may play only after a press on it, and a TV or a propped-up tablet
+         may never get one. Any press anywhere clears it; it is a button so a
+         remote or a keyboard can reach it. */ ?>
+<button type="button" id="tbSndBanner" hidden></button>
 <?php if ($cast_sender): ?>
 <?php /* Shown by pk-cast.js only once the Cast SDK reports a device nearby,
          so browsers without Cast (Safari, Firefox, iOS) never see it. */ ?>

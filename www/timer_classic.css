@@ -1225,3 +1225,14 @@
             background: #1e3a8a; box-shadow: 0 4px 14px rgba(0,0,0,0.5); opacity: 0.95;
         }
         body.layout-edit .timer-positioned[data-ghost-selected="1"] { opacity: 0.45; }
+
+/* "Press for sound": sound is on and the browser is waiting for a press on the
+   page before it will play anything (timer_classic.js, syncSoundLock). Amber is
+   the site's warning colour; sized against the screen so a TV can be read from
+   across the room. */
+#soundLockBanner { position: fixed; left: 50%; bottom: max(5.5rem, calc(env(safe-area-inset-bottom) + 5rem)); transform: translateX(-50%);
+                   z-index: 9000; max-width: min(92vw, calc(100vw - 4rem)); padding: .7em 1.2em; border: 1px solid #f59e0b; border-radius: 10px;
+                   background: rgba(15,23,42,.94); color: #fbbf24; font: 600 clamp(.95rem, 2.6vh, 2rem)/1.35 system-ui, sans-serif;
+                   text-align: center; cursor: pointer; box-shadow: 0 8px 30px rgba(0,0,0,.45); }
+#soundLockBanner[hidden] { display: none; }
+#soundLockBanner:focus-visible { outline: 2px solid #60a5fa; outline-offset: 3px; }

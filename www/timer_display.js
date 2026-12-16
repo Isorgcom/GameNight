@@ -799,21 +799,67 @@ var TB_PRESET_NAMES = {
     tick: 'Tick tick', pulse: 'Heartbeat', chirp: 'Chirp', gentle: 'Gentle tone'
 };
 
-var tbAudioCtx = null, tbAudioUnlocked = false;
+var tbAudioCtx = null;
+// Chrome, an iPhone and an iPad all refuse speechSynthesis.speak() until one
+// call has been made from inside a press.
+var tbSpeechUnlocked = false;
+function tbAudioRunning() { return !!(tbAudioCtx && tbAudioCtx.state === 'running'); }
+function tbEnsureCtx() {
+    if (!tbAudioCtx) {
+        tbAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        // The banner and the speaker button follow the context's real state:
+        // an iPad interrupts it when the browser goes to the background, and
+        // a TV's may never start at all.
+        try { tbAudioCtx.addEventListener('statechange', function () { tbSyncSound(); }); } catch (e) {}
+    }
+    return tbAudioCtx;
+}
+/* A browser lets a page make sound only after a press on it (a tap, a click,
+ * OK on a remote). This runs on EVERY press until the context is really
+ * running. It used to latch after the first one whether or not that worked,
+ * and a first touch that was a swipe, which does not count as a press, left
+ * the screen silent until it was reloaded. A screen with its speaker button
+ * off never touches audio at all. */
 function tbUnlockAudio() {
-    if (tbAudioUnlocked) return;
+    if (!soundOn) return;
     try {
-        if (!tbAudioCtx) tbAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        if (tbAudioCtx.state === 'suspended') tbAudioCtx.resume();
-        var buf = tbAudioCtx.createBuffer(1, 1, 22050);
-        var src = tbAudioCtx.createBufferSource();
-        src.buffer = buf; src.connect(tbAudioCtx.destination); src.start(0);
-        tbAudioUnlocked = true;
-        if (typeof hideSoundBanner === 'function') hideSoundBanner();
+        var ctx = tbEnsureCtx();
+        if (ctx.state !== 'running') {
+            var p = ctx.resume();
+            if (p && typeof p.then === 'function') p.then(function () { tbSyncSound(); }).catch(function () {});
+            // One silent sample: an older iPhone or iPad starts the context
+            // only when something is played inside the press.
+            var buf = ctx.createBuffer(1, 1, 22050);
+            var src = ctx.createBufferSource();
+            src.buffer = buf; src.connect(ctx.destination); src.start(0);
+        }
     } catch (e) {}
+    if (!tbSpeechUnlocked && tbLayoutSoundActions('announce') && typeof speechSynthesis !== 'undefined') {
+        try {
+            var u = new SpeechSynthesisUtterance(' ');
+            u.volume = 0;
+            speechSynthesis.speak(u);
+            tbSpeechUnlocked = true;
+        } catch (e) {}
+    }
+    tbSyncSound();
 }
 document.addEventListener('click', tbUnlockAudio, true);
 document.addEventListener('touchend', tbUnlockAudio, true);
+// OK on a TV remote arrives as a key, and a TV may have no pointer at all.
+document.addEventListener('keydown', tbUnlockAudio, true);
+// Sent to a TV, this page sits in tv.php's frame and the press may land on
+// that outer page instead; it passes the news on. Same origin only.
+window.addEventListener('message', function (e) {
+    if (e.origin === location.origin && e.data === 'gn-tv-press') tbUnlockAudio();
+});
+// An iPad stops the context when the browser leaves the screen. Coming back,
+// ask for it again; where that needs a press, the banner returns to say so.
+document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState !== 'visible' || !tbAudioCtx || !soundOn) return;
+    try { if (tbAudioCtx.state !== 'running') tbAudioCtx.resume().then(function () { tbSyncSound(); }).catch(function () {}); } catch (e) {}
+    tbSyncSound();
+});
 
 function safeSoundSrc(v) {
     return (typeof v === 'string' && /^\/uploads\/timer_sounds\/[A-Za-z0-9._-]{1,160}$/.test(v)) ? v : null;
@@ -834,6 +880,85 @@ var soundOn = (function () {
 })();
 
 var soundHook = null;   // QA observation point — set via TBPreview, embed only
+
+/* How many of the showing layout's trigger actions make a noise (a sound or a
+ * spoken announcement), or only those of one kind. A layout with none is
+ * silent on every screen however the speaker button is set. */
+function tbLayoutSoundActions(kind) {
+    var n = 0, t = (typeof CURRENT_LAYOUT !== 'undefined' && CURRENT_LAYOUT && CURRENT_LAYOUT.triggers) || [];
+    for (var i = 0; i < t.length; i++) {
+        var d = (t[i] && t[i].do) || [];
+        for (var k = 0; k < d.length; k++) {
+            if (!d[k] || typeof d[k] !== 'object') continue;
+            if (kind ? d[k][kind] : (d[k].sound || d[k].announce)) n++;
+        }
+    }
+    return n;
+}
+/* What this screen can be heard doing; the speaker button and the banner both
+ * show it:
+ *   off     the speaker button is off
+ *   none    sound is on and the layout has nothing to play
+ *   locked  sound is on and the browser has not let it start: no press yet
+ *   on      sound is on and can be heard */
+function tbSoundStatus() {
+    if (!soundOn) return 'off';
+    if (!tbLayoutSoundActions()) return 'none';
+    if (soundHook || (typeof TB_EMBED !== 'undefined' && TB_EMBED)) return 'on';
+    return tbAudioRunning() ? 'on' : 'locked';
+}
+var TB_IS_TV = (typeof TB_TV !== 'undefined' && TB_TV) || (typeof TB_CAST !== 'undefined' && TB_CAST) ||
+    /SMART-TV|SmartTV|Tizen|Web0S|NetCast|BRAVIA|VIDAA|GoogleTV|Android TV|\bAFT[A-Z0-9]+\b/.test(navigator.userAgent || '');
+function tbUnlockWording() {
+    if (TB_IS_TV) return 'Press OK on the remote to turn sound on';
+    if (('ontouchstart' in window) || navigator.maxTouchPoints) return 'Tap anywhere to turn sound on';
+    return 'Click anywhere to turn sound on';
+}
+var TB_SND_LABELS = {
+    off:    'Sound is off. Press to turn it on.',
+    none:   'Sound is on, but this layout has no sounds in it.',
+    locked: 'Sound is on, but this screen needs a press before it can play.',
+    on:     'Sound is on. Press to turn it off.'
+};
+var tbSndBannerTimer = null;
+function tbSyncSound() {
+    var st = tbSoundStatus();
+    var btn = document.getElementById('tbSndBtn');
+    if (btn) {
+        btn.classList.toggle('tb-snd-off', st === 'off');
+        btn.classList.toggle('tb-snd-warn', st === 'none' || st === 'locked');
+        btn.textContent = st === 'off' ? '🔇' : '🔊';   // muted / loud speaker
+        btn.setAttribute('aria-pressed', soundOn ? 'true' : 'false');
+        btn.setAttribute('aria-label', TB_SND_LABELS[st]);
+        btn.title = TB_SND_LABELS[st];
+        btn.dataset.snd = st;
+    }
+    var ban = document.getElementById('tbSndBanner');
+    if (!ban) return;
+    if (st !== 'locked') {
+        if (tbSndBannerTimer) { clearTimeout(tbSndBannerTimer); tbSndBannerTimer = null; }
+        ban.hidden = true;
+        return;
+    }
+    if (!ban.hidden || tbSndBannerTimer) return;
+    // A context that is allowed to start still reports "suspended" for a
+    // moment after it is made; wait that out so the banner never flickers.
+    tbSndBannerTimer = setTimeout(function () {
+        tbSndBannerTimer = null;
+        if (tbSoundStatus() !== 'locked') return;
+        ban.textContent = tbUnlockWording();
+        ban.hidden = false;
+    }, 900);
+}
+/* Ask the browser, once a layout that makes sound is showing, whether it will
+ * let this screen play: make the context now and read its state, so the banner
+ * goes up only where sound is really blocked. */
+function tbProbeSound() {
+    if (!soundOn || soundHook || !tbLayoutSoundActions()) { tbSyncSound(); return; }
+    if (typeof TB_EMBED !== 'undefined' && TB_EMBED) { tbSyncSound(); return; }
+    try { tbEnsureCtx(); } catch (e) {}
+    tbSyncSound();
+}
 // Editor preview only: pretend to be this device class ('mobile'/'tablet'/
 // 'desktop', null = honest detection). Set via TBPreview.device().
 var deviceOverride = null;
@@ -1009,40 +1134,81 @@ function tbPlaySoundNow(val) {
     // placed earlier would report the sound as instant and hide the very
     // ordering this feature exists to create.
     if (soundHook) { soundHook(val); return; }   // heard, not played
+    var ctx;
+    try { ctx = tbEnsureCtx(); } catch (e) { return; }
     if (val.indexOf('preset:') === 0) {
         var segs = TB_PRESETS[val.slice(7)];
         if (!segs) return;
-        try {
-            if (!tbAudioCtx) tbAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
-            if (tbAudioCtx.state === 'suspended') tbAudioCtx.resume();
-            var t = tbAudioCtx.currentTime;
-            segs.forEach(function (sg) {
-                var o = tbAudioCtx.createOscillator(), g = tbAudioCtx.createGain();
-                o.type = sg[0]; o.frequency.setValueAtTime(sg[1], t + sg[3]);
-                if (sg[2]) o.frequency.linearRampToValueAtTime(sg[2], t + sg[3] + sg[4]);
-                if (sg[6] === 2) {
-                    g.gain.setValueAtTime(0, t + sg[3]);
-                    g.gain.linearRampToValueAtTime(sg[5], t + sg[3] + 0.1);
-                    g.gain.linearRampToValueAtTime(0, t + sg[3] + sg[4]);
-                } else if (sg[6] === 1) {
-                    g.gain.setValueAtTime(sg[5], t + sg[3]);
-                    g.gain.linearRampToValueAtTime(0, t + sg[3] + sg[4]);
-                } else {
-                    g.gain.value = sg[5];
-                }
-                o.connect(g); g.connect(tbAudioCtx.destination);
-                o.start(t + sg[3]); o.stop(t + sg[3] + sg[4] + 0.02);
-            });
-        } catch (e) {}
+        tbWhenRunning(ctx, function () { tbScheduleSegs(ctx, segs); });
         return;
     }
     var src = safeSoundSrc(val);
     if (!src) return;
+    tbWhenRunning(ctx, function () { tbPlayFile(ctx, src); });
+}
+
+/* Play only on a context that is really running. Tones scheduled on a
+ * suspended one sit on its frozen clock and then all play together, late, at
+ * the first press: three level changes on a silent screen became three chimes
+ * at once. So a sound that cannot start within a moment is dropped, and the
+ * banner says why the screen is quiet. */
+function tbWhenRunning(ctx, play) {
+    if (ctx.state === 'running') { play(); return; }
+    var asked = Date.now(), p = null;
+    try { p = ctx.resume(); } catch (e) {}
+    if (p && typeof p.then === 'function') {
+        p.then(function () {
+            if (ctx.state === 'running' && Date.now() - asked < 1500) play();
+            tbSyncSound();
+        }).catch(function () {});
+    }
+    tbSyncSound();
+}
+
+function tbScheduleSegs(ctx, segs) {
     try {
-        var a = new Audio(src);
-        a.volume = 0.8;
-        a.play().catch(function () {});
+        var t = ctx.currentTime;
+        segs.forEach(function (sg) {
+            var o = ctx.createOscillator(), g = ctx.createGain();
+            o.type = sg[0]; o.frequency.setValueAtTime(sg[1], t + sg[3]);
+            if (sg[2]) o.frequency.linearRampToValueAtTime(sg[2], t + sg[3] + sg[4]);
+            if (sg[6] === 2) {
+                g.gain.setValueAtTime(0, t + sg[3]);
+                g.gain.linearRampToValueAtTime(sg[5], t + sg[3] + 0.1);
+                g.gain.linearRampToValueAtTime(0, t + sg[3] + sg[4]);
+            } else if (sg[6] === 1) {
+                g.gain.setValueAtTime(sg[5], t + sg[3]);
+                g.gain.linearRampToValueAtTime(0, t + sg[3] + sg[4]);
+            } else {
+                g.gain.value = sg[5];
+            }
+            o.connect(g); g.connect(ctx.destination);
+            o.start(t + sg[3]); o.stop(t + sg[3] + sg[4] + 0.02);
+        });
     } catch (e) {}
+}
+
+/* An uploaded sound goes through the same context as the presets. An <audio>
+ * element started from a timer is refused on an iPhone or iPad however many
+ * times the screen has been tapped; a running context is not. The element is
+ * the fallback for a file the context cannot decode. */
+var tbFileBuffers = {};
+function tbPlayFile(ctx, src) {
+    function start(buf) {
+        try {
+            var n = ctx.createBufferSource(), g = ctx.createGain();
+            n.buffer = buf; g.gain.value = 0.8;
+            n.connect(g); g.connect(ctx.destination); n.start(0);
+        } catch (e) {}
+    }
+    if (tbFileBuffers[src]) { start(tbFileBuffers[src]); return; }
+    fetch(src)
+        .then(function (r) { if (!r.ok) throw new Error('missing'); return r.arrayBuffer(); })
+        .then(function (ab) { return new Promise(function (res, rej) { ctx.decodeAudioData(ab, res, rej); }); })
+        .then(function (buf) { tbFileBuffers[src] = buf; start(buf); })
+        .catch(function () {
+            try { var a = new Audio(src); a.volume = 0.8; a.play().catch(function () {}); } catch (e) {}
+        });
 }
 
 /* ── Triggers: fire when a condition BECOMES true ─────────────────────────
@@ -2610,6 +2776,7 @@ function renderLayoutObj(layout) {
     // the new layout's screen list.
     if (takeoverTimer) { clearTimeout(takeoverTimer); takeoverTimer = null; forceScreen = null; }
     resetTriggers();
+    tbProbeSound();
     buildScreen(pickScreen());
 }
 
@@ -3686,6 +3853,40 @@ if (fsBtn) {
     if (inStandalone()) fsBtn.remove();
     else fsBtn.addEventListener('click', function (e) { e.stopPropagation(); toggleFullscreen(); });
 }
+
+/* A short line in the middle of the screen's foot, gone after a few seconds.
+ * Shares the fullscreen hint's box, so the two never overlap. */
+function tbToast(text) {
+    if (!fsHint) return;
+    fsHint.textContent = text;
+    fsHint.hidden = false;
+    clearTimeout(fsHint._t);
+    fsHint._t = setTimeout(function () { if (fsHint) fsHint.hidden = true; }, 4000);
+}
+/* The speaker button. It was drawn and wired to nothing from the day the
+ * layout engine shipped (v0.2089): a screen opened from the QR code starts
+ * with sound off and could not be given it, and no screen could be silenced. Turning it on plays two beeps at once,
+ * which is also the test that this screen can be heard at all. */
+var sndBtn = document.getElementById('tbSndBtn');
+if (sndBtn) {
+    sndBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        soundOn = !soundOn;
+        try { localStorage.setItem('tb_sound_on', soundOn ? '1' : '0'); } catch (err) {}
+        if (soundOn) {
+            tbUnlockAudio();                    // this press is the one the browser wants
+            tbPlaySoundNow('preset:double');
+            tbToast(tbLayoutSoundActions() ? 'Sound on' : 'Sound on. This layout has no sounds in it, so nothing will play during the game.');
+        } else {
+            try { if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel(); } catch (err) {}
+            tbToast('Sound off');
+        }
+        tbSyncSound();
+    });
+    tbSyncSound();
+}
+var sndBanner = document.getElementById('tbSndBanner');
+if (sndBanner) sndBanner.addEventListener('click', function () { tbUnlockAudio(); });
 
 // Auto-hide: the tray is solid while active, then fades fully out after a few
 // seconds of no interaction. Any pointer move, tap or key brings it back.

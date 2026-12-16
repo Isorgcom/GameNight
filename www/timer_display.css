@@ -87,6 +87,12 @@ body.tb-letterbox { background: #000; }
 #tbSndBtn:hover { opacity: 1; }
 #tbSndBtn.tb-idle { opacity: 0; pointer-events: none; }
 #tbSndBtn.tb-snd-off { color: #64748b; }
+/* Sound is on and nothing can be heard: the browser is waiting for a press,
+   or the layout has no sounds in it. Amber is the site's warning colour, and
+   this state does not fade with the tray: it is the only sign on the screen. */
+#tbSndBtn.tb-snd-warn { color: #fbbf24; box-shadow: 0 0 0 2px #f59e0b; }   /* the ring: a colour emoji ignores `color` */
+#tbSndBtn.tb-snd-warn[data-snd="locked"], #tbSndBtn.tb-snd-warn[data-snd="locked"].tb-idle { opacity: .9; pointer-events: auto; }
+#tbSndBtn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; opacity: 1; }
 /* Cast: third in the corner stack. No display rule of its own, so the hidden
    attribute keeps it out until pk-cast.js finds a device. Lit while casting. */
 #tbCastBtn { position: fixed; right: max(1rem, env(safe-area-inset-right)); bottom: calc(max(1rem, env(safe-area-inset-bottom)) + 112px);
@@ -107,10 +113,17 @@ body.tb-letterbox { background: #000; }
     100% { box-shadow: inset 0 0 0 0 rgba(245,158,11,0); }
 }
 
-#tbSndBanner { position: fixed; left: 50%; bottom: max(4.5rem, env(safe-area-inset-bottom)); transform: translateX(-50%);
-               z-index: 41; padding: .7rem 1.1rem; border-radius: 10px;
-               background: rgba(15,23,42,.92); color: #fbbf24; font: 600 .95rem/1.4 system-ui, sans-serif;
-               box-shadow: 0 8px 30px rgba(0,0,0,.45); }
+/* "Tap anywhere to turn sound on". Sized against the screen's height so it can
+   be read from a chair across the room on a TV. Just above the control tray,
+   in the fullscreen hint's place: the two never show together, since the press
+   that brings up a hint is the press this banner is waiting for. Kept clear of
+   the corner buttons on a phone. */
+#tbSndBanner { position: fixed; left: 50%; bottom: max(4.6rem, calc(env(safe-area-inset-bottom) + 4.2rem)); transform: translateX(-50%);
+               z-index: 42; max-width: min(92vw, calc(100vw - 8rem)); padding: .7em 1.2em; border: 1px solid #f59e0b; border-radius: 10px;
+               background: rgba(15,23,42,.94); color: #fbbf24; font: 600 clamp(.95rem, 2.6vh, 2rem)/1.35 system-ui, sans-serif;
+               text-align: center; cursor: pointer; box-shadow: 0 8px 30px rgba(0,0,0,.45); }
+#tbSndBanner[hidden] { display: none; }
+#tbSndBanner:focus-visible { outline: 2px solid #60a5fa; outline-offset: 3px; }
 
 /* The iOS answer, shown only where the API does not exist. Plain instructions
    beat a button that silently does nothing. */
