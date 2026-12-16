@@ -745,6 +745,7 @@ function toggleSound() {
     soundEnabled = !soundEnabled;
     var btn = document.getElementById('btnSound');
     if (btn) { btn.innerHTML = (soundEnabled ? '&#128276;' : '&#128263;') + '<span class="tray-label">Sound</span>'; btn.title = soundEnabled ? 'Sound on' : 'Sound off'; }
+    if (soundEnabled) unlockAudio(); else syncSoundLock();
 }
 
 function goFullscreen() {
@@ -857,42 +858,138 @@ document.addEventListener('visibilitychange', function() {
 });
 
 // ─── §7.8  Sound alert ──────────────────────────────────────────
-// Unlock audio on first user interaction (required by iOS/Android)
-var audioUnlocked = false;
+// A browser lets a page make sound only after a press on it (a tap, a click,
+// OK on a remote). The unlock runs on EVERY press until the context is really
+// running: it used to latch after the first one whether or not that worked,
+// and a first touch that was a swipe left the screen silent until a reload.
+function audioRunning() { return !!(audioCtx && audioCtx.state === 'running'); }
 function unlockAudio() {
-    if (audioUnlocked) return;
     try {
-        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        if (audioCtx.state === 'suspended') audioCtx.resume();
-        // Play a silent buffer to unlock
-        var buf = audioCtx.createBuffer(1, 1, 22050);
-        var src = audioCtx.createBufferSource();
-        src.buffer = buf;
-        src.connect(audioCtx.destination);
-        src.start(0);
-        audioUnlocked = true;
+        var ctx = ensureAudioCtx();
+        if (ctx.state !== 'running') {
+            // One silent sample: an older iPhone or iPad starts the context
+            // only when something is played inside the press.
+            var buf = ctx.createBuffer(1, 1, 22050);
+            var src = ctx.createBufferSource();
+            src.buffer = buf;
+            src.connect(ctx.destination);
+            src.start(0);
+        }
     } catch(e) {}
+    syncSoundLock();
 }
 document.addEventListener('click', unlockAudio, true);
 document.addEventListener('touchend', unlockAudio, true);
+document.addEventListener('keydown', unlockAudio, true);   // OK on a TV remote
+// Sent to a TV this page sits in tv.php's frame, and a press may land on that
+// outer page; it passes the news on. Same origin only.
+window.addEventListener('message', function (e) {
+    if (e.origin === location.origin && e.data === 'gn-tv-press') unlockAudio();
+});
+document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && audioCtx) { try { ensureAudioCtx(); } catch (e) {} syncSoundLock(); }
+});
 
 function ensureAudioCtx() {
-    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    if (audioCtx.state === 'suspended') audioCtx.resume();
+    if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        try { audioCtx.addEventListener('statechange', function () { syncSoundLock(); }); } catch (e) {}
+    }
+    if (audioCtx.state !== 'running') {
+        try { var p = audioCtx.resume(); if (p && typeof p.then === 'function') p.then(function () { syncSoundLock(); }).catch(function () {}); } catch (e) {}
+    }
     return audioCtx;
 }
 
+// Run fn only on a context that is really running. Tones scheduled on a
+// suspended one sit on its frozen clock and then all play together, late, at
+// the first press. A sound that cannot start within a moment is dropped, and
+// the banner says why the screen is quiet.
+function whenAudioRuns(fn) {
+    var ctx;
+    try { ctx = ensureAudioCtx(); } catch (e) { return; }
+    if (ctx.state === 'running') { fn(); return; }
+    var asked = Date.now(), p = null;
+    try { p = ctx.resume(); } catch (e) {}
+    if (p && typeof p.then === 'function') {
+        p.then(function () { if (ctx.state === 'running' && Date.now() - asked < 1500) fn(); syncSoundLock(); }).catch(function () {});
+    }
+    syncSoundLock();
+}
+
+// "Press for sound": shown while sound is on and the browser has not let the
+// context start. Built here so the page's markup is untouched.
+var soundLockEl = null, soundLockTimer = null;
+// Not on a phone that opened the remote view from the QR code: there a tap
+// starts sound as it always has, and a banner would only nag a guest.
+function soundLockQuiet() {
+    return IS_REMOTE && IS_TOUCH_DEVICE && !(document.body && document.body.classList.contains('display-mode'));
+}
+function soundLocked() { return soundEnabled && !!audioCtx && audioCtx.state !== 'running' && !soundLockQuiet(); }
+function syncSoundLock() {
+    if (!soundLocked()) {
+        if (soundLockTimer) { clearTimeout(soundLockTimer); soundLockTimer = null; }
+        if (soundLockEl) soundLockEl.hidden = true;
+        return;
+    }
+    if ((soundLockEl && !soundLockEl.hidden) || soundLockTimer) return;
+    // A context that may start still reads "suspended" for a moment after it
+    // is made; wait that out so the banner never flickers.
+    soundLockTimer = setTimeout(function () {
+        soundLockTimer = null;
+        if (!soundLocked() || !document.body) return;
+        if (!soundLockEl) {
+            soundLockEl = document.createElement('button');
+            soundLockEl.type = 'button';
+            soundLockEl.id = 'soundLockBanner';
+            soundLockEl.addEventListener('click', unlockAudio);
+            document.body.appendChild(soundLockEl);
+        }
+        var tv = /[?&]tv=1(&|$)/.test(location.search) || /SMART-TV|SmartTV|Tizen|Web0S|NetCast|BRAVIA|VIDAA|GoogleTV|Android TV|\bAFT[A-Z0-9]+\b/.test(navigator.userAgent || '');
+        soundLockEl.textContent = tv ? 'Press OK on the remote to turn sound on'
+            : (IS_TOUCH_DEVICE ? 'Tap anywhere to turn sound on' : 'Click anywhere to turn sound on');
+        soundLockEl.hidden = false;
+    }, 900);
+}
+// Ask the browser now whether this screen may play, so the banner goes up
+// only where sound is really blocked.
+window.addEventListener('load', function () {
+    if (!soundEnabled || soundLockQuiet()) return;
+    try { ensureAudioCtx(); } catch (e) {}
+    syncSoundLock();
+});
+
+// An uploaded sound goes through the same context as the built-in ones: an
+// <audio> element started from a timer is refused on an iPhone or iPad however
+// often the screen has been tapped. The element is the fallback for a file the
+// context cannot decode.
+var customSoundBuffers = {};
 function playCustomSound(url) {
-    try {
-        var audio = new Audio(url);
-        audio.volume = 0.8;
-        audio.play().catch(function() {});
-    } catch(e) {}
+    function viaElement() {
+        try { var audio = new Audio(url); audio.volume = 0.8; audio.play().catch(function() {}); } catch(e) {}
+    }
+    function start(ctx, buf) {
+        try {
+            var n = ctx.createBufferSource(), g = ctx.createGain();
+            n.buffer = buf; g.gain.value = 0.8;
+            n.connect(g); g.connect(ctx.destination); n.start(0);
+        } catch (e) {}
+    }
+    var ctx;
+    try { ctx = ensureAudioCtx(); } catch (e) { viaElement(); return; }
+    if (ctx.state !== 'running' || typeof fetch !== 'function') { viaElement(); return; }
+    if (customSoundBuffers[url]) { start(ctx, customSoundBuffers[url]); return; }
+    fetch(url)
+        .then(function (r) { if (!r.ok) throw new Error('missing'); return r.arrayBuffer(); })
+        .then(function (ab) { return new Promise(function (res, rej) { ctx.decodeAudioData(ab, res, rej); }); })
+        .then(function (buf) { customSoundBuffers[url] = buf; start(ctx, buf); })
+        .catch(viaElement);
 }
 
 // End Timer: default is 5 beeps over 3 seconds
 function playEndTimer() {
     if (!soundEnabled) return;
+    if (!audioRunning()) { whenAudioRuns(playEndTimer); return; }
     muteStreamForAlarm(6000);  // 3s end alarm + 3s post-padding
     if (SOUNDS.alarm_sound) {
         if (SOUNDS.alarm_sound.indexOf('preset:') === 0) { playPresetEnd(SOUNDS.alarm_sound); return; }
@@ -919,6 +1016,7 @@ function playEndTimer() {
 // Start Timer: 1 long beep (1 second, higher pitch)
 function playStartTimer() {
     if (!soundEnabled) return;
+    if (!audioRunning()) { whenAudioRuns(playStartTimer); return; }
     muteStreamForAlarm(4000);  // 1s tone + 3s post-padding (no pre-padding — user-triggered)
     if (SOUNDS.start_sound) {
         if (SOUNDS.start_sound.indexOf('preset:') === 0) { playPresetEnd(SOUNDS.start_sound); return; }
@@ -944,6 +1042,7 @@ function playStartTimer() {
 // Warning: 5 quick beeps
 function playWarning() {
     if (!soundEnabled) return;
+    if (!audioRunning()) { whenAudioRuns(playWarning); return; }
     muteStreamForAlarm(4000);  // ~1s of beeps + 3s post-padding
     if (SOUNDS.warning_sound) {
         if (SOUNDS.warning_sound.indexOf('preset:') === 0) { playPresetWarning(SOUNDS.warning_sound); return; }

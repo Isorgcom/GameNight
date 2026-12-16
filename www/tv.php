@@ -12,6 +12,12 @@
  * showing; a navigation would then throw that away the moment the game
  * arrived. Framed, the screen stays full. For the same reason an expired code
  * is renewed in place (tv_dl.php?action=new), never by a reload.
+ *
+ * Sound follows the same rule: a browser plays nothing until the page has had
+ * a press. One press here covers the timer in the frame as well (same origin,
+ * and the frame is allowed autoplay), so the code screen asks for it whether
+ * or not the TV can go fullscreen, and a press that lands on this page while
+ * the timer is up is passed on to it.
  */
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/_tv_pair.php';
@@ -69,7 +75,7 @@ header('Cache-Control: no-store');
         <p class="tv-how" id="tvWait" <?= $pair ? 'hidden' : '' ?>><b>Too many codes were asked for from this address.</b> The page will try again shortly.</p>
         <p class="tv-how"><b>Scan the code</b> with the phone you run the game from, and pick the game.</p>
         <p class="tv-how">Or open <b><?= htmlspecialchars($send_label, ENT_QUOTES | ENT_SUBSTITUTE) ?></b> and enter the code.</p>
-        <p class="tv-how tv-fs" id="tvFs" hidden>&#9974; <b>Press OK</b> on the remote to fill the screen.</p>
+        <p class="tv-how tv-fs" id="tvFs">&#9974; <b>Press OK</b> on the remote <span id="tvFsWhat">to turn on sound</span>.</p>
         <p class="tv-small">Bookmark this page on the TV. Next game, open it and do the same. The code changes every <?= (int)TV_CODE_MINUTES ?> minutes.</p>
     </div>
     <div class="tv-qr"><img id="tvQr" alt="QR code that opens the page for sending a game to this TV"></div>
@@ -105,7 +111,22 @@ header('Cache-Control: no-store');
     // harmless, and the remote's Back key is how a TV browser leaves.
     var canFs = !!(root.requestFullscreen || root.webkitRequestFullscreen);
     function isFs() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
-    function syncFsLine() { fsLine.hidden = !canFs || isFs(); }
+    // The same press turns on sound, on every TV: the line stays until this
+    // page has had one, and says what the press will do here.
+    var pressed = false;
+    var fsWhat = document.getElementById('tvFsWhat');
+    function syncFsLine() {
+        var wantFs = canFs && !isFs();
+        fsLine.hidden = pressed && !wantFs;
+        if (fsWhat) fsWhat.textContent = pressed ? 'to fill the screen' : (wantFs ? 'to fill the screen and turn on sound' : 'to turn on sound');
+    }
+    // A press on this page while the timer is showing: tell the timer, which
+    // starts its sound with it (timer_display.js listens for this message).
+    function passPress() {
+        pressed = true;
+        syncFsLine();
+        try { if (!frame.hidden && frame.contentWindow) frame.contentWindow.postMessage('gn-tv-press', location.origin); } catch (e) {}
+    }
     function goFullscreen() {
         if (!canFs || isFs()) return;
         try {
@@ -119,10 +140,10 @@ header('Cache-Control: no-store');
     document.addEventListener('keydown', function (e) {
         // OK on a remote arrives as Enter (some as Select); Space for a keyboard.
         if (e.key === 'Enter' || e.key === 'Select' || e.key === ' ' || e.keyCode === 13 || e.keyCode === 32) {
-            goFullscreen(); keepAwake();
+            goFullscreen(); keepAwake(); passPress();
         }
     });
-    document.addEventListener('click', function () { goFullscreen(); keepAwake(); });
+    document.addEventListener('click', function () { goFullscreen(); keepAwake(); passPress(); });
 
     // The TV should not doze off while the code waits; the timer holds its own
     // lock once it is up. Best effort: not every TV browser has the API.

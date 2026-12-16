@@ -11,6 +11,18 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.50.1] - 2026-12-16
+
+### Fixed
+
+- **A timer screen now says when it cannot play sound, and one press fixes it.** A browser will not let a page make a sound until someone has pressed something on that page. A TV on the wall or a tablet propped up beside the table may never get that press, and the timer gave no sign: it simply stayed silent. Now a screen that has sound on and is being held back shows "Tap anywhere to turn sound on" ("Press OK on the remote to turn sound on" on a TV), and the line goes the moment it is pressed. On Send to TV the code screen asks for one press of OK on every TV, not only those that can go fullscreen; that press covers the timer when the game arrives, and a press made later is passed through to it (`www/tv.php`). The unlock also runs on every press until sound is really going (`tbUnlockAudio()` in `www/timer_display.js`). Before, it gave up after the first touch whether or not that worked, so a first touch that was a swipe left an iPad silent until the page was reloaded.
+- **The timer's speaker button works.** The button in the corner of the Tournament Timer was drawn and connected to nothing since the layout timer first shipped. A screen opened from the QR code starts with sound off and could not be given it, and no screen could be silenced. It now switches sound on and off, remembers the choice on that device, and shows a muted icon when off. Turning it on plays two beeps, which is the quick way to check a screen before the game. It wears an amber ring when sound is on and nothing can be heard: the browser is waiting for a press, or the layout has no sounds in it.
+- **A silent screen no longer plays every missed sound at once.** Sounds due while a screen was being held back were queued, and the first tap played all of them together: three level changes became three chimes on top of each other. A sound that cannot start within a moment is now dropped.
+- **Your own uploaded sounds play on an iPhone or iPad.** They were started in a way those devices refuse from a timer, however often the screen has been tapped. They now go through the same audio path as the built-in tones.
+- **Tournament Timer Classic has the same repairs**: the banner, the unlock that keeps trying, no pile-up of late sounds, and uploaded sounds on an iPhone or iPad (`www/timer_classic.js`). A guest's phone on the remote view shows no banner; a tap there starts sound as it always has.
+
+Operator notes: no database change and no setting. The help page for the timer explains the press and the two-beep test. One thing this does not change: **a layout with no triggers makes no sound on any screen**. Of the built-in looks only the Default Layout and PCF have sounds; the speaker button now says so when a silent layout is showing. That, and not the browser, is what kept the game in the report quiet: it ran on a copy of a look with no triggers.
+
 ## [v1.50.0] - 2026-12-16
 
 ### Added
