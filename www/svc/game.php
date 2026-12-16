@@ -163,6 +163,7 @@ function gn_clock_shape(PDO $db, int $session_id, ?array $levels = null): ?array
     $t = $db->prepare('SELECT * FROM timer_state WHERE session_id = ?');
     $t->execute([$session_id]);
     $timer = $t->fetch(PDO::FETCH_ASSOC);
+    $t->closeCursor();   // compute_live_state() saves when a level rolls over
     if (!$timer) return null;
     $live   = compute_live_state($db, $timer);
     $levels = $levels ?? gn_blinds_shape($db, $session_id);
@@ -379,6 +380,11 @@ function gn_legacy_bridge(PDO $db, array $actor, string $script, array $post, ca
     $u = $db->prepare('SELECT id, username, email, role, last_login, must_change_password, my_events_past_days, my_events_future_days, timezone, last_poker_default, mfa_enabled, mfa_method, mfa_offer_dismissed, avatar_path, beta_timer, push_prompt_dismissed, session_epoch, pending_email FROM users WHERE id = ?');
     $u->execute([(int)$actor['id']]);
     $user = $u->fetch(PDO::FETCH_ASSOC);
+    // Finished here because this function is still running while the console
+    // script below does its work: a read left open in it made every save the
+    // script made fail at once whenever another request was saving, and the
+    // caller was told the site was busy.
+    $u->closeCursor();
     if (!$user) { $done(['ok' => false, 'error' => 'No such account.'], 401); return; }
 
     $base  = ob_get_level();
@@ -678,6 +684,7 @@ function gn_game_act(PDO $db, array $actor, int $event_id, string $act, array $a
             $en = $db->prepare('SELECT id, player_id, voided FROM poker_session_log WHERE id = ? AND session_id = ?');
             $en->execute([$eid, $sid]);
             $row = $en->fetch(PDO::FETCH_ASSOC);
+            $en->closeCursor();   // this function is still on the stack while the console script saves
             if (!$row) return gn_err('entry_not_found', 'No such ledger entry in this game.', 404);
             if ((int)$row['voided'] === 1) return gn_err('already_voided', 'That entry is already voided.', 409);
             $post = ['action' => 'void_ledger_entry', 'entry_id' => $eid];

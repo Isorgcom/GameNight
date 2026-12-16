@@ -129,6 +129,7 @@ verify_event_access($db, $event_id, $current, $isAdmin);   // exits on failure
 $evq = $db->prepare('SELECT * FROM events WHERE id = ?');
 $evq->execute([$event_id]);
 $ev = $evq->fetch();
+$evq->closeCursor();   // finished before any action below writes (see db_append() in db.php)
 if (!$ev) ft_fail('Event not found', 404);
 
 if ($action === 'setup') {

@@ -59,6 +59,7 @@ function button_device_for_token(PDO $db, string $token): ?array {
     $q = $db->prepare('SELECT * FROM button_devices WHERE token_hash = ? AND revoked_at IS NULL');
     $q->execute([hash('sha256', $token)]);
     $dev = $q->fetch(PDO::FETCH_ASSOC);
+    $q->closeCursor();   // before the save below; left open, the save is refused at once when another request is saving
     if (!$dev) return null;
     $db->prepare("UPDATE button_devices SET last_seen_at = datetime('now'), last_ip = ?
                   WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < datetime('now', ?))")

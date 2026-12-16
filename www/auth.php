@@ -315,8 +315,11 @@ function issue_remember_token(int $user_id): void {
     $db = get_db();
     $db->prepare('INSERT INTO remember_tokens (user_id, token_hash, expires_at, user_agent, ip) VALUES (?, ?, ?, ?, ?)')
        ->execute([$user_id, $hash, $expires, $ua, $ip]);
-    $row_id = (int)$db->lastInsertId();
+    _send_remember_cookie((int)$db->lastInsertId(), $raw);
+}
 
+/** Hand the browser its remember-me cookie: the token row's id, a colon, the secret. */
+function _send_remember_cookie(int $row_id, string $raw): void {
     setcookie(remember_cookie_name(), $row_id . ':' . $raw, [
         'expires'  => time() + REMEMBER_LIFETIME,
         'path'     => '/',
@@ -328,6 +331,68 @@ function issue_remember_token(int $user_id): void {
     _clear_legacy_remember_cookie();
 }
 
+/** One remember-me token row, read and finished (see "Reads before writes" in CLAUDE.md). */
+function _remember_row(int $id) {
+    $stmt = get_db()->prepare('SELECT id, user_id, token_hash, prev_hash, prev_next, expires_at FROM remember_tokens WHERE id = ?');
+    $stmt->execute([$id]);
+    return db_one($stmt);
+}
+
+/**
+ * The key that seals a new remember-me secret for the holder of the one it
+ * replaces. It comes from the old secret itself, which the server never keeps:
+ * the table holds only sha256(secret), and that hash cannot be turned into
+ * this key. So the sealed value in remember_tokens.prev_next opens for a
+ * browser that still presents the old cookie and for nobody who has only read
+ * the database.
+ */
+function _remember_seal_key(string $old_raw): string {
+    return hash_hkdf('sha256', $old_raw, 32, 'gamenight remember-me handover');
+}
+
+function _remember_seal(string $new_raw, string $old_raw): string {
+    $nonce = random_bytes(12);
+    $tag   = '';
+    $ct    = openssl_encrypt($new_raw, 'aes-256-gcm', _remember_seal_key($old_raw), OPENSSL_RAW_DATA, $nonce, $tag, '', 16);
+    return $ct === false ? '' : bin2hex($nonce . $tag . $ct);
+}
+
+/** The secret sealed by _remember_seal(), or null when $old_raw is not the one it was sealed for. */
+function _remember_unseal(string $sealed, string $old_raw): ?string {
+    if ($sealed === '' || strlen($sealed) % 2 !== 0 || !ctype_xdigit($sealed)) return null;
+    $bin = hex2bin($sealed);
+    if (strlen($bin) <= 28) return null;
+    $pt = openssl_decrypt(substr($bin, 28), 'aes-256-gcm', _remember_seal_key($old_raw), OPENSSL_RAW_DATA, substr($bin, 0, 12), substr($bin, 12, 16));
+    return ($pt === false || $pt === '') ? null : $pt;
+}
+
+/**
+ * Sign a browser back in from its remember-me cookie, and give it a new one.
+ *
+ * The secret changes on every use, so a copied cookie stops working once the
+ * real browser has moved on. It is changed IN PLACE, in one UPDATE that names
+ * the secret it expects to find: of several requests that arrive together
+ * with the same cookie, exactly one changes it.
+ *
+ * The secret that was replaced is not dead yet. It stays good until the new
+ * one is used, and a request that presents it is signed in and handed that
+ * same new cookie again (kept sealed in prev_next, see _remember_seal_key()).
+ * Two things depend on that:
+ *
+ *  - A page left open on a device that went to sleep sends its refresh, its
+ *    clock poll and its notification count in the same instant when the
+ *    device wakes, all with the old cookie and no session. Until v1.49.2 the
+ *    first deleted the token and the rest were answered "signed out", with an
+ *    instruction to drop the cookie that could land last and leave the
+ *    browser with none.
+ *  - The answer that carries the new cookie can fail to arrive (a reload, a
+ *    closed tab, a dropped connection). The browser then still holds the old
+ *    one, and its next visit, a second or a week later, gets the new one.
+ *
+ * Every answer to the old secret carries the same value, so it does not
+ * matter which of them the browser hears last. Once the new secret has been
+ * presented, the one before it is gone for good.
+ */
 function consume_remember_cookie(): ?int {
     $cookie = remember_cookie_value();
     if ($cookie === '' || !str_contains($cookie, ':')) return null;
@@ -336,10 +401,8 @@ function consume_remember_cookie(): ?int {
     $id = (int)$id_part;
     if ($id <= 0 || $raw === '') { clear_remember_cookie(); return null; }
 
-    $db = get_db();
-    $stmt = $db->prepare('SELECT id, user_id, token_hash, expires_at FROM remember_tokens WHERE id = ?');
-    $stmt->execute([$id]);
-    $row = $stmt->fetch();
+    $db  = get_db();
+    $row = _remember_row($id);
     if (!$row) { clear_remember_cookie(); return null; }
 
     // Expiry check
@@ -349,23 +412,47 @@ function consume_remember_cookie(): ?int {
         return null;
     }
 
-    // Constant-time hash compare
-    if (!hash_equals($row['token_hash'], hash('sha256', $raw))) {
-        // Mismatch on a sequential, guessable row id. Do NOT delete the row here:
-        // an unauthenticated attacker could otherwise force-log-out any "remember
-        // me" user by iterating ids with a bogus secret. Just clear this client's
-        // cookie; only a validated-then-rotated token is ever removed (below).
-        clear_remember_cookie();
-        return null;
+    $hash = hash('sha256', $raw);
+
+    // Constant-time compare with the current secret.
+    if (hash_equals((string)$row['token_hash'], $hash)) {
+        $new = bin2hex(random_bytes(32));
+        $upd = $db->prepare('UPDATE remember_tokens
+                                SET token_hash = ?, prev_hash = ?, prev_next = ?, expires_at = ?,
+                                    last_used_at = CURRENT_TIMESTAMP, user_agent = ?, ip = ?
+                              WHERE id = ? AND token_hash = ?');
+        $upd->execute([
+            hash('sha256', $new), $hash, _remember_seal($new, $raw),
+            date('Y-m-d H:i:s', time() + REMEMBER_LIFETIME),
+            substr($_SERVER['HTTP_USER_AGENT'] ?? '', 0, 255), $_SERVER['REMOTE_ADDR'] ?? '',
+            $id, $hash,
+        ]);
+        if ($upd->rowCount() === 1) {
+            _send_remember_cookie($id, $new);
+            return (int)$row['user_id'];
+        }
+        // Another request with this same cookie changed the secret between our
+        // read and our save. Look again: ours is now the replaced one.
+        $row = _remember_row($id);
+        if (!$row) { clear_remember_cookie(); return null; }
     }
 
-    $user_id = (int)$row['user_id'];
+    // The secret this row held before its current one, whose successor has not
+    // been used yet: signed in, and handed that successor.
+    if (is_string($row['prev_hash']) && $row['prev_hash'] !== '' && hash_equals($row['prev_hash'], $hash)) {
+        $next = _remember_unseal((string)($row['prev_next'] ?? ''), $raw);
+        if ($next !== null && hash_equals((string)$row['token_hash'], hash('sha256', $next))) {
+            _send_remember_cookie($id, $next);
+        }
+        return (int)$row['user_id'];
+    }
 
-    // Rotate: delete the used token and mint a fresh one in its place.
-    $db->prepare('DELETE FROM remember_tokens WHERE id = ?')->execute([$id]);
-    issue_remember_token($user_id);
-
-    return $user_id;
+    // No match on a sequential, guessable row id. Do NOT delete the row here:
+    // an unauthenticated attacker could otherwise force-log-out any "remember
+    // me" user by iterating ids with a bogus secret. Just clear this client's
+    // cookie; the row goes only at sign-out, a password change or expiry.
+    clear_remember_cookie();
+    return null;
 }
 
 function clear_remember_cookie(): void {

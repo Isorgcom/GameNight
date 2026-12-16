@@ -347,12 +347,16 @@ function sms_log(string $direction, string $phone, string $body, ?string $provid
         // link is good for minutes, the log for ninety days. Inbound text is
         // the guest's own words and is kept as received.
         if ($direction === 'outbound') $body = redact_secrets($body);
-        $db = get_db();
-        $db->prepare('INSERT INTO sms_log (direction, phone, body, provider, status, error, raw_response, event_id, username, phone_digits, notify_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-            ->execute([$direction, $phone, $body, $provider, $status, $error, $raw !== '' ? $raw : null, $ctx_eid, $ctx_user, $digits, $ctx_type]);
-        return (int)$db->lastInsertId();
+        // Through db_append(): this runs right after a message went out over
+        // the network, by which time another request has usually saved
+        // something. If the caller left a read open, the write was then
+        // refused at once and dropped below, so the text was sent with
+        // nothing in the log to show it.
+        return db_append('INSERT INTO sms_log (direction, phone, body, provider, status, error, raw_response, event_id, username, phone_digits, notify_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [$direction, $phone, $body, $provider, $status, $error, $raw !== '' ? $raw : null, $ctx_eid, $ctx_user, $digits, $ctx_type]);
     } catch (Exception $e) {
-        // Don't let logging failures break SMS sending
+        // Don't let logging failures break SMS sending, but do not lose them quietly.
+        error_log('GameNight: an sms_log row could not be saved: ' . $e->getMessage());
         return null;
     }
 }

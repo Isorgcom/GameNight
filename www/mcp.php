@@ -261,7 +261,8 @@ switch ($rpc) {
             try {
                 $wl = $db->prepare("SELECT COUNT(*) FROM api_request_log WHERE token_id = ? AND status = 200 AND path = ? AND created_at > datetime('now', '-1 hour')");
                 $wl->execute([$tid, $log_as]);
-                if ((int)$wl->fetchColumn() >= 60) $finish(gn_err('write_limit', "$name has been used 60 times in the last hour with this token. Try again later.", 429));
+                // db_val() finishes the count; left open it made every save the tool went on to make refusable at once ("busy").
+                if ((int)db_val($wl) >= 60) $finish(gn_err('write_limit', "$name has been used 60 times in the last hour with this token. Try again later.", 429));
             } catch (Exception $e) { /* a counter glitch never blocks a real client */ }
         }
         try {

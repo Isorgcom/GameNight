@@ -94,6 +94,7 @@ function queue_event_notification(
                             ORDER BY (occurrence_date IS NULL) DESC, id LIMIT 1');
         $lk->execute([$event_id, $username]);
         $linked = $lk->fetchColumn();
+        $lk->closeCursor();
         $user_id = ($linked !== false && $linked !== null) ? (int)$linked : null;
     }
 
@@ -111,7 +112,10 @@ function queue_event_notification(
                AND created_at >= datetime('now', '-1 day')"
         );
         $c->execute([$user_id !== null ? $user_id : $username]);
-        if ((int)$c->fetchColumn() >= $cap) {
+        // db_val() finishes the count before the row below is saved: left
+        // open, it made that save fail at once when another request was
+        // saving, and a notification was never queued.
+        if ((int)db_val($c) >= $cap) {
             error_log("[GameNight] Per-recipient daily cap reached for $username (type=$notify_type); skipping enqueue");
             return;
         }
@@ -158,7 +162,7 @@ function queue_rsvp_reply_notifications(
     $recips = [];
     $c = $db->prepare('SELECT u.id, u.username FROM events e JOIN users u ON u.id = e.created_by WHERE e.id = ?');
     $c->execute([$event_id]);
-    if ($cu = $c->fetch()) $recips['u' . (int)$cu['id']] = ['id' => (int)$cu['id'], 'username' => (string)$cu['username']];
+    if ($cu = db_one($c)) $recips['u' . (int)$cu['id']] = ['id' => (int)$cu['id'], 'username' => (string)$cu['username']];
 
     $m = $db->prepare("SELECT DISTINCT user_id, username FROM event_invites WHERE event_id = ? AND event_role = 'manager'");
     $m->execute([$event_id]);
@@ -203,7 +207,7 @@ function queue_event_comment_notifications(
     $recips = [];
     $c = $db->prepare('SELECT u.id, u.username FROM events e JOIN users u ON u.id = e.created_by WHERE e.id = ?');
     $c->execute([$event_id]);
-    if ($cu = $c->fetch()) $recips[(int)$cu['id']] = (string)$cu['username'];
+    if ($cu = db_one($c)) $recips[(int)$cu['id']] = (string)$cu['username'];
 
     $m = $db->prepare(
         "SELECT DISTINCT u.id, u.username FROM event_invites ei
@@ -253,6 +257,7 @@ function queue_reminders_for_event(PDO $db, int $event_id, ?string $occurrence_d
     $ev = $db->prepare('SELECT id, start_date, start_time, reminders_enabled, reminder_offsets, cancelled_at FROM events WHERE id = ?');
     $ev->execute([$event_id]);
     $event = $ev->fetch();
+    $ev->closeCursor();
     if (!$event) return 0;
     if (!empty($event['cancelled_at'])) return 0;
     if ((int)$event['reminders_enabled'] !== 1) return 0;
@@ -314,7 +319,7 @@ function queue_reminders_for_event(PDO $db, int $event_id, ?string $occurrence_d
                  WHERE event_id=? AND occurrence_date=? AND user_identifier=? AND notification_type=?"
             );
             $seen->execute([$event_id, $occurrence_date ?: $event['start_date'], strtolower($uname), $type_tag]);
-            if ($seen->fetchColumn()) continue;
+            if (db_val($seen)) continue;
 
             // Also skip if already queued (row exists with same event/occ/user/offset + not yet sent or attempts < 3)
             $dup = $db->prepare(
@@ -326,7 +331,7 @@ function queue_reminders_for_event(PDO $db, int $event_id, ?string $occurrence_d
             );
             $payload_json = json_encode(['offset_minutes' => $offset_minutes]);
             $dup->execute([$event_id, $uid !== null ? $uid : $uname, $occurrence_date, $occurrence_date, $payload_json]);
-            if ($dup->fetchColumn()) continue;
+            if (db_val($dup)) continue;
 
             queue_event_notification(
                 $db, $event_id, $uname, 'reminder',
@@ -369,11 +374,13 @@ function queue_recipient_declined(PDO $db, int $event_id, ?int $user_id, string 
         $st = $db->prepare("SELECT rsvp FROM event_invites WHERE event_id = ? AND occurrence_date = ? AND $ident LIMIT 1");
         $st->execute([$event_id, $occurrence_date, $who]);
         $r = $st->fetch(PDO::FETCH_ASSOC);
+        $st->closeCursor();
         if ($r) return ($r['rsvp'] ?? '') === 'no';
     }
     $st = $db->prepare("SELECT rsvp FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND $ident LIMIT 1");
     $st->execute([$event_id, $who]);
     $r = $st->fetch(PDO::FETCH_ASSOC);
+    $st->closeCursor();
     return $r ? (($r['rsvp'] ?? '') === 'no') : false;
 }
 
@@ -432,6 +439,7 @@ function cancel_event_with_notifications(PDO $db, int $event_id, int $actor_id, 
     $row = $db->prepare('SELECT title, start_date, cancelled_at FROM events WHERE id=?');
     $row->execute([$event_id]);
     $evt = $row->fetch();
+    $row->closeCursor();
     if (!$evt) return null;
     $t = $evt['title'] ?? (string)$event_id;
 
@@ -494,6 +502,7 @@ function cancel_event_keep(PDO $db, int $event_id, int $actor_id): ?array {
     $row = $db->prepare('SELECT title, start_date, cancelled_at FROM events WHERE id=?');
     $row->execute([$event_id]);
     $evt = $row->fetch();
+    $row->closeCursor();
     if (!$evt) return null;
     $t = $evt['title'] ?? (string)$event_id;
     if (!empty($evt['cancelled_at'])) return ['title' => $t, 'notified' => 0, 'already' => true];
@@ -547,16 +556,19 @@ function approve_event_invitee(PDO $db, int $event_id, string $target, int $acto
     $psess = $db->prepare('SELECT id FROM poker_sessions WHERE event_id = ?');
     $psess->execute([$event_id]);
     $psRow = $psess->fetch();
+    $psess->closeCursor();   // finished before the sync writes (see db_append() in db.php)
     if ($psRow) {
         require_once __DIR__ . '/_poker_helpers.php';
         sync_invitees($db, $psRow['id'], $event_id);
         $ppStmt = $db->prepare('SELECT id, table_number, seat_number FROM poker_players WHERE session_id = ? AND LOWER(display_name) = LOWER(?) AND removed = 0');
         $ppStmt->execute([$psRow['id'], $target]);
         $ppRow = $ppStmt->fetch();
+        $ppStmt->closeCursor();
         if ($ppRow) {
             auto_assign_table($db, $psRow['id'], $ppRow['id']);
             $ppStmt->execute([$psRow['id'], $target]);
             $ppRow = $ppStmt->fetch();
+            $ppStmt->closeCursor();
             if ($ppRow && $ppRow['table_number'] && $ppRow['seat_number']) {
                 $seatInfo = " Table {$ppRow['table_number']}, Seat {$ppRow['seat_number']}.";
             }
@@ -627,6 +639,7 @@ function notify_user_direct(
     $stmt = $db->prepare('SELECT username, email, phone, preferred_contact, notify_prefs FROM users WHERE id = ?');
     $stmt->execute([$user_id]);
     $u = $stmt->fetch();
+    $stmt->closeCursor();   // before the send, which takes seconds and then logs
     if (!$u || !user_notify_pref_enabled($u, $notify_type)) return;
     notif_log_context(null, $u['username'], $notify_type);
     send_notification(
@@ -678,6 +691,7 @@ function guest_invite_channel(PDO $db, int $creator_id, string $username, string
             );
             $q->execute([$creator_id, $username, $username]);
             $row = $q->fetch();
+            $q->closeCursor();
             if ($row) {
                 $pref = (string)($row['user_pref'] ?? '');
                 if ($pref !== '') {
@@ -795,7 +809,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
          WHERE event_id=? AND occurrence_date=? AND user_identifier=? AND notification_type=?"
     );
     $seenStmt->execute([$event_id, $occ_key, strtolower($username), $type_tag]);
-    if ($seenStmt->fetchColumn()) return true;
+    if (db_val($seenStmt)) return true;
 
     // A reminder goes only to someone who is still an approved guest: a guest
     // removed or denied after their reminders were queued is skipped here even
@@ -812,6 +826,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
     $evStmt = $db->prepare('SELECT id, title, description, location, venue_name, start_date, end_date, start_time, end_time, created_by, cancelled_at, invite_design FROM events WHERE id = ?');
     $evStmt->execute([$event_id]);
     $event = $evStmt->fetch();
+    $evStmt->closeCursor();
     // A cancelled event sends only its cancellation and what people say about
     // it (a host message, a comment, an RSVP reply). Invitations, reminders,
     // nudges and the rest queued before or after are dropped here.
@@ -847,6 +862,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
         $uStmt = $db->prepare('SELECT id, username, email, phone, preferred_contact, timezone, notify_prefs FROM users WHERE id = ?');
         $uStmt->execute([$row_uid]);
         $user = $uStmt->fetch() ?: null;
+        $uStmt->closeCursor();
     }
 
     // No account (a typed-in invitee, or one whose account is gone): deliver via
@@ -860,6 +876,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
         );
         $ei->execute([$event_id, $username]);
         $row = $ei->fetch();
+        $ei->closeCursor();
         if (!$row) {
             return true; // no invite row at all — treat as handled, don't retry
         }
@@ -1097,6 +1114,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
                                     WHERE m.id = ?');
                 $ms->execute([$msgId]);
                 $msg = $ms->fetch();
+                $ms->closeCursor();
             }
             if (!$msg) return true; // message deleted — treat as handled
             $site     = get_setting('site_name', 'Game Night');
@@ -1144,6 +1162,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
                 $rq = $db->prepare('SELECT * FROM poll_recipients WHERE id = ? AND poll_id = ?');
                 $rq->execute([$recId, $pollId]);
                 $recRow = $rq->fetch();
+                $rq->closeCursor();
             }
             if (!$poll || !$recRow || $poll['status'] !== 'open' || empty($poll['questions'])) {
                 return true; // poll deleted/closed before delivery — treat as handled
@@ -1188,6 +1207,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
                 $cs = $db->prepare('SELECT c.body, c.attachment, u.username AS commenter FROM comments c JOIN users u ON u.id = c.user_id WHERE c.id = ?');
                 $cs->execute([$cid]);
                 $cm = $cs->fetch();
+                $cs->closeCursor();
             }
             if (!$cm) return true; // comment deleted before delivery — treat as handled
             $site      = get_setting('site_name', 'Game Night');
@@ -1291,6 +1311,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
                 $tq = $db->prepare("SELECT COUNT(*) FROM sms_log WHERE id > ? AND direction = 'outbound' AND provider <> 'email' AND event_id = ? AND LOWER(username) = LOWER(?)");
                 $tq->execute([$hs_from, $event_id, $username]);
                 $tn = (int)$tq->fetchColumn();
+                $tq->closeCursor();
                 if ($tn > 0) $db->prepare('UPDATE host_sends SET texts = texts + ? WHERE id = ?')->execute([$tn, $hs_id]);
             } catch (Throwable $e) { /* usage counting never blocks delivery */ }
         }

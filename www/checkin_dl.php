@@ -55,13 +55,19 @@ if ($action === 'get_session') {
     $stmt = $db->prepare('SELECT * FROM poker_sessions WHERE event_id = ?');
     $stmt->execute([$event_id]);
     $session = $stmt->fetch();
+    // Finish the read before anything is written. Left open, it made the
+    // sync below fail at once with "database is locked" whenever another
+    // screen or request was saving at that instant or had saved since (see
+    // db_append() in db.php).
+    $stmt->closeCursor();
 
     if (!$session) {
         echo json_encode(['ok' => true, 'session' => null]);
         exit;
     }
 
-    // Auto-sync: add any new invitees and update RSVP statuses
+    // Auto-sync: add any new invitees and update RSVP statuses. Writes only
+    // when something changed, so an ordinary refresh saves nothing.
     sync_invitees($db, $session['id'], $session['event_id']);
 
     // Entry tickets touching this session: incoming = issued tickets targeting
@@ -69,14 +75,21 @@ if ($action === 'get_session') {
     $tin = $db->prepare("SELECT id, user_id, display_name, value_cents, source_session_id FROM poker_entry_tickets
                          WHERE target_event_id = ? AND status = 'issued'");
     $tin->execute([(int)$session['event_id']]);
+    // Read here, not inside the answer below. A query that has been run and
+    // not yet read is an open read too, and the answer is built in order:
+    // pk_timer_blind_level() saves when a blind level has just run out, and
+    // with a ticket row waiting here that save was refused.
+    $ticketsIn = $tin->fetchAll();
     $tout = $db->prepare("SELECT t.*, e.title AS target_title, e.start_date AS target_date
                           FROM poker_entry_tickets t LEFT JOIN events e ON e.id = t.target_event_id
                           WHERE t.source_session_id = ? ORDER BY t.source_place, t.id");
     $tout->execute([(int)$session['id']]);
+    $ticketsOut = $tout->fetchAll();
 
     $evLeague = $db->prepare('SELECT league_id FROM events WHERE id = ?');
     $evLeague->execute([(int)$session['event_id']]);
     $league_id = (int)$evLeague->fetchColumn() ?: null;
+    $evLeague->closeCursor();
 
     echo json_encode([
         'ok'       => true,
@@ -90,7 +103,7 @@ if ($action === 'get_session') {
         // this payload and Game Day never renders it. checkin.php never sends
         // the flag, so the console is untouched.
         'log'      => empty($_GET['slim']) ? get_session_log($db, (int)$session['id']) : [],
-        'tickets'  => ['incoming' => $tin->fetchAll(), 'outgoing' => $tout->fetchAll()],
+        'tickets'  => ['incoming' => $ticketsIn, 'outgoing' => $ticketsOut],
         'jackpots' => ['league_id' => $league_id, 'balance' => pk_jackpot_balance($db, $league_id),
                        'contributed' => pk_jackpot_contributed($db, (int)$session['id'])],
         // A fresh token per poll, the timer_dl.php:get_state pattern: a page
@@ -114,6 +127,7 @@ if ($action === 'get_log') {
     $stmt = $db->prepare('SELECT id FROM poker_sessions WHERE event_id = ?');
     $stmt->execute([$event_id]);
     $session_id = (int)($stmt->fetchColumn() ?: 0);
+    $stmt->closeCursor();
     echo json_encode(['ok' => true, 'log' => $session_id ? get_session_log($db, $session_id) : []]);
     exit;
 }
@@ -144,6 +158,7 @@ if ($action === 'void_ledger_entry') {
     $erow = $db->prepare('SELECT * FROM poker_session_log WHERE id = ?');
     $erow->execute([$entry_id]);
     $entry = $erow->fetch();
+    $erow->closeCursor();
     if (!$entry) { echo json_encode(['ok' => false, 'error' => 'Entry not found']); exit; }
     if ((int)$entry['voided'] === 1) { echo json_encode(['ok' => false, 'error' => 'Already cleared']); exit; }
     if (!in_array($entry['event_type'], PK_LEDGER_TYPES, true)) {
@@ -167,6 +182,7 @@ if ($action === 'void_ledger_entry') {
             $cur = $db->prepare('SELECT cash_out FROM poker_players WHERE id = ?');
             $cur->execute([$player_id]);
             $newCo = (int)($cur->fetchColumn() ?? 0) - $amt;
+            $cur->closeCursor();
             if ($newCo > 0) {
                 $db->prepare('UPDATE poker_players SET cash_out = ? WHERE id = ?')->execute([$newCo, $player_id]);
             } else {
@@ -200,7 +216,7 @@ if ($action === 'void_ledger_entry') {
     $p->execute([$player_id]);
     echo json_encode([
         'ok'     => true,
-        'player' => $p->fetch(),
+        'player' => db_one($p),
         'pool'   => calc_pool($db, (int)$session['id']),
         'ledger' => get_player_ledger($db, (int)$session['id'], $player_id),
     ]);
@@ -228,6 +244,7 @@ if ($action === 'edit_ledger_entry') {
     $erow = $db->prepare('SELECT * FROM poker_session_log WHERE id = ?');
     $erow->execute([$entry_id]);
     $entry = $erow->fetch();
+    $erow->closeCursor();
     if (!$entry) { echo json_encode(['ok' => false, 'error' => 'Entry not found']); exit; }
     if ((int)$entry['voided'] === 1) { echo json_encode(['ok' => false, 'error' => 'Cleared entries cannot be edited']); exit; }
     if (!in_array($entry['event_type'], ['cashin', 'cashout'], true)) {
@@ -263,7 +280,7 @@ if ($action === 'edit_ledger_entry') {
     $p->execute([$player_id]);
     echo json_encode([
         'ok'     => true,
-        'player' => $p->fetch(),
+        'player' => db_one($p),
         'pool'   => calc_pool($db, (int)$session['id']),
         'ledger' => get_player_ledger($db, (int)$session['id'], $player_id),
     ]);
@@ -306,6 +323,7 @@ if ($action === 'preset_state') {
     $sq = $db->prepare('SELECT ps.* FROM poker_sessions ps WHERE ps.id = ?');
     $sq->execute([$session_id]);
     $sess = $sq->fetch(PDO::FETCH_ASSOC);
+    $sq->closeCursor();
     if (!$sess) { echo json_encode(['ok' => false, 'error' => 'Session not found']); exit; }
     if (!is_owner_or_manager($db, (int)$sess['event_id'], $current, $isAdmin)) {
         http_response_code(403); echo json_encode(['ok' => false, 'error' => 'Access denied']); exit;
@@ -372,6 +390,7 @@ if ($action === 'jackpot_log') {
     $sess = $db->prepare('SELECT ps.*, e.league_id FROM poker_sessions ps JOIN events e ON e.id = ps.event_id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s) { echo json_encode(['ok' => false, 'error' => 'Session not found']); exit; }
     if (!pk_can_manage_league_money($db, (int)($s['league_id'] ?? 0), (int)$current['id'], $isAdmin)) {
         http_response_code(403); echo json_encode(['ok' => false, 'error' => 'Access denied']); exit;
@@ -383,6 +402,7 @@ if ($action === 'jackpot_log') {
     $fundQ = $db->prepare("SELECT id, balance FROM league_jackpots WHERE league_id = ? AND jackpot_type = 'main'");
     $fundQ->execute([(int)$s['league_id']]);
     $fund = $fundQ->fetch();
+    $fundQ->closeCursor();
     if (!$fund) { echo json_encode(['ok' => true, 'entries' => [], 'balance' => 0, 'contributed' => 0]); exit; }
     $q = $db->prepare('SELECT id, event_type, player_name, amount, detail, voided, created_at
                        FROM league_jackpot_log WHERE jackpot_id = ? ORDER BY id DESC LIMIT 100');
@@ -413,7 +433,7 @@ if ($action === 'init_session') {
     // Check if already exists
     $chk = $db->prepare('SELECT id FROM poker_sessions WHERE event_id = ?');
     $chk->execute([$event_id]);
-    if ($chk->fetch()) {
+    if (db_one($chk)) {
         echo json_encode(['ok' => false, 'error' => 'Session already exists for this event']);
         exit;
     }
@@ -434,6 +454,7 @@ if ($action === 'init_session') {
     $evRow = $db->prepare('SELECT league_id FROM events WHERE id = ?');
     $evRow->execute([$event_id]);
     $ev_league_id = $evRow->fetchColumn();
+    $evRow->closeCursor();
     save_user_session_defaults($db, (int)$current['id'], $ev_league_id ? (int)$ev_league_id : null, [
         'game_type'       => $game_type,
         'buyin_amount'    => $buyin,
@@ -471,14 +492,13 @@ if ($action === 'init_session') {
         }
     }
 
-    $sess = $db->prepare('SELECT * FROM poker_sessions WHERE id = ?');
-    $sess->execute([$session_id]);
-
     db_log_activity((int)$current['id'], "created poker session id=$session_id for event id=$event_id ($game_type)");
 
+    $sess = $db->prepare('SELECT * FROM poker_sessions WHERE id = ?');
+    $sess->execute([$session_id]);
     echo json_encode([
         'ok'      => true,
-        'session' => $sess->fetch(),
+        'session' => db_one($sess),
         'players' => get_players($db, $session_id),
         'payouts' => get_payouts($db, $session_id),
         'pool'    => calc_pool($db, $session_id),
@@ -492,6 +512,7 @@ if ($action === 'update_config') {
     $sess = $db->prepare('SELECT ps.*, e.created_by FROM poker_sessions ps JOIN events e ON ps.event_id = e.id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s) { echo json_encode(['ok' => false, 'error' => 'Session not found']); exit; }
     if (!is_owner_or_manager($db, $s['event_id'], $current, $isAdmin)) {
         http_response_code(403); echo json_encode(['ok' => false, 'error' => 'Access denied']); exit;
@@ -530,6 +551,7 @@ if ($action === 'update_config') {
     $lgq = $db->prepare('SELECT league_id, visibility FROM events WHERE id = ?');
     $lgq->execute([(int)$s['event_id']]);
     $evRow0 = $lgq->fetch();
+    $lgq->closeCursor();
     $cur_league = (int)($evRow0['league_id'] ?? 0);
     $event_league = $cur_league;
 
@@ -555,7 +577,7 @@ if ($action === 'update_config') {
             try {
                 $jq = $db->prepare("SELECT COUNT(*) FROM league_jackpot_log WHERE session_id = ? AND voided = 0");
                 $jq->execute([$session_id]);
-                if ((int)$jq->fetchColumn() > 0) {
+                if ((int)db_val($jq) > 0) {
                     echo json_encode(['ok' => false, 'error' => 'This game already has jackpot money in the league fund — that money is held per league, so the league can\'t be changed now.']); exit;
                 }
             } catch (Exception $e) { /* pre-migration DB: no jackpot log yet */ }
@@ -591,7 +613,7 @@ if ($action === 'update_config') {
     if ($target > 0) {
         $tev = $db->prepare('SELECT id FROM events WHERE id = ? AND is_poker = 1 AND id != ?');
         $tev->execute([$target, (int)$s['event_id']]);
-        if (!$tev->fetch() || !is_owner_or_manager($db, $target, $current, $isAdmin) || event_is_cancelled($db, $target)) {
+        if (!db_one($tev) || !is_owner_or_manager($db, $target, $current, $isAdmin) || event_is_cancelled($db, $target)) {
             echo json_encode(['ok' => false, 'error' => 'Ticket target must be another upcoming poker event you manage.']); exit;
         }
     } else {
@@ -661,11 +683,13 @@ if ($action === 'update_config') {
     $sess2 = $db->prepare('SELECT * FROM poker_sessions WHERE id = ?');
     $sess2->execute([$session_id]);
     $srow = $sess2->fetch();
+    $sess2->closeCursor();
 
     // Remember as the current user's last-used defaults (scoped to the event's league if any).
     $evRow = $db->prepare('SELECT league_id FROM events WHERE id = ?');
     $evRow->execute([(int)$s['event_id']]);
     $ev_league_id = $evRow->fetchColumn();
+    $evRow->closeCursor();
     save_user_session_defaults($db, (int)$current['id'], $ev_league_id ? (int)$ev_league_id : null, [
         'game_type'          => $srow['game_type'],
         'buyin_amount'       => (int)$srow['buyin_amount'],
@@ -719,6 +743,7 @@ if ($action === 'update_status') {
     $sess = $db->prepare('SELECT ps.*, e.created_by FROM poker_sessions ps JOIN events e ON ps.event_id = e.id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s) { echo json_encode(['ok' => false, 'error' => 'Session not found']); exit; }
     if (!is_owner_or_manager($db, $s['event_id'], $current, $isAdmin)) {
         http_response_code(403); echo json_encode(['ok' => false, 'error' => 'Access denied']); exit;
@@ -749,7 +774,8 @@ if ($action === 'update_status') {
             $survivors = $remain->fetchAll();
             $first = $db->prepare('SELECT COUNT(*) FROM poker_players WHERE session_id = ? AND removed = 0 AND finish_position = 1');
             $first->execute([$session_id]);
-            if (count($survivors) === 1 && (int)$first->fetchColumn() === 0) {
+            $hasWinner = (int)db_val($first) > 0;
+            if (count($survivors) === 1 && !$hasWinner) {
                 $db->prepare('UPDATE poker_players SET finish_position = 1 WHERE id = ?')->execute([(int)$survivors[0]['id']]);
                 pk_log($db, $session_id, (int)$current['id'], 'eliminate', (int)$survivors[0]['id'],
                        (string)$survivors[0]['display_name'], null, 'Won — 1st place');
@@ -776,16 +802,26 @@ if ($action === 'toggle_buyin') {
     $plName = $db->prepare('SELECT display_name FROM poker_players WHERE id = ?');
     $plName->execute([$player_id]);
     $plRow = $plName->fetch();
+    $plName->closeCursor();
     $pname = $plRow['display_name'] ?? '';
 
+    // Every read in this action is finished (closeCursor) before the next
+    // save, and the toggle's transaction is taken for writing up front. A
+    // read left open, or a plain PDO transaction that reads first, makes the
+    // save that follows fail at once with "database is locked" whenever
+    // another screen is saving at that instant, with no wait (see db_append()
+    // in db.php). Here that could refuse the buy-in, or worse, take the
+    // buy-in and then refuse the seat.
+
     // Atomic toggle
-    $db->beginTransaction();
+    $db->exec('BEGIN IMMEDIATE');
     $pl = $db->prepare('SELECT bought_in FROM poker_players WHERE id = ?');
     $pl->execute([$player_id]);
     $cur = $pl->fetch();
+    $pl->closeCursor();
     if ((int)$cur['bought_in'] === 0) {
         $db->prepare('UPDATE poker_players SET bought_in = 1, checked_in = 1 WHERE id = ?')->execute([$player_id]);
-        $db->commit();
+        $db->exec('COMMIT');
 
         // Reality outranks the roster state: the host taking this player's money
         // means they are approved and attending. A pending row is auto-approved
@@ -795,6 +831,7 @@ if ($action === 'toggle_buyin') {
         $inv = $db->prepare("SELECT approval_status, rsvp FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL");
         $inv->execute([$session['event_id'], $pname]);
         $invRow = $inv->fetch();
+        $inv->closeCursor();
         if ($invRow) {
             if (($invRow['approval_status'] ?? 'approved') === 'pending') {
                 $db->prepare("UPDATE event_invites SET approval_status = 'approved' WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL")
@@ -823,9 +860,11 @@ if ($action === 'toggle_buyin') {
                                 WHERE t.id = ? AND t.status = 'issued' AND t.target_event_id = ?");
             $tq->execute([$ticket_id, (int)$session['event_id']]);
             $t = $tq->fetch();
+            $tq->closeCursor();
             $pRow = $db->prepare('SELECT user_id, display_name FROM poker_players WHERE id = ?');
             $pRow->execute([$player_id]);
             $pr = $pRow->fetch();
+            $pRow->closeCursor();
             $matches = $t && (
                 (!empty($t['user_id']) && (int)$t['user_id'] === (int)($pr['user_id'] ?? 0))
                 || (empty($t['user_id']) && strtolower((string)$t['display_name']) === strtolower((string)($pr['display_name'] ?? '')))
@@ -853,7 +892,9 @@ if ($action === 'toggle_buyin') {
                                     WHERE redeemed_session_id = ? AND redeemed_player_id = ?
                                       AND status = 'issued' AND target_event_id = ? LIMIT 1");
                 $rq->execute([(int)$session['id'], $player_id, (int)$session['event_id']]);
-                if ($rt = $rq->fetch()) {
+                $rt = $rq->fetch();
+                $rq->closeCursor();
+                if ($rt) {
                     $db->prepare("UPDATE poker_entry_tickets SET status = 'redeemed', resolved_at = CURRENT_TIMESTAMP, resolved_by = ? WHERE id = ?")
                        ->execute([(int)$current['id'], (int)$rt['id']]);
                     $rv = (int)$rt['value_cents'];
@@ -864,11 +905,11 @@ if ($action === 'toggle_buyin') {
         }
     } elseif ($set_only) {
         // Already bought in and the caller only wants to ensure that — no-op.
-        $db->commit();
+        $db->exec('COMMIT');
     } else {
         // Un-buying: clear bought_in and the table assignment
         $db->prepare('UPDATE poker_players SET bought_in = 0, checked_in = 0, table_number = NULL, seat_number = NULL WHERE id = ?')->execute([$player_id]);
-        $db->commit();
+        $db->exec('COMMIT');
         pk_log($db, (int)$session['id'], (int)$current['id'], 'unbuyin', $player_id, $pname, null, 'Buy-in reversed');
 
         // A ticket redeemed by this player in this session flips back to issued
@@ -894,7 +935,7 @@ if ($action === 'toggle_buyin') {
     $p->execute([$player_id]);
     echo json_encode([
         'ok'     => true,
-        'player' => $p->fetch(),
+        'player' => db_one($p),
         'pool'   => calc_pool($db, $session['id']),
     ]);
     exit;
@@ -916,6 +957,7 @@ if ($action === 'update_rebuys') {
                         FROM poker_players WHERE id = ?');
     $pl->execute([$player_id]);
     $plRow = $pl->fetch();
+    $pl->closeCursor();
     $cur = (int)$plRow['rebuys'];
     $newVal = max(0, $cur + $delta);
 
@@ -964,6 +1006,7 @@ if ($action === 'update_rebuys') {
                     $eb = $db->prepare('SELECT bounty_in FROM poker_players WHERE id = ?');
                     $eb->execute([$elimBy]);
                     $cashOk = (int)$plRow['bounty_in'] === 1 && (int)$eb->fetchColumn() === 1;
+                    $eb->closeCursor();
                 } else {
                     $cashOk = (int)($plRow['bounty_claimed'] ?? 0) === 0;
                 }
@@ -980,7 +1023,7 @@ if ($action === 'update_rebuys') {
                 $en = $db->prepare('SELECT display_name FROM poker_players WHERE id = ?');
                 $en->execute([$elimBy]);
                 pk_log($db, (int)$session['id'], (int)$current['id'], 'bounty', $elimBy,
-                       (string)$en->fetchColumn(), null,
+                       (string)db_val($en), null,
                        'Bounty kept — ' . (string)$plRow['display_name'] . ' re-entered with a rebuy');
             }
         }
@@ -1017,6 +1060,7 @@ if ($action === 'update_rebuys') {
     $p = $db->prepare('SELECT * FROM poker_players WHERE id = ?');
     $p->execute([$player_id]);
     $prow = $p->fetch();
+    $p->closeCursor();
     if ($newVal !== $cur) {
         // The rebuy being added or taken back is the higher of the two counts.
         // Within the number the buy-in includes it costs nothing: that money
@@ -1034,6 +1078,7 @@ if ($action === 'update_rebuys') {
         pk_apply_tournament_payouts($db, (int)$session['id']);
         $p->execute([$player_id]);
         $prow = $p->fetch();
+        $p->closeCursor();
     }
     echo json_encode([
         'ok'        => true,
@@ -1057,6 +1102,7 @@ if ($action === 'bulk_addons') {
     $sq = $db->prepare('SELECT * FROM poker_sessions WHERE id = ?');
     $sq->execute([$session_id]);
     $session = $sq->fetch();
+    $sq->closeCursor();
     if (!$session) { echo json_encode(['ok' => false, 'error' => 'Session not found']); exit; }
     verify_event_access($db, $session['event_id'], $current, $isAdmin);
     if (!(int)$session['addon_allowed']) {
@@ -1069,10 +1115,14 @@ if ($action === 'bulk_addons') {
     $recorded = 0; $skipped = [];
     $sel = $db->prepare('SELECT id, display_name, addons, rebuys, bought_in, eliminated, removed FROM poker_players WHERE id = ? AND session_id = ?');
     $upd = $db->prepare('UPDATE poker_players SET addons = addons + 1 WHERE id = ?');
-    $db->beginTransaction();
+    // Reads and then saves, so it takes its turn to save before it reads
+    // (BEGIN IMMEDIATE); the plain beginTransaction() is refused at its first
+    // save whenever another request has saved since its first read.
+    $db->exec('BEGIN IMMEDIATE');
     foreach ($ids as $pid) {
         $sel->execute([$pid, $session_id]);
         $p = $sel->fetch();
+        $sel->closeCursor();
         if (!$p) continue;
         if ((int)$p['removed'] || !(int)$p['bought_in'] || (int)$p['eliminated'] || (int)$p['addons'] > 0) {
             $skipped[] = (string)$p['display_name'];
@@ -1085,7 +1135,7 @@ if ($action === 'bulk_addons') {
                'Add-on #' . $n . ' — ' . ($included ? 'included in buy-in' : pk_money($amt)));
         $recorded++;
     }
-    $db->commit();
+    $db->exec('COMMIT');
     echo json_encode([
         'ok'       => true,
         'recorded' => $recorded,
@@ -1111,6 +1161,7 @@ if ($action === 'update_addons') {
     $pl = $db->prepare('SELECT addons, rebuys FROM poker_players WHERE id = ?');
     $pl->execute([$player_id]);
     $plRow = $pl->fetch();
+    $pl->closeCursor();
     $cur = (int)$plRow['addons'];
     $newVal = max(0, $cur + $delta);
 
@@ -1119,6 +1170,7 @@ if ($action === 'update_addons') {
     $p = $db->prepare('SELECT * FROM poker_players WHERE id = ?');
     $p->execute([$player_id]);
     $prow = $p->fetch();
+    $p->closeCursor();
     if ($newVal !== $cur) {
         // Same rule as a rebuy: within the number the buy-in includes, the
         // add-on costs nothing and calc_pool leaves it out of the pool.
@@ -1151,7 +1203,7 @@ if ($action === 'set_table') {
 
     $p = $db->prepare('SELECT * FROM poker_players WHERE id = ?');
     $p->execute([$player_id]);
-    echo json_encode(['ok' => true, 'player' => $p->fetch()]);
+    echo json_encode(['ok' => true, 'player' => db_one($p)]);
     exit;
 }
 
@@ -1168,7 +1220,7 @@ if ($action === 'eliminate_player') {
     // first if the order needs fixing.
     $elimChk = $db->prepare('SELECT eliminated FROM poker_players WHERE id = ?');
     $elimChk->execute([$player_id]);
-    if ((int)$elimChk->fetchColumn() === 1) {
+    if ((int)db_val($elimChk) === 1) {
         echo json_encode(['ok' => false, 'error' => 'Player is already eliminated. Undo their elimination first to change the order.']); exit;
     }
 
@@ -1178,6 +1230,7 @@ if ($action === 'eliminate_player') {
         $cnt = $db->prepare('SELECT COUNT(*) FROM poker_players WHERE session_id = ? AND removed = 0 AND eliminated = 0 AND bought_in = 1');
         $cnt->execute([$session['id']]);
         $finish_position = max(1, (int)$cnt->fetchColumn());
+        $cnt->closeCursor();
     }
 
     // Optional bounty credit: who scored the knockout. Skippable (0 = unrecorded).
@@ -1187,6 +1240,7 @@ if ($action === 'eliminate_player') {
                             WHERE id = ? AND session_id = ? AND removed = 0 AND eliminated = 0 AND bought_in = 1 AND id != ?');
         $ec->execute([$eliminated_by, $session['id'], $player_id]);
         $eliminator = $ec->fetch();
+        $ec->closeCursor();
         if (!$eliminator) { echo json_encode(['ok' => false, 'error' => 'Eliminator must be another active player.']); exit; }
     } else {
         $eliminator = null;
@@ -1224,7 +1278,7 @@ if ($action === 'eliminate_player') {
         $bPts = (int)($session['bounty_points'] ?? 0);
         $victim = $db->prepare('SELECT display_name FROM poker_players WHERE id = ?');
         $victim->execute([$player_id]);
-        $detail = 'Bounty for KO of ' . (string)$victim->fetchColumn()
+        $detail = 'Bounty for KO of ' . (string)db_val($victim)
                 . ($bAmt > 0 ? ' — ' . pk_money($bAmt) : '')
                 . ($bPts > 0 ? " (+$bPts pts)" : '');
         pk_log($db, (int)$session['id'], (int)$current['id'], 'bounty',
@@ -1235,11 +1289,13 @@ if ($action === 'eliminate_player') {
         $w = $db->prepare('SELECT * FROM poker_players WHERE id = ?');
         $w->execute([$winnerId]);
         $winner = $w->fetch();
+        $w->closeCursor();
     }
 
     $p = $db->prepare('SELECT * FROM poker_players WHERE id = ?');
     $p->execute([$player_id]);
     $prow = $p->fetch();
+    $p->closeCursor();
     pk_log($db, (int)$session['id'], (int)$current['id'], 'eliminate', $player_id, $prow['display_name'] ?? '', null, 'Eliminated (' . pk_ordinal($finish_position) . ')');
     if ($winner) {
         pk_log($db, (int)$session['id'], (int)$current['id'], 'eliminate', (int)$winner['id'], $winner['display_name'] ?? '', null, 'Won — 1st place');
@@ -1266,6 +1322,7 @@ if ($action === 'uneliminate_player') {
     $before = $db->prepare('SELECT eliminated_by, display_name, finish_position FROM poker_players WHERE id = ?');
     $before->execute([$player_id]);
     $brow = $before->fetch();
+    $before->closeCursor();
 
     $db->prepare('UPDATE poker_players SET eliminated = 0, finish_position = NULL, eliminated_by = NULL WHERE id = ?')->execute([$player_id]);
 
@@ -1284,7 +1341,7 @@ if ($action === 'uneliminate_player') {
     $reopened = false;
     $remain = $db->prepare('SELECT COUNT(*) FROM poker_players WHERE session_id = ? AND removed = 0 AND eliminated = 0 AND bought_in = 1');
     $remain->execute([$session['id']]);
-    if ((int)$remain->fetchColumn() > 1) {
+    if ((int)db_val($remain) > 1) {
         if (($session['status'] ?? '') === 'finished') {
             $un = pk_unfinish_session($db, (int)$session['id'], (int)$current['id']);
             if (!$un['ok']) {
@@ -1305,7 +1362,7 @@ if ($action === 'uneliminate_player') {
     if (!empty($brow['eliminated_by']) && ((int)($session['bounty_amount'] ?? 0) > 0 || (int)($session['bounty_points'] ?? 0) > 0)) {
         $en = $db->prepare('SELECT id, display_name FROM poker_players WHERE id = ?');
         $en->execute([(int)$brow['eliminated_by']]);
-        if ($erow = $en->fetch()) {
+        if ($erow = db_one($en)) {
             $bAmt = (int)($session['bounty_amount'] ?? 0);
             pk_log($db, (int)$session['id'], (int)$current['id'], 'bounty', (int)$erow['id'],
                    (string)$erow['display_name'], $bAmt > 0 ? -$bAmt : null,
@@ -1319,6 +1376,7 @@ if ($action === 'uneliminate_player') {
     $p = $db->prepare('SELECT * FROM poker_players WHERE id = ?');
     $p->execute([$player_id]);
     $prow = $p->fetch();
+    $p->closeCursor();
     pk_log($db, (int)$session['id'], (int)$current['id'], 'uneliminate', $player_id, $prow['display_name'] ?? '', null, 'Elimination undone — back in');
     echo json_encode([
         'ok'       => true,
@@ -1338,6 +1396,7 @@ if ($action === 'add_walkin') {
     $sess = $db->prepare('SELECT ps.*, e.created_by FROM poker_sessions ps JOIN events e ON ps.event_id = e.id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s) { echo json_encode(['ok' => false, 'error' => 'Session not found']); exit; }
     if (!is_owner_or_manager($db, $s['event_id'], $current, $isAdmin)) {
         http_response_code(403); echo json_encode(['ok' => false, 'error' => 'Access denied']); exit;
@@ -1348,12 +1407,13 @@ if ($action === 'add_walkin') {
     $userChk = $db->prepare('SELECT id, username FROM users WHERE LOWER(username) = LOWER(?)');
     $userChk->execute([$name]);
     $existingUser = $userChk->fetch();
+    $userChk->closeCursor();
     $user_id = $existingUser ? (int)$existingUser['id'] : null;
 
     // Ensure an event_invites row exists (host-added = auto-approved)
     $eiChk = $db->prepare('SELECT id FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL');
     $eiChk->execute([$s['event_id'], $name]);
-    if (!$eiChk->fetch()) {
+    if (!db_one($eiChk)) {
         // No email or phone copied from the account (v1.35.0): delivery reads the
         // account itself, and a copy here showed the host anyone's address.
         $db->prepare("INSERT INTO event_invites (event_id, username, user_id, rsvp, approval_status) VALUES (?, ?, ?, 'yes', 'approved')")
@@ -1368,6 +1428,7 @@ if ($action === 'add_walkin') {
     $existingPlayer = $db->prepare('SELECT id, removed FROM poker_players WHERE session_id = ? AND LOWER(display_name) = LOWER(?)');
     $existingPlayer->execute([$session_id, $name]);
     $epRow = $existingPlayer->fetch();
+    $existingPlayer->closeCursor();
 
     if ($epRow) {
         // Re-activate if removed, otherwise already exists
@@ -1420,6 +1481,7 @@ if (in_array($action, ['approve_player', 'deny_player'], true)) {
     $pl = $db->prepare('SELECT display_name FROM poker_players WHERE id = ?');
     $pl->execute([$player_id]);
     $pRow = $pl->fetch();
+    $pl->closeCursor();
     if (!$pRow) { echo json_encode(['ok' => false, 'error' => 'Player not found']); exit; }
 
     $newStatus = ($action === 'approve_player') ? 'approved' : 'denied';
@@ -1439,6 +1501,7 @@ if (in_array($action, ['approve_player', 'deny_player'], true)) {
         $updated = $db->prepare('SELECT table_number, seat_number FROM poker_players WHERE id = ?');
         $updated->execute([$player_id]);
         $updatedRow = $updated->fetch();
+        $updated->closeCursor();
         $tableNum = $updatedRow ? $updatedRow['table_number'] : null;
         $seatNum  = $updatedRow ? $updatedRow['seat_number'] : null;
 
@@ -1477,6 +1540,7 @@ if ($action === 'remove_player') {
     $pl = $db->prepare('SELECT display_name FROM poker_players WHERE id = ?');
     $pl->execute([$player_id]);
     $player = $pl->fetch();
+    $pl->closeCursor();
 
     // Soft-delete from poker session
     $db->prepare('UPDATE poker_players SET removed = 1 WHERE id = ?')->execute([$player_id]);
@@ -1503,6 +1567,7 @@ if ($action === 'update_payouts') {
     $sess = $db->prepare('SELECT ps.*, e.created_by FROM poker_sessions ps JOIN events e ON ps.event_id = e.id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s) { echo json_encode(['ok' => false, 'error' => 'Session not found']); exit; }
     if (!is_owner_or_manager($db, $s['event_id'], $current, $isAdmin)) {
         http_response_code(403); echo json_encode(['ok' => false, 'error' => 'Access denied']); exit;
@@ -1595,7 +1660,7 @@ if ($action === 'set_player_payout') {
 
     $p = $db->prepare('SELECT * FROM poker_players WHERE id = ?');
     $p->execute([$player_id]);
-    echo json_encode(['ok' => true, 'player' => $p->fetch()]);
+    echo json_encode(['ok' => true, 'player' => db_one($p)]);
     exit;
 }
 
@@ -1611,7 +1676,7 @@ if ($action === 'update_notes') {
 
     $p = $db->prepare('SELECT * FROM poker_players WHERE id = ?');
     $p->execute([$player_id]);
-    echo json_encode(['ok' => true, 'player' => $p->fetch()]);
+    echo json_encode(['ok' => true, 'player' => db_one($p)]);
     exit;
 }
 
@@ -1631,6 +1696,7 @@ if ($action === 'update_rsvp') {
     $pl = $db->prepare('SELECT display_name FROM poker_players WHERE id = ?');
     $pl->execute([$player_id]);
     $pRow = $pl->fetch();
+    $pl->closeCursor();
     if ($pRow) {
         $db->prepare("UPDATE event_invites SET rsvp = ?, approval_status = 'approved' WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL")
            ->execute([$rsvp, $session['event_id'], $pRow['display_name']]);
@@ -1641,7 +1707,7 @@ if ($action === 'update_rsvp') {
     $p->execute([$player_id]);
     echo json_encode([
         'ok'     => true,
-        'player' => $p->fetch(),
+        'player' => db_one($p),
         'pool'   => calc_pool($db, $session['id']),
     ]);
     exit;
@@ -1665,6 +1731,7 @@ if ($action === 'add_cashin') {
     $p = $db->prepare('SELECT * FROM poker_players WHERE id = ?');
     $p->execute([$player_id]);
     $prow = $p->fetch();
+    $p->closeCursor();
     pk_log($db, (int)$session['id'], (int)$current['id'], 'cashin', $player_id, $prow['display_name'] ?? '', $amount, 'Cash in — ' . pk_money($amount));
     echo json_encode([
         'ok'     => true,
@@ -1688,6 +1755,7 @@ if ($action === 'set_cashin') {
     $oldCi = $db->prepare('SELECT COALESCE(cash_in,0) FROM poker_players WHERE id = ?');
     $oldCi->execute([$player_id]);
     $oldCashIn = (int)$oldCi->fetchColumn();
+    $oldCi->closeCursor();
     if ($amt > 0) {
         $db->prepare('UPDATE poker_players SET cash_in = ?, bought_in = 1, checked_in = 1 WHERE id = ?')->execute([$amt, $player_id]);
         auto_assign_table($db, $session['id'], $player_id);
@@ -1698,6 +1766,7 @@ if ($action === 'set_cashin') {
     $p = $db->prepare('SELECT * FROM poker_players WHERE id = ?');
     $p->execute([$player_id]);
     $prow = $p->fetch();
+    $p->closeCursor();
     pk_log($db, (int)$session['id'], (int)$current['id'], 'cashin', $player_id, $prow['display_name'] ?? '', $amt - $oldCashIn, 'Cash in set to ' . pk_money($amt));
     echo json_encode([
         'ok'     => true,
@@ -1721,6 +1790,7 @@ if ($action === 'set_cashout') {
         $old = $db->prepare('SELECT cash_out FROM poker_players WHERE id = ?');
         $old->execute([$player_id]);
         $old_cashout = (int)($old->fetchColumn() ?? 0);
+        $old->closeCursor();
         $remaining = $pool['pool_total'] - $pool['total_cash_out'] + $old_cashout;
         if ($cash_out > $remaining) {
             echo json_encode(['ok' => false, 'error' => 'Cash-out exceeds money remaining on the table ($' . number_format($remaining / 100, 2) . ')']);
@@ -1732,6 +1802,7 @@ if ($action === 'set_cashout') {
     $oldCo = $db->prepare('SELECT cash_out FROM poker_players WHERE id = ?');
     $oldCo->execute([$player_id]);
     $oldCashOut = (int)($oldCo->fetchColumn() ?? 0);
+    $oldCo->closeCursor();
 
     if ($cash_out !== null) {
         // Cashing out means leaving the table — free their seat for the next player.
@@ -1746,6 +1817,7 @@ if ($action === 'set_cashout') {
     $p = $db->prepare('SELECT * FROM poker_players WHERE id = ?');
     $p->execute([$player_id]);
     $prow = $p->fetch();
+    $p->closeCursor();
     if ($cash_out === null) {
         pk_log($db, (int)$session['id'], (int)$current['id'], 'cashout', $player_id, $prow['display_name'] ?? '', (0 - $oldCashOut), 'Cash-out cleared');
     } else {
@@ -1766,6 +1838,7 @@ if ($action === 'set_cash_reconcile') {
     $sess = $db->prepare('SELECT event_id FROM poker_sessions WHERE id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s) { echo json_encode(['ok' => false, 'error' => 'Session not found']); exit; }
     verify_event_access($db, (int)$s['event_id'], $current, $isAdmin);
 
@@ -1776,7 +1849,7 @@ if ($action === 'set_cash_reconcile') {
 
     $out = $db->prepare('SELECT * FROM poker_sessions WHERE id = ?');
     $out->execute([$session_id]);
-    echo json_encode(['ok' => true, 'session' => $out->fetch()]);
+    echo json_encode(['ok' => true, 'session' => db_one($out)]);
     exit;
 }
 
@@ -1800,7 +1873,7 @@ if ($action === 'move_player_table') {
     $p->execute([$player_id]);
     echo json_encode([
         'ok'      => true,
-        'player'  => $p->fetch(),
+        'player'  => db_one($p),
         'players' => get_players($db, $session['id']),
     ]);
     exit;
@@ -1813,6 +1886,7 @@ if ($action === 'break_up_table') {
     $sess = $db->prepare('SELECT ps.*, e.created_by FROM poker_sessions ps JOIN events e ON ps.event_id = e.id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s) { echo json_encode(['ok' => false, 'error' => 'Session not found']); exit; }
     if (!is_owner_or_manager($db, $s['event_id'], $current, $isAdmin)) {
         http_response_code(403); echo json_encode(['ok' => false, 'error' => 'Access denied']); exit;
@@ -1860,7 +1934,7 @@ if ($action === 'break_up_table') {
 
     echo json_encode([
         'ok'      => true,
-        'session' => $sess2->fetch(),
+        'session' => db_one($sess2),
         'players' => get_players($db, $session_id),
         'moves'   => $moves,
     ]);
@@ -1873,6 +1947,7 @@ if ($action === 'rebalance_tables') {
     $sess = $db->prepare('SELECT ps.*, e.created_by FROM poker_sessions ps JOIN events e ON ps.event_id = e.id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s) { echo json_encode(['ok' => false, 'error' => 'Session not found']); exit; }
     if (!is_owner_or_manager($db, $s['event_id'], $current, $isAdmin)) {
         http_response_code(403); echo json_encode(['ok' => false, 'error' => 'Access denied']); exit;
@@ -1972,6 +2047,7 @@ if ($action === 'save_payout_structure') {
         $sq = $db->prepare('SELECT event_id FROM poker_sessions WHERE id = ?');
         $sq->execute([$snap_sid]);
         $snap_eid = (int)($sq->fetchColumn() ?: 0);
+        $sq->closeCursor();
         // A game the caller does not run is not read or marked at all (v1.39.0):
         // its chip set was copied and its preset link rewritten without a check.
         if (!$snap_eid || !is_owner_or_manager($db, $snap_eid, $current, $isAdmin)) $snap_sid = 0;
@@ -1981,6 +2057,7 @@ if ($action === 'save_payout_structure') {
             $tq = $db->prepare('SELECT preset_id, use_beta, layout_id, layout_builtin FROM timer_state WHERE session_id = ?');
             $tq->execute([$snap_sid]);
             $trow = $tq->fetch();
+            $tq->closeCursor();
             if ($trow) {
                 $timer_config = json_encode([
                     'use_beta'  => (int)($trow['use_beta'] ?? 0),
@@ -2006,6 +2083,7 @@ if ($action === 'save_payout_structure') {
         $cq = $db->prepare('SELECT chip_set FROM poker_sessions WHERE id = ?');
         $cq->execute([$snap_sid]);
         $chip_set = pk_chip_set_json($cq->fetchColumn() ?: '');
+        $cq->closeCursor();
     }
 
     $pointsArr  = $_POST['points'] ?? [];
@@ -2041,6 +2119,7 @@ if ($action === 'save_payout_structure') {
         $uq = $db->prepare('SELECT * FROM payout_structures WHERE id = ?');
         $uq->execute([$update_id]);
         $target = $uq->fetch(PDO::FETCH_ASSOC);
+        $uq->closeCursor();
         if (!$target) { echo json_encode(['ok' => false, 'error' => 'That preset no longer exists.']); exit; }
         if (!pk_preset_can_write($target, $current, $isAdmin)) {
             http_response_code(403);
@@ -2085,6 +2164,7 @@ if ($action === 'load_payout_structure') {
     $sess = $db->prepare('SELECT ps.*, e.created_by FROM poker_sessions ps JOIN events e ON ps.event_id = e.id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s) { echo json_encode(['ok' => false, 'error' => 'Session not found']); exit; }
     if (!is_owner_or_manager($db, $s['event_id'], $current, $isAdmin)) {
         http_response_code(403); echo json_encode(['ok' => false, 'error' => 'Access denied']); exit;
@@ -2131,6 +2211,7 @@ if ($action === 'load_payout_structure') {
             $sq = $db->prepare('SELECT ps.*, e.created_by FROM poker_sessions ps JOIN events e ON ps.event_id = e.id WHERE ps.id = ?');
             $sq->execute([$session_id]);
             $s = $sq->fetch();
+            $sq->closeCursor();
         }
     }
 
@@ -2147,6 +2228,7 @@ if ($action === 'load_payout_structure') {
         $evL = $db->prepare('SELECT league_id FROM events WHERE id = ?');
         $evL->execute([(int)$s['event_id']]);
         $evLid = (int)$evL->fetchColumn();
+        $evL->closeCursor();
         if (!$evLid) $nj = 0;  // jackpots are league funds
         // Without a league role the jackpot stays as it was (v1.39.0): the rest
         // of the preset still loads, but only the league's owner or managers
@@ -2173,7 +2255,7 @@ if ($action === 'load_payout_structure') {
             $lq = $db->prepare('SELECT id FROM timer_layouts WHERE id = ? AND (is_global = 1 OR created_by = ?
                     OR league_id IN (SELECT league_id FROM league_members WHERE user_id = ?))');
             $lq->execute([$lid, (int)$current['id'], (int)$current['id']]);
-            if (!$lq->fetch()) $lid = 0;
+            if (!db_one($lq)) $lid = 0;
         }
         $lkey = (string)($tc['layout_builtin'] ?? '');
         if (!pk_is_timer_builtin($lkey)) $lkey = '';
@@ -2226,12 +2308,14 @@ if ($action === 'load_payout_structure') {
     $sess2 = $db->prepare('SELECT * FROM poker_sessions WHERE id = ?');
     $sess2->execute([$session_id]);
     $sessRow = $sess2->fetch();
+    $sess2->closeCursor();
 
     // Current timer flags so the client can retarget the Timer button and
     // refresh the Blinds pane without another round-trip.
     $tq2 = $db->prepare('SELECT use_beta, preset_id, layout_id, layout_builtin FROM timer_state WHERE session_id = ?');
     $tq2->execute([$session_id]);
     $trow2 = $tq2->fetch() ?: [];
+    $tq2->closeCursor();
 
     // Legacy-preset guard: a structure saved before v0.2089 carries no blind
     // schedule ("NULL = legacy"), and applying one used to leave a tournament
@@ -2272,6 +2356,7 @@ if ($action === 'resolve_ticket') {
                         JOIN poker_sessions ps ON ps.id = t.source_session_id WHERE t.id = ?');
     $tq->execute([$ticket_id]);
     $t = $tq->fetch();
+    $tq->closeCursor();
     if (!$t) { echo json_encode(['ok' => false, 'error' => 'Ticket not found']); exit; }
     if (!is_owner_or_manager($db, (int)$t['source_event_id'], $current, $isAdmin)) {
         http_response_code(403); echo json_encode(['ok' => false, 'error' => 'Access denied']); exit;
@@ -2284,6 +2369,7 @@ if ($action === 'resolve_ticket') {
         $tev = $db->prepare('SELECT id, title FROM events WHERE id = ? AND is_poker = 1 AND id != ?');
         $tev->execute([$new_target, (int)$t['source_event_id']]);
         $tevRow = $tev->fetch();
+        $tev->closeCursor();
         if (!$tevRow || !is_owner_or_manager($db, $new_target, $current, $isAdmin) || event_is_cancelled($db, $new_target)) {
             echo json_encode(['ok' => false, 'error' => 'New target must be another poker event you manage.']); exit;
         }
@@ -2339,6 +2425,7 @@ if ($action === 'void_jackpot_entry') {
     $sess = $db->prepare('SELECT ps.*, e.league_id FROM poker_sessions ps JOIN events e ON e.id = ps.event_id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s || empty($s['league_id'])) { echo json_encode(['ok' => false, 'error' => 'Session/league not found']); exit; }
     // League money needs a league role — see pk_can_manage_league_money().
     if (!pk_can_manage_league_money($db, (int)$s['league_id'], (int)$current['id'], $isAdmin)) {
@@ -2349,6 +2436,7 @@ if ($action === 'void_jackpot_entry') {
     $eq = $db->prepare('SELECT * FROM league_jackpot_log WHERE id = ? AND jackpot_id = ?');
     $eq->execute([$entry_id, (int)$fund['id']]);
     $entry = $eq->fetch();
+    $eq->closeCursor();
     if (!$entry) jp_fail($db, 'Entry not found');
     if ((int)$entry['voided']) jp_fail($db, 'Already voided');
     $newBal = (int)$fund['balance'] - (int)$entry['amount'];
@@ -2373,6 +2461,7 @@ if ($action === 'adjust_jackpot') {
     $sess = $db->prepare('SELECT ps.*, e.league_id FROM poker_sessions ps JOIN events e ON e.id = ps.event_id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s || empty($s['league_id'])) { echo json_encode(['ok' => false, 'error' => 'Session/league not found']); exit; }
     // League money needs a league role — see pk_can_manage_league_money().
     if (!pk_can_manage_league_money($db, (int)$s['league_id'], (int)$current['id'], $isAdmin)) {
@@ -2408,6 +2497,7 @@ if ($action === 'toggle_bounty') {
     $p = $db->prepare('SELECT bounty_in, display_name FROM poker_players WHERE id = ?');
     $p->execute([$player_id]);
     $row = $p->fetch();
+    $p->closeCursor();
     $now = (int)$row['bounty_in'] ? 0 : 1;
     $db->prepare('UPDATE poker_players SET bounty_in = ? WHERE id = ?')->execute([$now, $player_id]);
     pk_log($db, (int)$session['id'], (int)$current['id'], 'bounty', $player_id, (string)$row['display_name'],
@@ -2416,7 +2506,7 @@ if ($action === 'toggle_bounty') {
 
     $pl = $db->prepare('SELECT * FROM poker_players WHERE id = ?');
     $pl->execute([$player_id]);
-    echo json_encode(['ok' => true, 'player' => $pl->fetch(), 'pool' => calc_pool($db, (int)$session['id'])]);
+    echo json_encode(['ok' => true, 'player' => db_one($pl), 'pool' => calc_pool($db, (int)$session['id'])]);
     exit;
 }
 
@@ -2435,6 +2525,7 @@ if ($action === 'toggle_jackpot') {
     $p = $db->prepare('SELECT jackpot_in, display_name FROM poker_players WHERE id = ?');
     $p->execute([$player_id]);
     $row = $p->fetch();
+    $p->closeCursor();
     $now = (int)$row['jackpot_in'] ? 0 : 1;
     $db->prepare('UPDATE poker_players SET jackpot_in = ? WHERE id = ?')->execute([$now, $player_id]);
     pk_log($db, (int)$session['id'], (int)$current['id'], 'jackpot', $player_id, (string)$row['display_name'],
@@ -2442,7 +2533,7 @@ if ($action === 'toggle_jackpot') {
 
     $pl = $db->prepare('SELECT * FROM poker_players WHERE id = ?');
     $pl->execute([$player_id]);
-    echo json_encode(['ok' => true, 'player' => $pl->fetch(), 'pool' => calc_pool($db, (int)$session['id'])]);
+    echo json_encode(['ok' => true, 'player' => db_one($pl), 'pool' => calc_pool($db, (int)$session['id'])]);
     exit;
 }
 
@@ -2460,6 +2551,7 @@ if ($action === 'record_jackpot_hit') {
     $sess = $db->prepare('SELECT ps.*, e.league_id, e.title FROM poker_sessions ps JOIN events e ON e.id = ps.event_id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s) { echo json_encode(['ok' => false, 'error' => 'Session not found']); exit; }
     if (empty($s['league_id'])) { echo json_encode(['ok' => false, 'error' => 'This event has no league (jackpots are league funds).']); exit; }
     // League money needs a league role — see pk_can_manage_league_money().
@@ -2515,6 +2607,7 @@ if ($action === 'delete_payout_structure') {
     $p = $db->prepare('SELECT * FROM payout_structures WHERE id = ?');
     $p->execute([$structure_id]);
     $struct = $p->fetch();
+    $p->closeCursor();
     if (!$struct) { echo json_encode(['ok' => false, 'error' => 'Not found']); exit; }
     if ((int)$struct['is_default']) { echo json_encode(['ok' => false, 'error' => 'Cannot delete default']); exit; }
     if ((int)($struct['is_global'] ?? 0) && !$isAdmin) {
@@ -2542,7 +2635,7 @@ if ($action === 'set_default_payout_structure') {
     $structure_id = (int)($_POST['structure_id'] ?? 0);
     $p = $db->prepare('SELECT id FROM payout_structures WHERE id = ?');
     $p->execute([$structure_id]);
-    if (!$p->fetch()) { echo json_encode(['ok' => false, 'error' => 'Structure not found']); exit; }
+    if (!db_one($p)) { echo json_encode(['ok' => false, 'error' => 'Structure not found']); exit; }
 
     $db->prepare('UPDATE payout_structures SET is_default = 0 WHERE is_default = 1')->execute();
     $db->prepare('UPDATE payout_structures SET is_default = 1, is_global = 1 WHERE id = ?')->execute([$structure_id]);

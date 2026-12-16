@@ -394,8 +394,14 @@ case 'add_contact': {
     $L = $db->prepare('SELECT name FROM leagues WHERE id = ?');
     $L->execute([$league_id]);
     $lname = (string)$L->fetchColumn();
+    $L->closeCursor();   // a read left open would make the writes below fail at once (see db_append())
 
-    $res = league_add_one_contact($db, $league_id, $lname, $name, $email, $phoneRaw, $uid);
+    try {
+        $res = league_add_one_contact($db, $league_id, $lname, $name, $email, $phoneRaw, $uid);
+    } catch (PDOException $e) {
+        if (!db_is_lock_error($e)) throw $e;
+        fail('The site is busy right now and could not add them. Try again in a moment.', 503);
+    }
     if ($res === 'already') fail('Already in this league.');
     if ($res === 'invalid') fail('Provide a valid name and an email or phone number.');
     ok($res === 'invited' ? ['invited' => true] : ['pending' => true]);
@@ -415,6 +421,11 @@ case 'import_contacts': {
     $L = $db->prepare('SELECT name FROM leagues WHERE id = ?');
     $L->execute([$league_id]);
     $lname = (string)$L->fetchColumn();
+    // Each contact below is a write and a message sent over the network. A
+    // read left open across them pins this request to the database as it was
+    // when the batch began, and the first save anyone else makes then fails
+    // every write here at once (see db_append()). So each read is finished.
+    $L->closeCursor();
 
     // Only the caller's own contacts are importable.
     $sel = $db->prepare('SELECT contact_name, contact_email, contact_phone FROM user_contacts WHERE id = ? AND owner_user_id = ?');
@@ -422,14 +433,22 @@ case 'import_contacts': {
     foreach ($ids as $cid) {
         $sel->execute([$cid, $uid]);
         $c = $sel->fetch();
+        $sel->closeCursor();
         if (!$c) { $skipped++; continue; }
-        $res = league_add_one_contact(
-            $db, $league_id, $lname,
-            (string)$c['contact_name'],
-            (string)($c['contact_email'] ?? ''),
-            (string)($c['contact_phone'] ?? ''),
-            $uid
-        );
+        // "A skip never aborts the batch": one contact that cannot be saved
+        // is counted as skipped and noted, and the rest still go.
+        try {
+            $res = league_add_one_contact(
+                $db, $league_id, $lname,
+                (string)$c['contact_name'],
+                (string)($c['contact_email'] ?? ''),
+                (string)($c['contact_phone'] ?? ''),
+                $uid
+            );
+        } catch (Throwable $e) {
+            error_log('GameNight: import_contacts could not add one contact to league id=' . $league_id . ': ' . $e->getMessage());
+            $res = 'error';
+        }
         if ($res === 'invited' || $res === 'pending') $invited++;
         else $skipped++;
     }

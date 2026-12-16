@@ -22,6 +22,10 @@ if ($event_id > 0 && $token !== '') {
     $stmt = $db->prepare('SELECT id, title, start_date, end_date, start_time, end_time, walkin_token, visibility, created_by, cancelled_at FROM events WHERE id = ?');
     $stmt->execute([$event_id]);
     $row = $stmt->fetch();
+    // Finished here: left open, this read lasted the whole request, and every
+    // save further down (the sign-up itself, the seat) was refused at once
+    // whenever another request was saving (see db_append() in db.php).
+    $stmt->closeCursor();
     if ($row && hash_equals((string)$row['walkin_token'], $token)) {
         $event = $row;
     }
@@ -124,6 +128,7 @@ if (!$invalid && $_SERVER['REQUEST_METHOD'] === 'POST') {
                     $psess = $db->prepare('SELECT id FROM poker_sessions WHERE event_id = ?');
                     $psess->execute([$event_id]);
                     $psRow = $psess->fetch();
+                    $psess->closeCursor();   // finished before the sync writes (see db_append() in db.php)
                     if ($psRow) {
                         sync_invitees($db, $psRow['id'], $event_id);
                         $pp = $db->prepare('SELECT id FROM poker_players WHERE session_id = ? AND LOWER(display_name) = LOWER(?) AND removed = 0');

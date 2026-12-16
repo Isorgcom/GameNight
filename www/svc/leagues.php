@@ -143,11 +143,13 @@ function league_add_one_contact(PDO $db, int $league_id, string $lname, string $
         $u = $db->prepare('SELECT id, username, email, phone, preferred_contact FROM users WHERE LOWER(email) = ? LIMIT 1');
         $u->execute([$email]);
         $existing = $u->fetch() ?: null;
+        $u->closeCursor();   // finished before the writes and the send below (see db_append())
     }
     if (!$existing && $phone !== '') {
         $u = $db->prepare('SELECT id, username, email, phone, preferred_contact FROM users WHERE phone = ? LIMIT 1');
         $u->execute([$phone]);
         $existing = $u->fetch() ?: null;
+        $u->closeCursor();
     }
 
     if ($existing) {
@@ -160,7 +162,9 @@ function league_add_one_contact(PDO $db, int $league_id, string $lname, string $
     if ($email !== '') {
         $dup = $db->prepare('SELECT 1 FROM league_members WHERE league_id = ? AND user_id IS NULL AND LOWER(contact_email) = ? LIMIT 1');
         $dup->execute([$league_id, $email]);
-        if ($dup->fetchColumn()) return 'already';
+        $isDup = (bool)$dup->fetchColumn();
+        $dup->closeCursor();
+        if ($isDup) return 'already';
     }
     $token = bin2hex(random_bytes(16));
     $db->prepare(

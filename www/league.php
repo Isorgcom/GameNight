@@ -153,16 +153,26 @@ if ($canManageMembers && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['actio
             $u = $db->prepare('SELECT id, username, email, phone, preferred_contact FROM users WHERE LOWER(email) = ? LIMIT 1');
             $u->execute([$email]);
             $existing = $u->fetch() ?: null;
+            $u->closeCursor();   // finished before the writes below (see db_append() in db.php)
         }
         if (!$existing && $phone !== '') {
             $u = $db->prepare('SELECT id, username, email, phone, preferred_contact FROM users WHERE phone = ? LIMIT 1');
             $u->execute([$phone]);
             $existing = $u->fetch() ?: null;
+            $u->closeCursor();
         }
 
         if ($existing) {
             // A registered account is invited (accept link), never enrolled outright.
-            $res = league_invite_account($db, $league_id, (int)$existing['id'], $email, $phone, $uid, $send_invites);
+            // One row the database was too busy to take is reported with the
+            // other rows that could not be imported; the rest of the file still goes.
+            try {
+                $res = league_invite_account($db, $league_id, (int)$existing['id'], $email, $phone, $uid, $send_invites);
+            } catch (PDOException $e) {
+                if (!db_is_lock_error($e)) throw $e;
+                $errors[] = $name . ' (the site was busy, try this one again)';
+                continue;
+            }
             if ($res === 'invited') { $linked++; $imported++; } else { $skipped++; }
             continue;
         }

@@ -253,6 +253,12 @@ function get_db(): PDO {
         // Wait up to 5s on lock contention before returning SQLITE_BUSY. Without this,
         // concurrent writers (web request + forked cron_drain.php + scheduled cron tick)
         // race and immediately fail with "database is locked", silently dropping notifications.
+        // It covers one writer waiting for another. It does NOT cover a write made
+        // while this connection still has a read open (one fetch(), the statement
+        // kept in a variable): if another request is saving just then, or has saved
+        // since, that write is refused at once, however long the timeout. Finish the
+        // read first (closeCursor()); see db_append() for the rows that must be
+        // saved regardless.
         $pdo->exec('PRAGMA busy_timeout = 5000');
         // Enforce FK constraints. SQLite defaults to OFF for backwards compat, which made
         // every ON DELETE CASCADE in the schema decorative — orphans accumulated across
@@ -1828,6 +1834,13 @@ JSON;
     // Manually-added members of an event chat (guests of the chat, not the
     // event): the roster sync must not remove them.
     try { $pdo->exec("ALTER TABLE dm_participants ADD COLUMN manual_add INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
+    // A remember-me secret is changed in place on every return visit. The one
+    // it replaced stays good until the new one is used, and is answered with
+    // that same new one (consume_remember_cookie()): its hash, and the new
+    // secret sealed under a key only the old secret gives.
+    try { $pdo->exec("ALTER TABLE remember_tokens ADD COLUMN prev_hash TEXT"); } catch (Exception $e) {}
+    try { $pdo->exec("ALTER TABLE remember_tokens ADD COLUMN prev_next TEXT"); } catch (Exception $e) {}
+
     // The newest message a member's last email/text alert was about, so "newer
     // than what I was told about" is an id comparison (dm_alert_drain()).
     // The fill runs once, with the ALTER: everything already alerted, and
@@ -4083,21 +4096,98 @@ function sanitize_html(string $html): string {
     return $out;
 }
 
+/**
+ * One row, or one value, from a statement, with the read finished.
+ *
+ * A statement read once and left alone keeps a read open on the connection,
+ * and the next save is refused at once if another request is saving (see
+ * db_append() below). Where the fetch has a line of its own, closeCursor()
+ * on the next line does the same; these are for a fetch that sits inside an
+ * expression: an if, an argument, the array a page answers with.
+ */
+function db_one(PDOStatement $st, int $mode = PDO::FETCH_DEFAULT) {
+    $row = $st->fetch($mode);
+    $st->closeCursor();
+    return $row;
+}
+function db_val(PDOStatement $st) {
+    $v = $st->fetchColumn();
+    $st->closeCursor();
+    return $v;
+}
+
+/** SQLite's "database is locked" (SQLITE_BUSY), by the text PDO reports it with. */
+function db_is_lock_error(Throwable $e): bool {
+    return $e instanceof PDOException && stripos($e->getMessage(), 'database is locked') !== false;
+}
+
+/**
+ * Insert one self-contained row into an append-only table (a log), and get it
+ * saved even when this connection cannot write.
+ *
+ * Why it sometimes cannot: a statement read with one fetch() and still held
+ * in a variable keeps a read open on the connection. While it is open, this
+ * connection's next write is refused AT ONCE with "database is locked" if
+ * any other request is saving at that instant or has saved since the read
+ * began. busy_timeout does not apply: SQLite will not wait to turn a read
+ * into a write, and the read belongs to some caller up the stack. The same
+ * holds for a write inside beginTransaction() after a read; a transaction
+ * that reads and then writes starts with exec('BEGIN IMMEDIATE'), which
+ * does wait its turn.
+ *
+ * On live this lost game-log and activity lines, answered an error for
+ * actions that had already been saved, and (in sms_log() and _log_email(),
+ * which dropped a failed write) let a message go out with nothing in the
+ * send log. A second connection has no read open, so it waits its turn like
+ * any writer and the row is saved.
+ *
+ * Not inside a transaction: a row saved on the side would outlive a
+ * rollback, so there the error stays the caller's to handle, as it always was.
+ *
+ * Returns the new row's id, or null when it could not be saved at all (noted
+ * in the error log): a log line must never turn a finished action into an
+ * error page. Anything that is not a lock error still throws.
+ *
+ * For a row that nothing else in the request depends on. It is not a way to
+ * make an ordinary write succeed: the fix for those is to finish the read
+ * first (closeCursor(), fetchAll(), or let the statement go out of scope).
+ */
+function db_append(string $sql, array $params = []): ?int {
+    $db = get_db();
+    try {
+        $db->prepare($sql)->execute($params);
+        return (int)$db->lastInsertId();
+    } catch (PDOException $e) {
+        if (!db_is_lock_error($e) || $db->inTransaction()) throw $e;
+    }
+    $table = preg_match('/INSERT\s+INTO\s+([a-z_]+)/i', $sql, $m) ? $m[1] : 'a log table';
+    try {
+        $side = new PDO('sqlite:' . DB_PATH);
+        $side->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $side->exec('PRAGMA busy_timeout = 5000');
+        $side->exec('PRAGMA foreign_keys = ON');
+        $side->prepare($sql)->execute($params);
+        $id = (int)$side->lastInsertId();
+        $side = null;
+        error_log("GameNight: a $table row was saved on a second connection (this one had a read left open and was refused)");
+        return $id;
+    } catch (Throwable $e2) {
+        error_log("GameNight: a $table row could not be saved: " . $e2->getMessage());
+        return null;
+    }
+}
+
 function db_log_activity(int $user_id, string $action, string $severity = 'info'): void {
     // Strip control characters to prevent log injection
     $action = preg_replace('/[\x00-\x1F\x7F]/', '', $action);
-    $stmt = get_db()->prepare(
-        'INSERT INTO activity_log (user_id, action, ip, severity) VALUES (?, ?, ?, ?)'
-    );
-    $stmt->execute([$user_id, $action, get_client_ip(), $severity]);
+    db_append('INSERT INTO activity_log (user_id, action, ip, severity) VALUES (?, ?, ?, ?)',
+              [$user_id, $action, get_client_ip(), $severity]);
 }
 
 function db_log_anon_activity(string $action, string $severity = 'info'): void {
     $action = preg_replace('/[\x00-\x1F\x7F]/', '', $action);
-    $stmt = get_db()->prepare(
-        'INSERT INTO activity_log (user_id, action, ip, severity) VALUES (0, ?, ?, ?)'
-    );
-    $stmt->execute([$action, get_client_ip(), $severity]);
+    db_append('INSERT INTO activity_log (user_id, action, ip, severity) VALUES (0, ?, ?, ?)',
+              [$action, get_client_ip(), $severity]);
 }
 
 // ── Sign-up mail guard (v1.19.8) ─────────────────────────────────────────────
@@ -4600,6 +4690,7 @@ function auto_add_to_league(PDO $db, int $event_id, int $user_id): void {
     $ev = $db->prepare('SELECT league_id FROM events WHERE id = ?');
     $ev->execute([$event_id]);
     $lid = $ev->fetchColumn();
+    $ev->closeCursor();   // finished before the insert (see db_append())
     if (!$lid) return;
     $db->prepare(
         "INSERT OR IGNORE INTO league_members (league_id, user_id, role, joined_at)
@@ -4625,6 +4716,7 @@ function league_enrol_if_approved(PDO $db, int $event_id, ?string $username = nu
     $ev = $db->prepare('SELECT league_id, created_by FROM events WHERE id = ?');
     $ev->execute([$event_id]);
     $e = $ev->fetch();
+    $ev->closeCursor();   // finished before the writes below (see db_append())
     if (!$e || (int)$e['league_id'] <= 0) return;
     $sql  = "SELECT user_id, MAX(CASE WHEN COALESCE(join_source, '') <> '' THEN 1 ELSE 0 END) AS self_joined
              FROM event_invites
@@ -4635,7 +4727,25 @@ function league_enrol_if_approved(PDO $db, int $event_id, ?string $username = nu
     $q->execute($args);
     foreach ($q->fetchAll() as $r) {
         if ((int)$r['self_joined'] === 1) auto_add_to_league($db, $event_id, (int)$r['user_id']);
-        else league_invite_account($db, (int)$e['league_id'], (int)$r['user_id'], '', '', (int)$e['created_by']);
+        else league_invite_account_quiet($db, (int)$e['league_id'], (int)$r['user_id'], '', '', (int)$e['created_by']);
+    }
+}
+
+/**
+ * league_invite_account() for a caller that invites as a SIDE EFFECT of
+ * something else (approving a guest, buying a player in, saving an event).
+ * A database too busy to take the invitation must not interrupt that: the
+ * invitation is skipped, as it always was there, and noted in the error log.
+ * The paths where a host adds someone to a league call the plain one and
+ * report the real cause.
+ */
+function league_invite_account_quiet(PDO $db, int $league_id, int $user_id, string $typed_email, string $typed_phone, int $invited_by, bool $notify = true): string {
+    try {
+        return league_invite_account($db, $league_id, $user_id, $typed_email, $typed_phone, $invited_by, $notify);
+    } catch (PDOException $e) {
+        if (!db_is_lock_error($e)) throw $e;
+        error_log("GameNight: a league invitation was skipped (league id=$league_id, user id=$user_id): database is locked");
+        return 'already';
     }
 }
 
@@ -4656,6 +4766,11 @@ function league_invite_account(PDO $db, int $league_id, int $user_id, string $ty
     $u = $db->prepare('SELECT username, email, phone, preferred_contact FROM users WHERE id = ?');
     $u->execute([$user_id]);
     $acct = $u->fetch();
+    // Finish both reads before the insert and the send below: a read left
+    // open makes this connection's next write fail at once if anyone else
+    // has saved in the meantime (see db_append()).
+    $m->closeCursor();
+    $u->closeCursor();
     if (!$acct) return 'already';
     $typed_email = strtolower(trim($typed_email));
     $typed_phone = $typed_phone !== '' ? normalize_phone(trim($typed_phone)) : '';
@@ -4665,11 +4780,18 @@ function league_invite_account(PDO $db, int $league_id, int $user_id, string $ty
                         (league_id, user_id, role, contact_name, contact_email, contact_phone, invited_by, invited_at, invite_token, invited_user_id)
                       VALUES (?, NULL, 'member', ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?)")
            ->execute([$league_id, (string)$acct['username'], $typed_email ?: null, $typed_phone ?: null, $invited_by, $token, $user_id]);
-    } catch (Exception $e) { return 'already'; }   // a pending row for that email exists already
+    } catch (PDOException $e) {
+        // A pending row for that email exists already. Only that: this used to
+        // answer "already" for ANY failure, so a write refused for another
+        // reason was reported to the host as "already in this league".
+        if ((string)$e->getCode() !== '23000') throw $e;
+        return 'already';
+    }
     if ($notify && function_exists('send_notification')) {
         $ln = $db->prepare('SELECT name FROM leagues WHERE id = ?');
         $ln->execute([$league_id]);
         $lname = (string)($ln->fetchColumn() ?: 'a league');
+        $ln->closeCursor();
         $url = get_site_url() . '/league_invite.php?token=' . $token;
         if (get_setting('url_shortener_enabled') === '1' && function_exists('shorten_url')) { $url = shorten_url($url); }
         send_notification(
@@ -4712,23 +4834,26 @@ function auto_add_pending_to_league(PDO $db, int $league_id, string $name, strin
         $u = $db->prepare('SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1');
         $u->execute([$email]);
         $uid = (int)($u->fetchColumn() ?: 0);
+        $u->closeCursor();
     }
     if ($uid === 0 && $phone !== '') {
         $u = $db->prepare('SELECT id FROM users WHERE phone = ? LIMIT 1');
         $u->execute([$phone]);
         $uid = (int)($u->fetchColumn() ?: 0);
+        $u->closeCursor();
     }
     if ($uid === 0) {
         $u = $db->prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1');
         $u->execute([$name]);
         $uid = (int)($u->fetchColumn() ?: 0);
+        $u->closeCursor();
     }
 
     // Pending-contact rows need email or phone to dedup and to claim on signup.
     if ($uid === 0 && $email === '' && $phone === '') return;
     if ($uid > 0) {
         // A registered account is INVITED (accept link), never enrolled by the host's act.
-        league_invite_account($db, $league_id, $uid, $email, $phone, $invited_by, true);
+        league_invite_account_quiet($db, $league_id, $uid, $email, $phone, $invited_by, true);
         return;
     }
 

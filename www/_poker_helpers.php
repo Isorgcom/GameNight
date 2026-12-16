@@ -109,6 +109,7 @@ function pk_jackpot_sync_contribution($db, int $session_id, ?int $actor_id): int
                           FROM poker_sessions ps JOIN events e ON e.id = ps.event_id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s || $s['game_type'] !== 'tournament') return 0;
 
     $per = (int)($s['jackpot_amount'] ?? 0);
@@ -125,6 +126,7 @@ function pk_jackpot_sync_contribution($db, int $session_id, ?int $actor_id): int
     }
     $bq->execute([$session_id]);
     $units = (int)$bq->fetchColumn();
+    $bq->closeCursor();
     if ($units <= 0) return 0;
 
     try {
@@ -133,6 +135,7 @@ function pk_jackpot_sync_contribution($db, int $session_id, ?int $actor_id): int
                               WHERE jackpot_id = ? AND session_id = ? AND event_type = 'contribution' AND voided = 0");
         $prev->execute([(int)$fund['id'], $session_id]);
         $already = (int)$prev->fetchColumn();
+        $prev->closeCursor();
         $owed = $units * $per - $already;
         if ($owed <= 0) return 0;
 
@@ -172,6 +175,7 @@ function save_user_session_defaults($db, int $user_id, ?int $league_id, array $d
         $sel->execute([$user_id, $league_id]);
     }
     $existing = $sel->fetchColumn();
+    $sel->closeCursor();
 
     if ($existing) {
         $set  = implode(',', array_map(fn($c) => "$c = ?", $safeCols));
@@ -286,12 +290,14 @@ function pk_apply_event_blinds(PDO $db, int $session_id, int $event_id, array $c
         $pq = $db->prepare('SELECT session_id FROM blind_presets WHERE id = ?');
         $pq->execute([$preset_id]);
         $prow = $pq->fetch();
+        $pq->closeCursor();
         $is_local = $prow && (int)($prow['session_id'] ?? 0) === $session_id;
     }
     if (!$is_local) {
         $eq = $db->prepare('SELECT title FROM events WHERE id = ?');
         $eq->execute([$event_id]);
         $name = mb_substr('Schedule — ' . (string)$eq->fetchColumn(), 0, 80);
+        $eq->closeCursor();
         $db->prepare('INSERT INTO blind_presets (name, created_by, session_id) VALUES (?, ?, ?)')
            ->execute([$name, $user_id, $session_id]);
         $preset_id = (int)$db->lastInsertId();
@@ -524,51 +530,104 @@ function calc_pool($db, $session_id) {
     ];
 }
 
-// Sync invitees from event_invites into poker_players
-function sync_invitees($db, $session_id, $event_id) {
-    // Include removed players so they don't get re-added
-    $existing = $db->prepare('SELECT LOWER(display_name) as dn FROM poker_players WHERE session_id = ?');
-    $existing->execute([$session_id]);
-    $existingNames = array_column($existing->fetchAll(), 'dn');
+// Sync invitees from event_invites into poker_players.
+//
+// Runs on every refresh of the check-in console and of Game Day (get_session,
+// every 10 seconds from every open screen), so it must cost nothing when
+// nothing changed. It used to run one UPDATE per guest on every call whether
+// or not anything differed: a 16-player game with two screens open was about
+// 200 commits a minute, and those commits are what made other requests fail
+// with "database is locked" (see db_append() in db.php for how). Now it works
+// out what differs first and returns without writing when nothing does.
+//
+// Returns the number of rows changed; -1 when there was something to save and
+// it could not be saved this time (the database was locked). That heals
+// itself: the next call works it out again.
+function sync_invitees($db, $session_id, $event_id): int {
+    $ops = sync_invitees_plan($db, $session_id, $event_id);
+    if (!$ops) return 0;
 
-    // Sync approved AND pending invitees into poker_players so the host can see
-    // pending players in checkin.php and approve/deny them. Denied rows stay hidden.
+    // Inside a caller's transaction the changes ride in it. Otherwise they
+    // get one of their own, taken for writing up front (BEGIN IMMEDIATE waits
+    // its turn; a plain BEGIN that reads first would be refused instead), and
+    // the plan is made AGAIN inside it: poker_players has no unique index on
+    // the name, so two screens that both saw a new guest would otherwise both
+    // insert them.
+    $own = !$db->inTransaction();
+    try {
+        if ($own) {
+            $db->exec('BEGIN IMMEDIATE');
+            $ops = sync_invitees_plan($db, $session_id, $event_id);
+        }
+        $changed = sync_invitees_apply($db, $session_id, $ops);
+        if ($own) $db->exec('COMMIT');
+        return $changed;
+    } catch (Throwable $e) {
+        if ($own && $db->inTransaction()) { try { $db->exec('ROLLBACK'); } catch (Throwable $e2) {} }
+        if ($own && db_is_lock_error($e)) {
+            error_log('GameNight: sync_invitees could not save for session id=' . (int)$session_id . ' (database is locked); the next refresh works it out again');
+            return -1;
+        }
+        throw $e;
+    }
+}
+
+// What sync_invitees() has to change, as a list of operations, reading only.
+// Both reads are taken to the end (fetchAll), so nothing is left open.
+function sync_invitees_plan($db, $session_id, $event_id): array {
+    // Every row of the session, removed ones too, so a removed player is not re-added.
+    $st = $db->prepare('SELECT id, LOWER(display_name) AS dn, rsvp, removed FROM poker_players WHERE session_id = ?');
+    $st->execute([$session_id]);
+    $rows = $st->fetchAll();
+    $existingNames = array_column($rows, 'dn');
+
+    // Approved AND pending invitees, so the host can see pending players in
+    // checkin.php and approve or deny them. Denied rows stay hidden.
     // The account, if any, is the invite's own user_id (set by the host at
     // write time), never a name match: the roster row's user_id is what a
     // player's results and tickets attach to.
-    $invites = $db->prepare("SELECT ei.username, ei.rsvp, ei.user_id FROM event_invites ei WHERE ei.event_id = ? AND ei.approval_status IN ('approved', 'pending') GROUP BY LOWER(ei.username)");
-    $invites->execute([$event_id]);
+    $st = $db->prepare("SELECT ei.username, LOWER(ei.username) AS ln, ei.rsvp, ei.user_id FROM event_invites ei WHERE ei.event_id = ? AND ei.approval_status IN ('approved', 'pending') GROUP BY LOWER(ei.username)");
+    $st->execute([$event_id]);
+    $invites = $st->fetchAll();
 
-    $pIns = $db->prepare('INSERT INTO poker_players (session_id, user_id, display_name, rsvp) VALUES (?, ?, ?, ?)');
-    $pUpd = $db->prepare('UPDATE poker_players SET rsvp = ? WHERE session_id = ? AND LOWER(display_name) = LOWER(?)');
-
-    // Also prepare a statement to un-remove players who re-RSVP (e.g., were removed then RSVPed again)
-    $pUnremove = $db->prepare('UPDATE poker_players SET removed = 0, rsvp = ? WHERE session_id = ? AND LOWER(display_name) = LOWER(?) AND removed = 1');
-
+    $ops = [];
     $invitedNames = [];
-    foreach ($invites->fetchAll() as $inv) {
+    foreach ($invites as $inv) {
         $invitedNames[] = strtolower($inv['username']);
         if (!in_array(strtolower($inv['username']), $existingNames)) {
-            $pIns->execute([$session_id, $inv['user_id'], $inv['username'], $inv['rsvp']]);
-        } else {
-            $pUpd->execute([$inv['rsvp'], $session_id, $inv['username']]);
-            // If a removed player RSVPs again, bring them back
-            if ($inv['rsvp'] === 'yes') {
-                $pUnremove->execute([$inv['rsvp'], $session_id, $inv['username']]);
-            }
+            $ops[] = ['insert', $inv['user_id'], $inv['username'], $inv['rsvp']];
+            continue;
+        }
+        foreach ($rows as $r) {
+            if ($r['dn'] !== $inv['ln']) continue;
+            // A removed player who RSVPs yes again comes back.
+            if ((string)$r['removed'] === '1' && $inv['rsvp'] === 'yes') $ops[] = ['unremove', (int)$r['id'], $inv['rsvp']];
+            elseif ($r['rsvp'] !== $inv['rsvp'])                         $ops[] = ['rsvp', (int)$r['id'], $inv['rsvp']];
         }
     }
+    // Soft-remove an active player whose invite was deleted or denied. Only
+    // rows that are plainly active (removed = 0), as the query this replaces
+    // selected them, so an already-removed row is never touched.
+    foreach ($rows as $r) {
+        if ((string)$r['removed'] === '0' && !in_array($r['dn'], $invitedNames)) $ops[] = ['remove', (int)$r['id']];
+    }
+    return $ops;
+}
 
-    // Soft-remove poker_players whose invite was deleted or denied (no longer in event_invites).
-    // Only affects non-removed players to avoid flipping already-removed rows.
-    $activePs = $db->prepare('SELECT id, LOWER(display_name) as dn FROM poker_players WHERE session_id = ? AND removed = 0');
-    $activePs->execute([$session_id]);
-    $pRemove = $db->prepare('UPDATE poker_players SET removed = 1 WHERE id = ?');
-    foreach ($activePs->fetchAll() as $ap) {
-        if (!in_array($ap['dn'], $invitedNames)) {
-            $pRemove->execute([$ap['id']]);
+function sync_invitees_apply($db, $session_id, array $ops): int {
+    $ins   = $db->prepare('INSERT INTO poker_players (session_id, user_id, display_name, rsvp) VALUES (?, ?, ?, ?)');
+    $rsvp  = $db->prepare('UPDATE poker_players SET rsvp = ? WHERE id = ?');
+    $back  = $db->prepare('UPDATE poker_players SET removed = 0, rsvp = ? WHERE id = ?');
+    $gone  = $db->prepare('UPDATE poker_players SET removed = 1 WHERE id = ?');
+    foreach ($ops as $op) {
+        switch ($op[0]) {
+            case 'insert':   $ins->execute([$session_id, $op[1], $op[2], $op[3]]); break;
+            case 'rsvp':     $rsvp->execute([$op[2], $op[1]]); break;
+            case 'unremove': $back->execute([$op[2], $op[1]]); break;
+            case 'remove':   $gone->execute([$op[1]]); break;
         }
     }
+    return count($ops);
 }
 
 // Get all players for a session (excludes removed players), with approval_status from event_invites
@@ -612,6 +671,10 @@ function auto_assign_table($db, $session_id, $player_id): ?int {
     $sess = $db->prepare('SELECT num_tables, auto_assign_tables, seats_per_table FROM poker_sessions WHERE id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    // Each lookup here is finished before the seat is saved: a read left open
+    // makes that save fail at once when another screen is saving (see
+    // db_append() in db.php), which left a player bought in with no seat.
+    $sess->closeCursor();
     if (!$s || !(int)$s['auto_assign_tables']) return null;
 
     // Single table: just assign to table 1
@@ -619,6 +682,7 @@ function auto_assign_table($db, $session_id, $player_id): ?int {
         $cur = $db->prepare('SELECT table_number FROM poker_players WHERE id = ?');
         $cur->execute([$player_id]);
         $row = $cur->fetch();
+        $cur->closeCursor();
         if ($row && $row['table_number'] !== null) return (int)$row['table_number'];
         $seat = pick_random_seat($db, $session_id, 1);
         $db->prepare('UPDATE poker_players SET table_number = 1, seat_number = ? WHERE id = ?')->execute([$seat, $player_id]);
@@ -629,6 +693,7 @@ function auto_assign_table($db, $session_id, $player_id): ?int {
     $cur = $db->prepare('SELECT table_number FROM poker_players WHERE id = ?');
     $cur->execute([$player_id]);
     $row = $cur->fetch();
+    $cur->closeCursor();
     if ($row && $row['table_number'] !== null) return (int)$row['table_number'];
 
     $num = (int)$s['num_tables'];
@@ -669,6 +734,7 @@ function rebalance_tables($db, $session_id, array $protected_ids = []): array {
     $sess = $db->prepare('SELECT num_tables, seats_per_table FROM poker_sessions WHERE id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s) return [];
 
     // Single table: assign all unassigned players to table 1 with random seats
@@ -832,6 +898,7 @@ function pk_apply_tournament_payouts($db, $session_id) {
     $sess = $db->prepare('SELECT game_type, bounty_amount, bounty_points, bounty_optional, payout_round FROM poker_sessions WHERE id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (($s['game_type'] ?? '') !== 'tournament') return;
     $bountyAmt = (int)($s['bounty_amount'] ?? 0);
     $bountyPts = (int)($s['bounty_points'] ?? 0);
@@ -920,11 +987,11 @@ function pk_ticket_ensure_invite($db, int $target_event_id, ?int $user_id, strin
             // account (delivery reads them there), never copied onto the invite.
             $u = $db->prepare('SELECT username FROM users WHERE id = ?');
             $u->execute([$user_id]);
-            if ($ur = $u->fetch()) { $username = $ur['username']; }
+            if ($ur = db_one($u)) { $username = $ur['username']; }
         } elseif ($source_event_id) {
             $s = $db->prepare('SELECT phone, email FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) LIMIT 1');
             $s->execute([$source_event_id, $display_name]);
-            if ($sr = $s->fetch()) { $phone = $sr['phone'] ?: null; $email = $sr['email'] ?: null; }
+            if ($sr = db_one($s)) { $phone = $sr['phone'] ?: null; $email = $sr['email'] ?: null; }
         }
         $db->prepare("INSERT INTO event_invites (event_id, username, user_id, phone, email, rsvp, event_role, approval_status)
                       VALUES (?, ?, ?, ?, ?, 'yes', 'invitee', 'approved')")
@@ -943,6 +1010,7 @@ function pk_finish_session($db, int $session_id, int $actor_id): void {
                           FROM poker_sessions ps JOIN events e ON e.id = ps.event_id WHERE ps.id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s || $s['game_type'] !== 'tournament') return;
 
     // Jackpot contribution. Delegated to pk_jackpot_sync_contribution(), which
@@ -955,6 +1023,7 @@ function pk_finish_session($db, int $session_id, int $actor_id): void {
     $tq = $db->prepare('SELECT id, title, start_date FROM events WHERE id = ?');
     $tq->execute([$target]);
     $tev = $tq->fetch();
+    $tq->closeCursor();
     if (!$tev) return;  // target vanished before finish: nothing to issue against
 
     $places = $db->prepare('SELECT place, ticket_cents FROM poker_payouts WHERE session_id = ? AND ticket_cents > 0');
@@ -966,6 +1035,7 @@ function pk_finish_session($db, int $session_id, int $actor_id): void {
                                 WHERE session_id = ? AND removed = 0 AND finish_position = ? LIMIT 1');
         $winner->execute([$session_id, $place]);
         $w = $winner->fetch();
+        $winner->closeCursor();
         if (!$w) continue;
         // A place issues its ticket ONCE, whatever became of it. Excluding
         // 'converted' here meant convert-to-cash → reopen → finish minted a
@@ -976,7 +1046,7 @@ function pk_finish_session($db, int $session_id, int $actor_id): void {
         $dupe = $db->prepare("SELECT COUNT(*) FROM poker_entry_tickets
                               WHERE source_session_id = ? AND source_place = ?");
         $dupe->execute([$session_id, $place]);
-        if ((int)$dupe->fetchColumn() > 0) continue;
+        if ((int)db_val($dupe) > 0) continue;
 
         $db->prepare('INSERT INTO poker_entry_tickets
                         (source_session_id, source_place, player_id, user_id, display_name, target_event_id, value_cents)
@@ -989,7 +1059,7 @@ function pk_finish_session($db, int $session_id, int $actor_id): void {
         $srcEv = $db->prepare('SELECT event_id FROM poker_sessions WHERE id = ?');
         $srcEv->execute([$session_id]);
         pk_ticket_ensure_invite($db, $target, $w['user_id'] ? (int)$w['user_id'] : null,
-                                (string)$w['display_name'], (int)$srcEv->fetchColumn());
+                                (string)$w['display_name'], (int)db_val($srcEv));
 
         if (!empty($w['user_id'])) {
             require_once __DIR__ . '/_notifications.php';
@@ -1020,7 +1090,7 @@ function pk_unfinish_session($db, int $session_id, int $actor_id): array {
                              AND (status = 'redeemed'
                                   OR (status = 'issued' AND redeemed_session_id IS NOT NULL))");
         $q->execute([$session_id]);
-        if ((int)$q->fetchColumn() > 0) {
+        if ((int)db_val($q) > 0) {
             return ['ok' => false, 'error' => 'A ticket from this game is in use at its target event. Resolve it there before reopening.'];
         }
         // Reverse this session's jackpot contributions so a re-finish re-adds
@@ -1034,7 +1104,7 @@ function pk_unfinish_session($db, int $session_id, int $actor_id): array {
         foreach ($jrows as $row) {
             $bal = $db->prepare('SELECT balance FROM league_jackpots WHERE id = ?');
             $bal->execute([(int)$row['jackpot_id']]);
-            if ((int)$bal->fetchColumn() < (int)$row['amount']) {
+            if ((int)db_val($bal) < (int)$row['amount']) {
                 return ['ok' => false, 'error' => 'A jackpot hit already paid out this game\'s contributions — the fund would go negative. Resolve the jackpot before reopening.'];
             }
         }
@@ -1083,11 +1153,14 @@ function pk_ordinal(int $n): string {
 function pk_log($db, int $session_id, ?int $user_id, string $event_type, ?int $player_id, ?string $player_name, ?int $amount, string $detail): void {
     // Strip control chars to prevent log injection (same as db_log_activity).
     $detail = preg_replace('/[\x00-\x1F\x7F]/', '', $detail);
-    $stmt = $db->prepare(
+    // Through db_append(): the game log is append-only and a line of it must
+    // not be lost, nor answer an error for an action already saved, because
+    // the caller still had a read open (an elimination lost its line that way).
+    db_append(
         'INSERT INTO poker_session_log (session_id, user_id, event_type, player_id, player_name, amount, detail)
-         VALUES (?, ?, ?, ?, ?, ?, ?)'
+         VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [$session_id, $user_id, $event_type, $player_id, $player_name, $amount, $detail]
     );
-    $stmt->execute([$session_id, $user_id, $event_type, $player_id, $player_name, $amount, $detail]);
 }
 
 // Read a session's log newest-first, with created_at converted from UTC to the
@@ -1434,6 +1507,7 @@ function pk_timer_blind_level($db, int $session_id): int {
     $t = $db->prepare('SELECT * FROM timer_state WHERE session_id = ?');
     $t->execute([$session_id]);
     $timer = $t->fetch(PDO::FETCH_ASSOC);
+    $t->closeCursor();   // compute_live_state() saves when a level rolls over
     if (!$timer) return 0;
     $level = (int)compute_live_state($db, $timer)['current_level'];
     if (!empty($timer['preset_id'])) {

@@ -53,6 +53,7 @@ function resolve_timer_from_post($db, $current, $isAdmin) {
         $sess = $db->prepare('SELECT event_id FROM poker_sessions WHERE id = ?');
         $sess->execute([$timer['session_id']]);
         $s = $sess->fetch();
+        $sess->closeCursor();
         if ($s) {
             verify_event_access($db, (int)$s['event_id'], $current, $isAdmin);
             // Mutating a timer (commands, presets, sounds, themes) requires manage
@@ -163,6 +164,7 @@ if ($action === 'get_brief') {
                             FROM poker_sessions ps JOIN events e ON ps.event_id = e.id WHERE ps.id = ?');
         $sq->execute([$session_id]);
         $session = $sq->fetch(PDO::FETCH_ASSOC) ?: null;
+        $sq->closeCursor();
         if (!$session) $fail(404, 'not_found', 'Timer not found');
         // As Send to TV: a cancelled event's game is not run, and a cash game
         // has no tournament clock to show.
@@ -266,6 +268,7 @@ if ($action === 'get_state') {
                               FROM poker_sessions ps JOIN events e ON ps.event_id = e.id WHERE ps.id = ?');
         $sess->execute([$session_id]);
         $session = $sess->fetch();
+        $sess->closeCursor();
         $pool = calc_pool($db, $session_id);
         if ($session) {
             $game_type = $session['game_type'] ?? null;
@@ -319,6 +322,7 @@ if ($action === 'get_state') {
         $cq = $db->prepare('SELECT chip_set FROM poker_sessions WHERE id = ?');
         $cq->execute([$session_id]);
         $chip_set = pk_clean_chip_set($cq->fetchColumn() ?: '');
+        $cq->closeCursor();
     }
 
     $players = [];
@@ -377,7 +381,7 @@ if ($action === 'get_state') {
                             WHERE session_id = ? AND removed = 0 AND eliminated = 1
                             ORDER BY (finish_position IS NULL), finish_position ASC LIMIT 1');
         $lq->execute([$session_id]);
-        if ($lr = $lq->fetch(PDO::FETCH_ASSOC)) {
+        if ($lr = db_one($lq, PDO::FETCH_ASSOC)) {
             $lastElim = ['name' => (string)$lr['display_name'],
                          'place' => $lr['finish_position'] !== null ? (int)$lr['finish_position'] : null];
         }
@@ -572,6 +576,7 @@ if ($action === 'init_timer') {
     $sess = $db->prepare('SELECT event_id FROM poker_sessions WHERE id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
+    $sess->closeCursor();
     if (!$s) {
         echo json_encode(['ok' => false, 'error' => 'Session not found']);
         exit;
@@ -580,7 +585,7 @@ if ($action === 'init_timer') {
 
     $existing = $db->prepare('SELECT id FROM timer_state WHERE session_id = ?');
     $existing->execute([$session_id]);
-    if ($existing->fetch()) {
+    if (db_one($existing)) {
         echo json_encode(['ok' => true, 'msg' => 'Timer already exists']);
         exit;
     }
@@ -588,6 +593,7 @@ if ($action === 'init_timer') {
     $preset = $db->prepare('SELECT id FROM blind_presets WHERE is_default = 1 LIMIT 1');
     $preset->execute();
     $defaultPreset = $preset->fetch();
+    $preset->closeCursor();
     $preset_id = $defaultPreset ? (int)$defaultPreset['id'] : null;
 
     $duration = 900;
@@ -595,6 +601,7 @@ if ($action === 'init_timer') {
         $lvl = $db->prepare('SELECT duration_minutes FROM blind_preset_levels WHERE preset_id = ? AND level_number = 1');
         $lvl->execute([$preset_id]);
         $firstLvl = $lvl->fetch();
+        $lvl->closeCursor();
         if ($firstLvl) $duration = (int)$firstLvl['duration_minutes'] * 60;
     }
 
@@ -650,7 +657,7 @@ if ($action === 'load_preset') {
                 OR created_by = ?
                 OR league_id IN (SELECT league_id FROM league_members WHERE user_id = ?))');
     $p->execute([$preset_id, (int)$current['id'], (int)$current['id']]);
-    if (!$p->fetch()) {
+    if (!db_one($p)) {
         echo json_encode(['ok' => false, 'error' => 'Preset not found']);
         exit;
     }
@@ -658,6 +665,7 @@ if ($action === 'load_preset') {
     $lvl = $db->prepare('SELECT duration_minutes FROM blind_preset_levels WHERE preset_id = ? AND level_number = 1');
     $lvl->execute([$preset_id]);
     $firstLvl = $lvl->fetch();
+    $lvl->closeCursor();
     $duration = $firstLvl ? (int)$firstLvl['duration_minutes'] * 60 : 900;
 
     $db->prepare("UPDATE timer_state SET preset_id = ?, current_level = 1, time_remaining_seconds = ?, is_running = 0, updated_at = datetime('now') WHERE id = ?")
@@ -715,6 +723,7 @@ if ($action === 'delete_preset') {
     $p = $db->prepare('SELECT * FROM blind_presets WHERE id = ?');
     $p->execute([$preset_id]);
     $preset = $p->fetch();
+    $p->closeCursor();
     if (!$preset) { echo json_encode(['ok' => false, 'error' => 'Not found']); exit; }
     // Session-local copies aren't library presets; they live and die with
     // their game and are edited from the event's blind editor.
@@ -745,7 +754,7 @@ if ($action === 'set_default_preset') {
     $preset_id = (int)($_POST['preset_id'] ?? 0);
     $p = $db->prepare('SELECT id FROM blind_presets WHERE id = ?');
     $p->execute([$preset_id]);
-    if (!$p->fetch()) { echo json_encode(['ok' => false, 'error' => 'Preset not found']); exit; }
+    if (!db_one($p)) { echo json_encode(['ok' => false, 'error' => 'Preset not found']); exit; }
     // Swap default: clear old, set new (also mark new as global so it stays visible if default moves again).
     $db->prepare('UPDATE blind_presets SET is_default = 0 WHERE is_default = 1')->execute();
     $db->prepare('UPDATE blind_presets SET is_default = 1, is_global = 1 WHERE id = ?')->execute([$preset_id]);
@@ -772,6 +781,7 @@ if ($action === 'update_levels') {
     $pc = $db->prepare('SELECT is_default, is_global, created_by, league_id FROM blind_presets WHERE id = ?');
     $pc->execute([$preset_id]);
     $presetRow = $pc->fetch();
+    $pc->closeCursor();
 
     if ($presetRow) {
         $is_protected = (int)($presetRow['is_default'] ?? 0) || (int)($presetRow['is_global'] ?? 0);
@@ -918,6 +928,7 @@ if ($action === 'get_theme') {
     );
     $stmt->execute([$theme_id, (int)$current['id'], (int)$current['id']]);
     $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    $stmt->closeCursor();
     if (!$row) { echo json_encode(['ok' => false, 'error' => 'Theme not found']); exit; }
     $row['properties'] = json_decode($row['properties'] ?? '{}', true) ?: [];
     echo json_encode(['ok' => true, 'theme' => $row]);
@@ -939,6 +950,7 @@ if ($action === 'load_theme') {
                 OR league_id IN (SELECT league_id FROM league_members WHERE user_id = ?))');
     $t->execute([$theme_id, (int)$current['id'], (int)$current['id']]);
     $themeRow = $t->fetch();
+    $t->closeCursor();
     if (!$themeRow) { echo json_encode(['ok' => false, 'error' => 'Theme not found']); exit; }
 
     $db->prepare("UPDATE timer_state SET theme_id = ?, updated_at = datetime('now') WHERE id = ?")
@@ -1040,6 +1052,7 @@ if ($action === 'update_theme') {
     $tc = $db->prepare('SELECT is_default, is_global, created_by, league_id FROM timer_themes WHERE id = ?');
     $tc->execute([$theme_id]);
     $themeRow = $tc->fetch();
+    $tc->closeCursor();
     if (!$themeRow) { echo json_encode(['ok' => false, 'error' => 'Theme not found']); exit; }
 
     $is_protected     = (int)($themeRow['is_default'] ?? 0) || (int)($themeRow['is_global'] ?? 0);
@@ -1092,6 +1105,7 @@ if ($action === 'delete_theme') {
     $t = $db->prepare('SELECT * FROM timer_themes WHERE id = ?');
     $t->execute([$theme_id]);
     $themeRow = $t->fetch();
+    $t->closeCursor();
     if (!$themeRow) { echo json_encode(['ok' => false, 'error' => 'Not found']); exit; }
     if ((int)$themeRow['is_default']) { echo json_encode(['ok' => false, 'error' => 'Cannot delete default']); exit; }
     if ((int)($themeRow['is_global'] ?? 0) && !$isAdmin) {
@@ -1118,7 +1132,7 @@ if ($action === 'delete_theme') {
         $needle = '%' . str_replace(['%','_'], ['\\%','\\_'], basename($img)) . '%';
         $st = $db->prepare("SELECT COUNT(*) FROM timer_themes WHERE id != ? AND properties LIKE ? ESCAPE '\\'");
         $st->execute([$theme_id, $needle]);
-        if ((int)$st->fetchColumn() === 0) {
+        if ((int)db_val($st) === 0) {
             $abs = __DIR__ . $img;
             if (is_file($abs) && strpos(realpath($abs) ?: '', __DIR__ . '/uploads/timer_bg/') === 0) {
                 @unlink($abs);
@@ -1137,7 +1151,7 @@ if ($action === 'set_default_theme') {
     $theme_id = (int)($_POST['theme_id'] ?? 0);
     $t = $db->prepare('SELECT id FROM timer_themes WHERE id = ?');
     $t->execute([$theme_id]);
-    if (!$t->fetch()) { echo json_encode(['ok' => false, 'error' => 'Theme not found']); exit; }
+    if (!db_one($t)) { echo json_encode(['ok' => false, 'error' => 'Theme not found']); exit; }
     $db->prepare('UPDATE timer_themes SET is_default = 0 WHERE is_default = 1')->execute();
     $db->prepare('UPDATE timer_themes SET is_default = 1, is_global = 1 WHERE id = ?')->execute([$theme_id]);
     echo json_encode(['ok' => true]);
@@ -1259,6 +1273,7 @@ if ($action === 'apply_preset_theme') {
     $sel = $db->prepare('SELECT id FROM timer_themes WHERE created_by = ? AND name = ? ORDER BY id LIMIT 1');
     $sel->execute([(int)$current['id'], $name]);
     $existingId = $sel->fetchColumn();
+    $sel->closeCursor();
     if ($existingId) {
         $theme_id = (int)$existingId;
         $db->prepare('UPDATE timer_themes SET properties = ? WHERE id = ?')->execute([$propsJson, $theme_id]);
