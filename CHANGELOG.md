@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.50.2] - 2026-12-17
+
 ### Fixed
 
 - **The Guest Guide says how to answer a text invite.** It told every guest that their invite has a link for each answer, Yes, No and Maybe. Only an email does. A text or WhatsApp invite asks you to reply YES, NO or MAYBE and carries one link to the game's page, where the buttons are, so a guest who read the guide went looking for buttons that are not in a text. Steps 1 and 2 of `www/help-guests.php` now describe each kind of invite, say that a reply gets a text back and can be changed by replying again, and say that the picture is the page you reach after choosing an answer, not the invite itself. Nothing about the invites changed.
