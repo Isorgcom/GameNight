@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.51.1] - 2026-12-17
+
+### Fixed
+
+- **A name typed in with + Add Name can be moved before the event is saved.** In the event editor a typed row could not be dragged, and Alt+Up / Alt+Down passed over it, until a save had turned it into an ordinary guest. On a game with a seat limit, where the order decides who is seated and who waits, the host had to save and come back to put a new name in its place. A typed row now has a handle (⠿) to drag it by, the rest of the row drags too except its fields and its remove button (a press inside a field still selects text), other guests can be dropped above or below it, and Alt+Up / Alt+Down inside its fields moves it, wave lines included. All in `www/event_edit.php`; nothing about saving changed. Closes issue 152.
+
 ## [v1.51.0] - 2026-12-17
 
 ### Added
