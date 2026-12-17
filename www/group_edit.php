@@ -71,6 +71,22 @@ if ($league_id > 0) {
     }
 }
 
+// The other groups each person is already in (issue 172): the league's
+// groups for a league group, this host's own for a contacts group, never the
+// group being edited. Overlap is allowed; the page shows it, can hide those
+// people, and asks before saving someone newly ticked who is in another.
+$others = [];
+if ($league_id > 0) {
+    $og = $db->prepare("SELECT m.league_member_id AS pid, g.name FROM people_group_members m JOIN people_groups g ON g.id = m.group_id
+                        WHERE g.league_id = ? AND g.id <> ? AND m.league_member_id IS NOT NULL ORDER BY LOWER(g.name)");
+    $og->execute([$league_id, $gid]);
+} else {
+    $og = $db->prepare("SELECT m.contact_id AS pid, g.name FROM people_group_members m JOIN people_groups g ON g.id = m.group_id
+                        WHERE g.league_id IS NULL AND g.owner_user_id = ? AND g.id <> ? AND m.contact_id IS NOT NULL ORDER BY LOWER(g.name)");
+    $og->execute([$uid, $gid]);
+}
+foreach ($og->fetchAll(PDO::FETCH_ASSOC) as $r) $others[(int)$r['pid']][] = (string)$r['name'];
+
 $back      = $league_id > 0 ? '/league.php?id=' . $league_id . '&tab=members' : '/contacts.php?view=groups';
 $backLabel = $league_id > 0 ? $league_name : 'Contacts';
 $heading   = $group ? 'Edit group' : 'New group';
@@ -108,6 +124,11 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE);
         .ge-row-sub { font-size: .76rem; color: var(--fg-64748b, #64748b); margin-left: .4rem; }
         .ge-tag { font-size: .68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; padding: .1rem .45rem; border-radius: 999px;
                   background: var(--bg-fef3c7, #fef3c7); color: var(--fg-92400e, #92400e); white-space: nowrap; }
+        .ge-also { display: block; margin-top: .15rem; font-size: .74rem; color: var(--fg-64748b, #64748b); }
+        .ge-chip { display: inline-block; font-size: .7rem; font-weight: 600; padding: .05rem .45rem; margin: .05rem .2rem .05rem 0; border-radius: 999px;
+                   background: var(--bg-eff6ff, #eff6ff); color: var(--fg-1e40af, #1e40af); border: 1px solid var(--bd-bfdbfe, #bfdbfe); white-space: nowrap; }
+        .ge-hide { display: flex; align-items: center; gap: .35rem; flex-basis: 100%; font-size: .82rem; color: var(--fg-475569, #475569); cursor: pointer; }
+        .ge-hide input { width: 1rem; height: 1rem; margin: 0; }
         .ge-none { padding: 1rem; text-align: center; font-size: .85rem; color: var(--fg-64748b, #64748b); }
         .ge-count { font-size: .82rem; color: var(--fg-475569, #475569); font-weight: 600; margin-top: .5rem; }
         .ge-actions { display: flex; gap: .6rem; align-items: center; margin-top: 1.1rem; flex-wrap: wrap; }
@@ -149,14 +170,18 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE);
                     <input type="text" id="geSearch" placeholder="Search&hellip;" aria-label="Search people" autocomplete="off" data-act-input="geFilter" data-input-a1="@value">
                     <button type="button" class="btn btn-outline" style="font-size:.8rem;padding:.3rem .6rem" data-act="geSelectShown">Select all shown</button>
                     <button type="button" class="btn btn-outline" style="font-size:.8rem;padding:.3rem .6rem" data-act="geClearShown">Clear shown</button>
+                    <?php if ($others): ?>
+                    <label class="ge-hide"><input type="checkbox" id="geHideGrouped"> Hide people already in another group</label>
+                    <?php endif; ?>
                 </div>
                 <div class="ge-list" id="geList" role="group" aria-labelledby="gePeopleLabel">
                     <?php foreach ($people as $p): ?>
-                    <label class="ge-row" data-search="<?= $h($p['search']) ?>">
+                    <label class="ge-row<?= isset($others[$p['id']]) ? ' has-others' : '' ?>" data-search="<?= $h($p['search']) ?>">
                         <input type="checkbox" class="ge-cb" value="<?= (int)$p['id'] ?>"<?= isset($inGroup[$p['id']]) ? ' checked' : '' ?>>
                         <span class="ge-row-main">
                             <span class="ge-row-name"><?= $h($p['name']) ?></span><?php if ($p['known'] !== ''): ?> <span class="pk-known" title="Known as in the league">(<?= $h($p['known']) ?>)</span><?php endif; ?>
                             <?php if ($p['sub'] !== ''): ?><span class="ge-row-sub"><?= $h($p['sub']) ?></span><?php endif; ?>
+                            <?php if (isset($others[$p['id']])): ?><span class="ge-also">Also in <?php foreach ($others[$p['id']] as $_on): ?><span class="ge-chip"><?= $h($_on) ?></span><?php endforeach; ?></span><?php endif; ?>
                         </span>
                         <?php if ($p['pending']): ?><span class="ge-tag" title="Has not signed up yet">Pending</span><?php endif; ?>
                     </label>
@@ -192,11 +217,17 @@ function gePost(data) {
 function geRows() { return [].slice.call(document.querySelectorAll('#geList .ge-row')); }
 function geShown() { return geRows().filter(function (r) { return !r.hidden; }); }
 
-function geFilter(q) {
-    q = (q || '').toLowerCase().trim();
+function geFilter() {
+    var s = document.getElementById('geSearch');
+    var q = (s ? s.value : '').toLowerCase().trim();
+    var hideBox = document.getElementById('geHideGrouped');
+    var hideGrouped = !!(hideBox && hideBox.checked);
     var any = false;
     geRows().forEach(function (r) {
         var hit = !q || (r.dataset.search || '').indexOf(q) !== -1;
+        // Someone ticked for this group stays in view, so the list never
+        // hides who is in it.
+        if (hit && hideGrouped && r.classList.contains('has-others') && !r.querySelector('.ge-cb').checked) hit = false;
         r.hidden = !hit;
         if (hit) any = true;
     });
@@ -215,9 +246,26 @@ function geCount() {
     var n = document.querySelectorAll('#geList .ge-cb:checked').length;
     el.textContent = n + (n === 1 ? ' person' : ' people') + ' in this group';
 }
-function geSave(btn) {
+function geEsc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+async function geSave(btn) {
     var name = document.getElementById('geName').value.trim();
     if (!name) { pkAlert('Give the group a name.'); return; }
+    // Anyone ticked in this edit who is already in another group: say so and
+    // ask. People who were in this group when the page opened are not asked
+    // about again.
+    var byGroup = {}, people = [];
+    geRows().forEach(function (r) {
+        var cb = r.querySelector('.ge-cb');
+        if (!cb.checked || cb.defaultChecked || !r.classList.contains('has-others')) return;
+        people.push(r.querySelector('.ge-row-name').textContent);
+        [].forEach.call(r.querySelectorAll('.ge-chip'), function (c) { byGroup[c.textContent] = (byGroup[c.textContent] || 0) + 1; });
+    });
+    if (people.length) {
+        var parts = Object.keys(byGroup).map(function (g) { return byGroup[g] + ' in <strong>' + geEsc(g) + '</strong>'; });
+        var msg = '<p style="margin:0">' + people.length + (people.length === 1 ? ' person you added is' : ' people you added are') + ' already in another group: '
+                + parts.join(', ') + '.</p><p style="margin:.5rem 0 0">' + people.map(geEsc).join(', ') + '</p>';
+        if (!(await pkConfirm(msg, { title: 'Already in a group', okLabel: 'Save anyway' }))) return;
+    }
     var ids = [].map.call(document.querySelectorAll('#geList .ge-cb:checked'), function (c) { return parseInt(c.value, 10); });
     var data = { action: 'save', group_id: GID, name: name, people: JSON.stringify(ids) };
     if (!GID && LEAGUE) data.league_id = LEAGUE;
@@ -236,6 +284,8 @@ async function geDelete() {
 }
 var geListEl = document.getElementById('geList');
 if (geListEl) geListEl.addEventListener('change', geCount);
+var geHideEl = document.getElementById('geHideGrouped');
+if (geHideEl) geHideEl.addEventListener('change', geFilter);
 geCount();
 </script>
 </body>

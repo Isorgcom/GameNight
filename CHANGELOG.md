@@ -11,6 +11,10 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+### Added
+
+- **The group editor shows who is already in another group.** Building a second group ("Backups" after "Regulars") meant going back to the Members tab or the Contacts page to see who was already taken, and it was easy to put the same person in both. Each person in the group editor now shows the other groups they are in ("Also in Regulars"), a "Hide people already in another group" box leaves only the people not yet grouped (anyone already ticked for this group stays in view, and "Select all shown" then picks exactly the rest), and saving asks first when someone you just added is in another group, naming them and the groups. Being in more than one group is still allowed. A league group sees that league's groups and a contacts group sees your own; the group being edited is never listed. All in `www/group_edit.php`. Closes issue 172.
+
 ## [v1.52.0] - 2026-12-17
 
 ### Added
