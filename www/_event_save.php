@@ -158,6 +158,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
             if ($_k !== '' && $_uid > 0 && isset($userIds[$_uid]) && !isset($tiedTo[$_uid])) $tiedTo[$_uid] = $_k;
         }
 
+        $written = [];   // lowercase names already given a row by this save
         for ($i = 0; $i < count($inv_usernames); $i++) {
             if ($inv_usernames[$i] === '') continue;
             $role = in_array($inv_roles[$i] ?? '', ['invitee', 'manager'], true) ? $inv_roles[$i] : 'invitee';
@@ -253,7 +254,16 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
                     $status = 'held';
                 }
             }
-            $ins->execute([$eid, canonical_username($inv_usernames[$i]), $linked, $phone_norm ?: null, $email_raw ?: null, $rsvp, $token, $tokenFlips, $invite_occ_date, $role, $status, $sortOrd, $wave, $respondedAt, $joinSource]);
+            // One row per name: the table refuses a second (uq_event_invites_user,
+            // case ignored), and that refusal used to end the whole save with
+            // an error page after the event itself was stored. A name posted
+            // twice (typed in twice, or typed and also picked) keeps its first
+            // row, the higher place on the list. The editor stops this before
+            // it is posted; this covers every other way in.
+            $canon = canonical_username($inv_usernames[$i]);
+            if (isset($written[strtolower($canon)])) continue;
+            $written[strtolower($canon)] = true;
+            $ins->execute([$eid, $canon, $linked, $phone_norm ?: null, $email_raw ?: null, $rsvp, $token, $tokenFlips, $invite_occ_date, $role, $status, $sortOrd, $wave, $respondedAt, $joinSource]);
             // Only track new invitees for base (all-occurrence) saves so notifications go out
             if (!$invite_occ_date && !in_array(strtolower($inv_usernames[$i]), $old_names, true)) {
                 $new_usernames[] = strtolower($inv_usernames[$i]);

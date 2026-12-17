@@ -2499,6 +2499,26 @@ document.getElementById('editForm').addEventListener('submit', function(e) {
         if (first) first.focus();
         return;
     }
+    // A name on the list twice cannot be saved (one row per name), so say
+    // which one and put the caret on the copy to change, rather than let the
+    // server keep the first and quietly drop the other's contact details.
+    var seenNames = {}, dupe = null;
+    Array.from(document.querySelectorAll('#eInvitedList li[data-iname], #eInvitedList li.custom-row')).some(function (li) {
+        var input = li.classList.contains('custom-row') ? li.querySelector('.cr-name') : null;
+        var name = (input ? input.value : li.dataset.iname || '').trim();
+        if (!name) return false;
+        var k = name.toLowerCase();
+        if (seenNames[k]) { dupe = { name: name, input: input || seenNames[k].input }; return true; }
+        seenNames[k] = { input: input };
+        return false;
+    });
+    if (dupe) {
+        e.preventDefault();
+        var focusDupe = function () { if (dupe.input) { dupe.input.focus(); dupe.input.select(); } };
+        var shown = (window.pkAlert || alert)('\u201c' + dupe.name + '\u201d is on the guest list twice. Change one of the names, or remove one, then save.');
+        if (shown && shown.then) shown.then(focusDupe); else focusDupe();
+        return;
+    }
     submitting = true;
     // One save at a time: the overlay blocks the mouse but not Enter.
     document.querySelectorAll('[data-save]').forEach(function (b) { b.disabled = true; });
