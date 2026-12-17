@@ -11,6 +11,10 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+### Added
+
+- **Resend league invitations to everyone who has not joined, in one go.** The Members tab had only the ✉ button on each pending row, so an owner with a long list of people who had not signed up yet clicked through them one at a time. Owners and managers now have "Resend invites (8 pending)" in the Bulk card beside Import CSV, and a tick box on each pending row for "Resend to selected". It first says how many people it will reach and how (so many by text, so many by email, since texts cost money) and who is left out and why: anyone invited or reminded in the last 24 hours, a number that replied STOP with no email to fall back on, and anyone with no email or phone. It then sends one person at a time with its progress in the Bulk card, each with a fresh link and its own line in the activity log, and marks every row's Status as it goes: "Sending…", then "✓ Sent by text · just now", "Left out" with a short reason, or "✗ Not sent". It ends with a summary of what was sent, left out or could not be sent, with the reasons in full. Each pending row's Status keeps showing how its last reminder went and when ("✓ Sent by email · 2 hours ago" under Pending, or a red "✗ Not sent" when the provider refused it), and the single ✉ button marks its row the same way and asks before sending a second reminder within a day. The same is in the personal API (`POST /api/v2/leagues/{id}/members/resend`) and the Claude connector (`resend_league_invites`), both in two steps with a confirm code. New columns `league_members.last_resent_at` and `last_resent_via`; the services are in `www/svc/leagues.php` (`gn_league_invite_resend_plan()`, `gn_league_invite_resend_many()`). Closes issue 163.
+
 ## [v1.51.2] - 2026-12-17
 
 ### Fixed

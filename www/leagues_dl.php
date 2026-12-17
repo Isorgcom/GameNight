@@ -512,9 +512,22 @@ case 'update_member': {
 }
 
 case 'resend_contact_invite': {
-    $res = gn_league_invite_resend($db, gn_web_actor($current), (int)($_POST['league_id'] ?? 0), (int)($_POST['member_id'] ?? 0));
+    // due_only: one step of a bulk resend, which leaves out anyone a bulk
+    // resend skips (answered with skipped + reason, not as a failure).
+    $dueOnly = !empty($_POST['due_only']);
+    $res = gn_league_invite_resend($db, gn_web_actor($current), (int)($_POST['league_id'] ?? 0), (int)($_POST['member_id'] ?? 0), ['due_only' => $dueOnly]);
+    if (empty($res['ok']) && ($res['code'] ?? '') === 'not_due') ok(['skipped' => true, 'reason' => $res['reason'], 'why' => GN_LEAGUE_RESEND_SKIPS[$res['reason']], 'name' => $res['name']]);
     if (empty($res['ok'])) fail($res['code'] === 'member_not_found' || $res['code'] === 'already_member' ? 'Pending contact not found.' : (string)$res['message'], (int)($res['http'] ?? 400) === 409 ? 400 : (int)($res['http'] ?? 400));
-    ok();
+    ok(['name' => $res['name'], 'channel' => $res['channel']] + (isset($res['delivery_error']) ? ['delivery_error' => $res['delivery_error']] : []));
+}
+
+case 'resend_plan': {
+    // Who a bulk resend would reach (all pending, or member_ids[]), for the
+    // page's confirm. Sends nothing.
+    $ids = isset($_POST['member_ids']) && is_array($_POST['member_ids']) ? array_map('intval', $_POST['member_ids']) : null;
+    $res = gn_league_invite_resend_plan($db, gn_web_actor($current), (int)($_POST['league_id'] ?? 0), $ids);
+    if (empty($res['ok'])) fail((string)$res['message'], (int)($res['http'] ?? 400));
+    ok(['send' => $res['send'], 'skipped' => $res['skipped'], 'counts' => $res['counts']]);
 }
 
 case 'leave_league': {
