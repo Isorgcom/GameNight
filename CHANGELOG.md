@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.51.0] - 2026-12-17
+
 ### Added
 
 - **First to say yes: invite more people than you have seats, and the first to answer get them.** Until now an event with more guests than seats was cut at the seat count the moment it was saved: the top of the list was invited and everyone below was parked on the waitlist before anyone had answered. A host with twenty people for nine seats had no way to ask all twenty and seat the first nine. An event with a seat limit now has a **Seating** choice under Guest options in the editor (`www/event_edit.php`): **List order**, which is what the site has always done and what a new event starts with, or **First to say yes**. In first to say yes everyone on the list is invited, and the invitation says how many seats there are. A Yes takes a seat and a Maybe takes none. A Yes after the last seat is kept as a Yes on the waiting list in the order it arrived, and that guest is told their place. When a seated guest says No or is taken off the list, the first person waiting gets the seat at once: they are told, and so is the host. With the waitlist switched off, a Yes to a full game is turned away. The choice is `events.seat_mode`, and every answer, from a link, the event page, a text, the check-in console or either API, is now recorded by one function, `event_rsvp_record()` in `www/db.php`.
