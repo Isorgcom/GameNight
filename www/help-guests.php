@@ -60,14 +60,19 @@ $allow_reg   = get_setting('allow_registration', '1') === '1';
 
     <div class="help-step">
         <h2><span class="step-num">1</span> You got an invite &mdash; what now?</h2>
-        <p>When a host invites you, you'll get a message by email, text, or WhatsApp with a link for each answer. Tap the one you mean and you'll see the event details, who's going so far, and a button to confirm.</p>
+        <p>When a host invites you, you'll get a message by email, text, or WhatsApp. How you answer depends on which one you got:</p>
+        <ul>
+            <li><strong>Email:</strong> it has a button for each answer, Yes, No and Maybe. Tap the one you mean.</li>
+            <li><strong>Text or WhatsApp:</strong> reply <strong>YES</strong>, <strong>NO</strong> or <strong>MAYBE</strong>. Anything else you write goes to the host. Or tap the link in the message to open the game's page, which has the buttons.</li>
+        </ul>
+        <p>Tap an answer and you'll land on a page like this one, with the event details, who's going so far, and a button to confirm:</p>
         <img class="help-shot" width="780" height="1688" decoding="async" src="/img/help/rsvp-page.png?v=<?= @filemtime(__DIR__ . '/img/help/rsvp-page.png') ?: 0 ?>" alt="The RSVP page on a phone: the event card with date, time, description and who's going, and a Confirm Yes button" style="max-width:min(360px, 100%)">
         <div class="hint">No password, no sign-up, no app to download. The link itself is your ticket in.</div>
     </div>
 
     <div class="help-step">
-        <h2><span class="step-num">2</span> Tap Yes, No, or Maybe</h2>
-        <p>Tap your answer in the message, then <strong>Confirm</strong> on the page, and you're done. The host sees your response right away, and you'll get a reminder closer to event day.</p>
+        <h2><span class="step-num">2</span> Answer Yes, No, or Maybe</h2>
+        <p>Tap your answer, then <strong>Confirm</strong> on the page, and you're done. Answering a text? Just reply, and you'll get a text back saying your answer is saved; reply again any time to change it. The host sees your response right away, and you'll get a reminder closer to event day.</p>
         <p>Changed your mind? Click the link again and pick a different answer &mdash; the same link works for updates too.</p>
         <div class="hint">Each invite link can be reused several times. After that, you'll be asked to create a quick account if you want to keep changing your RSVP.</div>
     </div>
