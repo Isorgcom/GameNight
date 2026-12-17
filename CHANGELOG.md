@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.51.2] - 2026-12-17
+
 ### Fixed
 
 - **Saving an event with the same name on the guest list twice no longer ends in an error page.** Two typed rows with the same name, or a typed name that matched a guest already picked, made the save fail with a server error after the event itself had been stored, so the host saw a broken page and was left with a half-saved event to find and delete. The editor now stops the save, says which name is on the list twice, and puts the caret on the second copy (`www/event_edit.php`). The save itself keeps the first row of a repeated name and skips the rest, for every other way an event is saved, the API included (`www/_event_save.php`). Names are compared without regard to capitals or surrounding spaces, as the database does.
