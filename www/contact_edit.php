@@ -5,6 +5,7 @@
  * live here too, keeping the list page clean.
  */
 require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/svc/groups.php';
 
 $current   = require_login();
 $db        = get_db();
@@ -28,6 +29,10 @@ if (!$c) {
 }
 $isLinked = !empty($c['linked_user_id']) && !empty($c['linked_username']);
 $canMsg   = $isLinked && (int)$c['linked_user_id'] !== $uid;
+// The host's own groups, and which of them this contact is in.
+$ceActor  = gn_web_actor($current);
+$myGroups = gn_groups_list($db, $ceActor)['groups'];
+$inGroups = array_flip(gn_person_group_ids($db, $ceActor, 'contact', $cid));
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -51,6 +56,9 @@ $canMsg   = $isLinked && (int)$c['linked_user_id'] !== $uid;
         .ce-actions { display: flex; gap: .6rem; align-items: center; margin-top: 1.1rem; flex-wrap: wrap; }
         .ce-del { margin-left: auto; background: var(--bg-ffffff, #ffffff); color: var(--fg-dc2626, #dc2626); border: 1.5px solid var(--bd-fecaca, #fecaca); border-radius: 8px; padding: .45rem .9rem; font-size: .85rem; font-weight: 600; cursor: pointer; }
         .ce-del:hover { background: var(--bg-fee2e2, #fee2e2); }
+        .ce-groups { display: flex; flex-wrap: wrap; gap: .35rem .9rem; }
+        .ce-groups label { display: inline-flex; align-items: center; gap: .4rem; font-size: .9rem; font-weight: 500; color: var(--fg-1e293b, #1e293b); margin: 0; cursor: pointer; }
+        .ce-groups input { width: 1.05rem; height: 1.05rem; padding: 0; }
         .c-badge { display: inline-block; font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; padding: .15rem .5rem; border-radius: 999px; }
         .c-badge-linked { background: var(--bg-dcfce7, #dcfce7); color: var(--fg-166534, #166534); }
         .c-badge-pending { background: var(--bg-fef3c7, #fef3c7); color: var(--fg-92400e, #92400e); }
@@ -106,6 +114,19 @@ $canMsg   = $isLinked && (int)$c['linked_user_id'] !== $uid;
             <label for="ceNotes">Notes</label>
             <textarea id="ceNotes" rows="2"><?= htmlspecialchars($c['notes'] ?? '') ?></textarea>
         </div>
+        <div class="ce-field">
+            <span style="display:block;font-size:.8rem;font-weight:700;color:var(--fg-475569, #475569);margin-bottom:.25rem" id="ceGroupsLabel">Groups</span>
+            <?php if ($myGroups): ?>
+            <div class="ce-groups" role="group" aria-labelledby="ceGroupsLabel">
+                <?php foreach ($myGroups as $g): ?>
+                <label><input type="checkbox" class="ce-group-cb" value="<?= (int)$g['id'] ?>"<?= isset($inGroups[(int)$g['id']]) ? ' checked' : '' ?>> <?= htmlspecialchars($g['name']) ?></label>
+                <?php endforeach; ?>
+            </div>
+            <div class="ce-hint">Add a whole group to an event's guest list in one go. Only you see your groups.</div>
+            <?php else: ?>
+            <div class="ce-hint" style="margin-top:0">You have no groups yet. <a href="/contacts.php?view=groups">Make one</a> to add your regulars to an event in one go.</div>
+            <?php endif; ?>
+        </div>
         <div class="ce-actions">
             <button class="btn" type="button" id="ceSave" data-act="saveContact" data-a1="@self">Save</button>
             <a href="/contacts.php" class="btn btn-outline">Cancel</a>
@@ -138,7 +159,19 @@ function saveContact(btn) {
         notes: document.getElementById('ceNotes').value
     }).then(function(j) {
         if (!j.ok) { pkAlert(j.error || 'Save failed.'); return; }
-        location.href = '/contacts.php';
+        // The contact is saved; its groups go with the same press.
+        var boxes = document.querySelectorAll('.ce-group-cb');
+        if (!boxes.length) { location.href = '/contacts.php'; return; }
+        var ids = [].filter.call(boxes, function (b) { return b.checked; }).map(function (b) { return parseInt(b.value, 10); });
+        var fd = new FormData();
+        fd.append('csrf_token', CSRF); fd.append('action', 'set_contact_groups');
+        fd.append('contact_id', CID); fd.append('groups', JSON.stringify(ids));
+        return fetch('/groups_dl.php', { method: 'POST', body: fd, credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (g) {
+                if (!g.ok) { pkAlert('The contact was saved, but its groups were not: ' + (g.error || 'request failed') + '.'); return; }
+                location.href = '/contacts.php';
+            });
     });
     if (typeof pkBusy === 'function') pkBusy(btn, p);
 }

@@ -114,10 +114,21 @@ function public_join_existing_row(PDO $db, int $event_id, int $uid): ?array {
 /** Insert the base row by account id. Every row gets an RSVP token so the
  *  guest's own link (event.php?token=) works from the first notice. */
 function public_join_insert(PDO $db, int $event_id, int $uid, string $username, ?string $email, ?string $phone, string $status, string $source): void {
-    $db->prepare('INSERT INTO event_invites (event_id, username, user_id, email, phone, rsvp, rsvp_token, approval_status, join_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    $db->prepare("INSERT INTO event_invites (event_id, username, user_id, email, phone, rsvp, rsvp_token, approval_status, join_source, responded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))")
        // The row is linked to the account, which is how the guest is reached: no
        // email or phone is kept on it (v1.35.0), so a host never sees an address.
        ->execute([$event_id, $username, $uid, null, null, 'yes', bin2hex(random_bytes(16)), $status, $source]);
+    if ($status === 'waitlisted' && function_exists('recompact_sort_order')) recompact_sort_order($db, $event_id);
+}
+
+/**
+ * The account was on the list only as a guest held for a later wave, which
+ * they were never told about. Coming in by the link or the door QR is them
+ * asking to be there now, so the row becomes what a new join would be.
+ */
+function public_join_take_over_held(PDO $db, int $row_id, int $event_id, string $status, string $source): void {
+    $db->prepare("UPDATE event_invites SET approval_status = ?, rsvp = 'yes', join_source = ?, responded_at = datetime('now') WHERE id = ? AND approval_status = 'held'")
+       ->execute([$status, $source, $row_id]);
     if ($status === 'waitlisted' && function_exists('recompact_sort_order')) recompact_sort_order($db, $event_id);
 }
 
@@ -205,6 +216,15 @@ function public_join_event(PDO $db, array $event, array $in, string $source): ar
         $username = (string)$existing['username'];
         $out['user_id'] = $uid; $out['username'] = $username;
         $row = public_join_existing_row($db, $eid, $uid);
+        if ($row && ($row['approval_status'] ?? '') === 'held') {
+            // Reached by a typed contact, so never trusted with a spot: the
+            // host approves, exactly as for an account not on the list at all.
+            public_join_take_over_held($db, (int)$row['id'], $eid, 'pending', $source);
+            $out['status'] = 'pending';
+            db_log_anon_activity("{$source}_rsvp: existing user $username for event $eid (waiting list)");
+            public_join_notify($db, $event, $uid, $username, 'pending', $source, true);
+            return $out;
+        }
         if ($row) {
             $st = $row['approval_status'] ?? 'approved';
             $out['status'] = ($st === 'approved') ? 'already' : ($st === 'waitlisted' ? 'waitlisted' : 'pending');
@@ -218,12 +238,20 @@ function public_join_event(PDO $db, array $event, array $in, string $source): ar
         return $out;
     }
 
-    // New person: a soft account, unique username.
+    // New person: a soft account, unique username. Unique on this event's
+    // list too: a name the host typed in (a guest with no account, invited or
+    // held for a later wave) is somebody's row already, and a second row under
+    // it is refused by the list's unique index, which used to end this request
+    // in an error with the account already made.
     $final = $in['username_raw'];
+    $onList = $db->prepare("SELECT 1 FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL");
     for ($n = 2; ; $n++) {
         $u = $db->prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)');
         $u->execute([$final]);
-        if (!db_one($u)) break;
+        if (!db_one($u)) {
+            $onList->execute([$eid, $final]);
+            if (!db_val($onList)) break;
+        }
         if ($n > 999) { $out['error'] = 'Could not generate a unique username. Please try a different name.'; return $out; }
         $final = $in['username_raw'] . $n;
     }
@@ -278,13 +306,27 @@ function public_join_account(PDO $db, array $event, array $user, string $source)
         $st = $row['approval_status'] ?? 'approved';
         if ($st === 'approved' && ($row['rsvp'] ?? '') === 'no') {
             // On the list but said No: the link is them changing their mind.
-            $db->prepare("UPDATE event_invites SET rsvp = 'yes' WHERE id = ?")->execute([(int)$row['id']]);
+            // event_rsvp_record() decides the seat (first to say yes: a seat,
+            // the waiting list, or full).
+            $res = event_rsvp_record($db, (int)$row['id'], 'yes');
+            if (!$res['ok'] || $res['seat'] === 'full') { $out['status'] = 'full'; return $out; }
             db_log_activity($uid, "rsvp yes via share link for event id: $eid");
             if (get_setting('notifications_enabled', '0') === '1') {
-                queue_rsvp_reply_notifications($db, $eid, null, (string)$user['username'], (string)$user['username'], 'yes');
+                queue_rsvp_reply_notifications($db, $eid, null, (string)$user['username'], (string)$user['username'], 'yes',
+                    $res['seat'] === 'waitlisted' ? 'waitlist' : null, ['place' => $res['place']]);
                 if (function_exists('drain_queue_async')) drain_queue_async();
             }
-            $out['status'] = 'approved';
+            $out['status'] = $res['seat'] === 'waitlisted' ? 'waitlisted' : 'approved';
+            return $out;
+        }
+        if ($st === 'held') {
+            $status = public_join_status($db, $eid, $source, false);
+            if ($status === 'full') { $out['status'] = 'full'; return $out; }
+            public_join_take_over_held($db, (int)$row['id'], $eid, $status, $source);
+            if ($status === 'approved') auto_add_to_league($db, $eid, $uid);
+            db_log_activity($uid, "joined event id: $eid via $source link ($status)");
+            public_join_notify($db, $event, $uid, (string)$user['username'], $status, $source, true);
+            $out['status'] = $status;
             return $out;
         }
         $out['status'] = ($st === 'approved') ? 'already' : ($st === 'waitlisted' ? 'waitlisted' : 'pending');

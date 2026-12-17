@@ -133,7 +133,7 @@ if ($token === '' && $page_eid > 0) {
     $time_lbl2 = $_evt2['time_lbl'];
 
     // Roster + my own invite row
-    $att = $db->prepare("SELECT username, user_id, rsvp, approval_status FROM event_invites
+    $att = $db->prepare("SELECT id, username, user_id, rsvp, approval_status FROM event_invites
                          WHERE event_id = ? AND occurrence_date IS NULL
                          ORDER BY COALESCE(sort_order, 999999), username");
     $att->execute([$page_eid]);
@@ -186,9 +186,17 @@ if ($token === '' && $page_eid > 0) {
     $selfUrl  = '/event.php?id=' . $page_eid;
     $calUrl   = '/calendar.php?m=' . urlencode(substr($occDateQ, 0, 7)) . '&date=' . urlencode($occDateQ);
     $myRsvp   = $myInv ? strtolower((string)($myInv['rsvp'] ?? '')) : '';
+    // Held for a later wave of invitations: not invited yet, so this page
+    // treats them as anyone else who can see the event.
+    if ($myInv && ($myInv['approval_status'] ?? '') === 'held') { $myInv = null; $myRsvp = ''; }
     $isInvited   = $myInv !== null;
     $isPendingMe = $myInv && ($myInv['approval_status'] ?? 'approved') === 'pending';
     $isWaitMe    = $myInv && ($myInv['approval_status'] ?? 'approved') === 'waitlisted';
+    // First to say yes: a waiting guest said Yes after the last seat and can
+    // still change that answer; an invited guest is told how seats are given.
+    $evSeatCap   = event_capacity($db, $page_eid);
+    $evFirstYes  = $evSeatCap['mode'] === 'first_yes';
+    $evSeatsMe   = $evFirstYes ? event_seats_label($evSeatCap, (int)($ev['is_poker'] ?? 0) === 1) : null;
     $isCreator   = (int)$ev['created_by'] === (int)$current['id'];
     $notifsEnabled = get_setting('notifications_enabled', '0') === '1';
     // On the FinalTable guest list: managers, and approved invitees by account id.
@@ -203,19 +211,8 @@ if ($token === '' && $page_eid > 0) {
         }
     }
 
-    // Waitlist position (same computation the calendar modal used)
-    $waitPos = 0;
-    if ($isWaitMe) {
-        $wq = $db->prepare("SELECT user_id FROM event_invites
-                            WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'waitlisted'
-                            ORDER BY id");
-        $wq->execute([$page_eid]);
-        $pos = 0;
-        foreach ($wq->fetchAll(PDO::FETCH_COLUMN) as $wuid) {
-            $pos++;
-            if ((int)$wuid === (int)$current['id']) { $waitPos = $pos; break; }
-        }
-    }
+    // Place on the waiting list, in the order the list moves up.
+    $waitPos = $isWaitMe ? (int)(event_seat_place($db, (int)$myInv['id']) ?? 0) : 0;
 
     // My scheduled reminder offsets, split by state: pending rows can still be
     // cancelled (dropdown toggles them off); sent ones are locked history.
@@ -580,13 +577,19 @@ if ($token === '' && $page_eid > 0) {
         <div style="margin-top:1.4rem;padding-top:1.1rem;border-top:1px solid var(--bd-e2e8f0, #e2e8f0)">
             <?php if ($isPendingMe): ?>
                 <div style="font-size:.9rem;color:var(--fg-92400e, #92400e);background:var(--bg-fffbeb, #fffbeb);border:1px solid var(--bd-fde68a, #fde68a);border-radius:8px;padding:.55rem .7rem">Your sign-up is waiting for host approval.</div>
-            <?php elseif ($isWaitMe): ?>
-                <div style="font-size:.9rem;color:var(--fg-92400e, #92400e);background:var(--bg-fffbeb, #fffbeb);border:1px solid var(--bd-fde68a, #fde68a);border-radius:8px;padding:.55rem .7rem">You are on the waitlist for this event<?= $waitPos > 0 ? ' — position ' . $waitPos : '' ?>. You'll be notified if a seat opens up.</div>
+            <?php elseif ($isWaitMe && !$evFirstYes): ?>
+                <div style="font-size:.9rem;color:var(--fg-92400e, #92400e);background:var(--bg-fffbeb, #fffbeb);border:1px solid var(--bd-fde68a, #fde68a);border-radius:8px;padding:.55rem .7rem">You are on the waiting list for this event<?= $waitPos > 0 ? ' (number ' . $waitPos . ')' : '' ?>. We'll tell you if a seat opens up.</div>
             <?php elseif ($isInvited): ?>
+                <?php if ($isWaitMe): ?>
+                <div style="font-size:.9rem;color:var(--fg-92400e, #92400e);background:var(--bg-fffbeb, #fffbeb);border:1px solid var(--bd-fde68a, #fde68a);border-radius:8px;padding:.55rem .7rem;margin-bottom:.8rem">You said yes after the last seat was taken, so you are on the waiting list<?= $waitPos > 0 ? ' (number ' . $waitPos . ')' : '' ?>. We'll tell you if a seat opens up. If you can no longer make it, change your answer below.</div>
+                <?php endif; ?>
                 <div style="display:flex;align-items:baseline;gap:.6rem;margin-bottom:.55rem">
                     <span style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--fg-2563eb, #2563eb)">Are you coming?</span>
                     <span id="evpSaved" style="visibility:hidden;color:var(--fg-166534, #166534);background:var(--bg-dcfce7, #dcfce7);border-radius:6px;padding:.1rem .55rem;font-size:.75rem;font-weight:600">Saved</span>
                 </div>
+                <?php if ($evSeatsMe && !$isWaitMe): ?>
+                <div id="evpSeats" style="font-size:.82rem;color:var(--fg-475569, #475569);margin:-.2rem 0 .55rem"><strong<?= $evSeatsMe['full'] ? ' style="color:var(--fg-92400e, #92400e)"' : '' ?>><?= htmlspecialchars($evSeatsMe['text']) ?></strong><?= $evSeatsMe['hint'] !== '' ? '. ' . htmlspecialchars($evSeatsMe['hint']) : '' ?></div>
+                <?php endif; ?>
                 <div style="display:flex;gap:.5rem;max-width:380px" id="evpRsvpBtns">
                     <button type="button" class="evp-rb" data-rsvp="yes">&#10003; Yes</button>
                     <?php if ($allowMaybe): ?><button type="button" class="evp-rb" data-rsvp="maybe">? Maybe</button><?php endif; ?>
@@ -846,6 +849,7 @@ if ($token === '' && $page_eid > 0) {
     }
     // Big RSVP buttons: tap to choose, tap the active one again to clear.
     var MY_RSVP = <?= js_json($myRsvp) ?>;
+    var EVP_WAITING = <?= ($isWaitMe && $evFirstYes) ? 'true' : 'false' ?>;
     function paintRsvpBtns() {
         document.querySelectorAll('.evp-rb').forEach(function (b) {
             b.classList.toggle('on', b.dataset.rsvp === MY_RSVP);
@@ -858,9 +862,15 @@ if ($token === '' && $page_eid > 0) {
             var btn = this;
             pkBusy(btn, post('update_rsvp', { rsvp: val, occurrence_date: '' }).then(function (res) {
                 if (!res.ok) { pkAlert(res.error || 'Request failed — your RSVP was not saved.'); return; }
+                // First to say yes: a Yes after the last seat goes on the
+                // waiting list, and leaving the waiting list changes the page
+                // too. Either way the page is drawn again from what was saved.
+                if (res.seat === 'waitlisted' || EVP_WAITING) { location.reload(); return; }
                 MY_RSVP = val;
                 paintRsvpBtns();
                 var s = document.getElementById('evpSaved');
+                s.textContent = res.seat_msg ? 'Saved. ' + res.seat_msg : 'Saved';
+                if (typeof pkAnnounce === 'function') pkAnnounce(s.textContent);
                 s.style.visibility = 'visible';
                 setTimeout(function () { s.style.visibility = 'hidden'; }, 3000);
             }).catch(function () { pkAlert('Request failed — your RSVP was not saved.'); }));
@@ -1178,7 +1188,7 @@ async function editComment(id) {
 var EV_CANCELLED = <?= $evCancelled ? 'true' : 'false' ?>;
 var NOTIFS_ON   = <?= ($notifsEnabled && !$evCancelled) ? 'true' : 'false' ?>;
 var ALLOW_MAYBE = <?= $allowMaybe ? 'true' : 'false' ?>;
-var invBase = [], invQueue = {}, sawPending = false;
+var invBase = [], invQueue = {}, sawPending = false, invSeating = null;
 var EV_KNOWN = <?= js_json($rosterKnown ?? [], JSON_FORCE_OBJECT) ?>;   // lower(roster name) -> the league's known-as name
 function knownTag(name) { var k = EV_KNOWN[String(name || '').toLowerCase()]; return k ? ' <span class="pk-known" title="Known as in the league">(' + escH(k) + ')</span>' : ''; }
 // How a guest put themselves on the list (event_invites.join_source).
@@ -1197,6 +1207,9 @@ function renderInvPanel() {
     var declined   = invBase.filter(function(i){ return (i.approval_status||'approved')==='approved' && i.rsvp==='no'; });
     var pending    = invBase.filter(function(i){ return (i.approval_status||'approved')==='pending'; });
     var waitlisted = invBase.filter(function(i){ return i.approval_status==='waitlisted'; });
+    // Held for a later wave of invitations: on the list, not invited yet.
+    var heldL      = invBase.filter(function(i){ return i.approval_status==='held'; });
+    var firstYes   = !!(invSeating && invSeating.seating === 'first_yes');
     // The panel's own heading, with the way to everything this event sent
     // and received (event_history.php, v1.15.0).
     var ih = '<div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.5rem">'
@@ -1239,6 +1252,49 @@ function renderInvPanel() {
                 + '<span style="flex:1;min-width:0;font-size:.8rem;color:var(--fg-475569, #475569);font-weight:600">&#9200; ' + nonresp.length + ' of ' + (approved.length + declined.length) + ' haven&rsquo;t answered yet</span>'
                 + '<button type="button" class="btn-nudge" style="font-size:.78rem;padding:.3rem .8rem;border-radius:6px;border:1.5px solid var(--bd-cbd5e1, #cbd5e1);background:var(--bg-ffffff, #ffffff);color:var(--fg-334155, #334155);font-weight:600;cursor:pointer">Send reminder</button></div>';
         }
+    }
+
+    // Later waves of invitations: who is in each, whether it has gone out,
+    // its timer, and the buttons to send it or set a time.
+    var waves = (invSeating && invSeating.waves) || [];
+    if (waves.length) {
+        var wBtn = 'font-size:.76rem;padding:.28rem .7rem;border-radius:6px;font-weight:600;cursor:pointer;';
+        var seatsLine = invSeating.capacity == null ? ''
+            : (invSeating.open > 0 ? invSeating.open + ' seat' + (invSeating.open === 1 ? '' : 's') + ' open' : 'Every seat is taken');
+        ih += '<div class="ev-waves" style="background:var(--bg-f8fafc, #f8fafc);border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:8px;padding:.55rem .7rem;margin-bottom:.7rem">'
+            + '<div style="display:flex;align-items:baseline;gap:.5rem;flex-wrap:wrap;margin-bottom:.15rem">'
+            + '<span style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--fg-64748b, #64748b)">Waves of invitations</span>'
+            + (seatsLine ? '<span style="font-size:.76rem;color:var(--fg-475569, #475569)">' + seatsLine + '</span>' : '') + '</div>';
+        if (!invSeating.first_invitations_out && waves.some(function(w){ return w.held > 0; })) {
+            ih += '<div class="ev-wave-first" style="font-size:.76rem;color:var(--fg-92400e, #92400e);background:var(--bg-fffbeb, #fffbeb);border:1px solid var(--bd-fde68a, #fde68a);border-radius:6px;padding:.3rem .5rem;margin:.3rem 0">The first invitations have not been sent yet. A wave with a time set waits for them.</div>';
+        }
+        waves.forEach(function (w) {
+            var ppl = function (n) { return n + (n === 1 ? ' person' : ' people'); };
+            ih += '<div class="ev-wave" data-wave="' + w.wave + '" style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;padding:.35rem 0;border-top:1px solid var(--bd-e2e8f0, #e2e8f0)">';
+            if (w.held <= 0) {
+                ih += '<span style="flex:1;min-width:0;font-size:.8rem;color:var(--fg-475569, #475569)"><strong>Wave ' + w.wave + '</strong>: ' + (w.sent_at ? 'sent to ' + ppl(w.people) : ppl(w.people) + ', all invited') + '</span></div>';
+                return;
+            }
+            var state = '';
+            if (w.send_at_label) {
+                state = 'Goes out ' + escH(w.send_at_label) + (invSeating.capacity != null ? ' if a seat is open' : '');
+            } else if (w.skipped_label) {
+                var why = w.skip_reason === 'full' ? 'every seat was taken'
+                        : w.skip_reason === 'first_not_sent' ? 'the first invitations had not been sent'
+                        : w.skip_reason === 'started' ? 'the event had started' : 'it could not go out';
+                state = '<span class="ev-wave-skipped" style="color:var(--fg-92400e, #92400e)">&#9888; Not sent ' + escH(w.skipped_label) + ': ' + why + '</span>';
+            }
+            ih += '<span style="flex:1;min-width:9rem;font-size:.8rem;color:var(--fg-334155, #334155)"><strong>Wave ' + w.wave + '</strong>: ' + ppl(w.held) + ' not invited yet'
+                + (state ? '<br><span class="ev-wave-state" style="font-size:.76rem;color:var(--fg-475569, #475569)">' + state + '</span>' : '') + '</span>';
+            if (!EV_CANCELLED) {
+                ih += '<span style="display:inline-flex;gap:.35rem;flex-wrap:wrap">'
+                    + '<button type="button" class="btn-wave-time" data-wave="' + w.wave + '" data-cur="' + escH(w.send_at_input || '') + '" style="' + wBtn + 'border:1.5px solid var(--bd-cbd5e1, #cbd5e1);background:var(--bg-ffffff, #ffffff);color:var(--fg-334155, #334155)">' + (w.send_at_label ? 'Change time' : 'Set a time') + '</button>'
+                    + (w.send_at_label ? '<button type="button" class="btn-wave-clear" data-wave="' + w.wave + '" style="' + wBtn + 'border:1.5px solid var(--bd-cbd5e1, #cbd5e1);background:var(--bg-ffffff, #ffffff);color:var(--fg-334155, #334155)">Clear time</button>' : '')
+                    + '<button type="button" class="btn-wave-send" data-wave="' + w.wave + '" data-n="' + w.held + '" style="' + wBtn + 'border:0;background:#2563eb;color:#fff">Send now</button></span>';
+            }
+            ih += '</div>';
+        });
+        ih += '</div>';
     }
 
     function rsvpSel(inv) {
@@ -1302,10 +1358,31 @@ function renderInvPanel() {
     }
 
     if (waitlisted.length) {
-        ih += '<div style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--fg-1e40af, #1e40af);margin-top:.7rem;margin-bottom:.4rem">Waitlisted (' + waitlisted.length + ')</div>';
-        ih += '<div style="opacity:.7">';
-        waitlisted.forEach(function(inv) { ih += '<div style="font-size:.82rem;color:var(--fg-475569, #475569);padding:.15rem 0">' + escH(inv.username) + '</div>'; });
+        ih += '<div style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--fg-1e40af, #1e40af);margin-top:.7rem;margin-bottom:.4rem">' + (firstYes ? 'Waiting list' : 'Waitlisted') + ' (' + waitlisted.length + ')</div>';
+        ih += '<div class="ev-waitlist">';
+        waitlisted.forEach(function(inv) {
+            ih += '<div style="font-size:.82rem;color:var(--fg-475569, #475569);padding:.15rem 0;display:flex;align-items:center;gap:.5rem">'
+                + (firstYes && inv.place ? '<span class="ev-wait-place" style="min-width:1.4rem;font-weight:700;color:var(--fg-1e40af, #1e40af)">' + inv.place + '.</span>' : '')
+                + '<span style="flex:1;min-width:0">' + escH(inv.username) + knownTag(inv.username) + '</span>'
+                + (firstYes && !EV_CANCELLED ? '<button type="button" class="btn-give-seat" data-username="' + escH(inv.username) + '" title="Seat this guest now, whatever the seat count says" style="font-size:.7rem;padding:.15rem .5rem;border-radius:5px;border:1px solid var(--bd-bfdbfe, #bfdbfe);background:var(--bg-ffffff, #ffffff);color:var(--fg-1e40af, #1e40af);font-weight:600;cursor:pointer">Give seat</button>' : '')
+                + '</div>';
+        });
         ih += '</div>';
+    }
+
+    // On the list for a later wave: not invited, cannot see the event yet.
+    if (heldL.length) {
+        var byWave = {};
+        heldL.forEach(function (inv) { (byWave[inv.wave] = byWave[inv.wave] || []).push(inv); });
+        Object.keys(byWave).sort(function (a, b) { return a - b; }).forEach(function (wv) {
+            ih += '<div class="ev-held-head" style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--fg-64748b, #64748b);margin-top:.7rem;margin-bottom:.4rem">Wave ' + wv + ': not invited yet (' + byWave[wv].length + ')</div>';
+            ih += '<div class="ev-held" style="opacity:.75;max-height:10rem;overflow-y:auto">';
+            byWave[wv].forEach(function (inv) {
+                ih += '<div style="font-size:.82rem;color:var(--fg-475569, #475569);padding:.15rem 0">' + escH(inv.username) + knownTag(inv.username)
+                    + (inv.no_contact ? ' <span class="inv-nocontact-tag" title="No email or phone on file">no contact</span>' : '') + '</div>';
+            });
+            ih += '</div>';
+        });
     }
 
     if (declined.length) {
@@ -1334,6 +1411,7 @@ function pollInv() {
                 if (data.base && data.base.some(function(i){ return i.delivery === 'sending'; })) sawPending = true;
                 if (JSON.stringify(invQueue) !== JSON.stringify(data.invite_queue)) { invQueue = data.invite_queue; changed = true; }
             }
+            if (data.seating && JSON.stringify(invSeating) !== JSON.stringify(data.seating)) { invSeating = data.seating; changed = true; }
             if (changed) renderInvPanel();
         }).catch(function () {});
 }
@@ -1378,6 +1456,40 @@ if (evPanel) {
                 evToast('Invite queued');
                 pollInv();
             }).catch(function () { b.disabled = false; b.textContent = orig; pkAlert('Network error.'); });
+        } else if ((b = e.target.closest('.btn-wave-send'))) {
+            var wv = b.dataset.wave, wn = parseInt(b.dataset.n, 10) || 0;
+            var full = invSeating && invSeating.capacity != null && invSeating.open <= 0;
+            var okd = await pkConfirm('Invite the ' + wn + (wn === 1 ? ' person' : ' people') + ' in wave ' + wv + ' now?'
+                + (full ? '<br><br>Every seat is taken, so anyone who says yes joins the waiting list.' : ''),
+                { title: 'Send wave ' + wv, okLabel: 'Send now' });
+            if (!okd) return;
+            pkBusy(b, evPost('send_wave', { wave: wv }).then(function (res) {
+                if (!res.ok) { pkAlert(res.error || 'The wave was not sent.'); return; }
+                if (res.queued > 0) sawPending = true;
+                evToast(res.notifications_off ? res.invited + ' added to the guest list (the site is not sending notifications)'
+                                              : res.invited + ' invitation' + (res.invited === 1 ? '' : 's') + ' queued — sending now');
+                pollInv();
+            }).catch(function () { pkAlert('Network error.'); }));
+        } else if ((b = e.target.closest('.btn-wave-time'))) {
+            var tw = b.dataset.wave;
+            var when = await pkPrompt('When should wave ' + tw + ' go out? It is sent at that time if a seat is open. If the event is full, it is not sent and you are told.',
+                { title: 'Wave ' + tw, inputType: 'datetime-local', default: b.dataset.cur || '', okLabel: 'Set time' });
+            if (when === null || when === undefined || String(when).trim() === '') return;
+            pkBusy(b, evPost('set_wave_time', { wave: tw, send_at: when }).then(function (res) {
+                if (!res.ok) { pkAlert(res.error || 'The time was not saved.'); return; }
+                evToast('Time set'); pollInv();
+            }).catch(function () { pkAlert('Network error.'); }));
+        } else if ((b = e.target.closest('.btn-wave-clear'))) {
+            pkBusy(b, evPost('set_wave_time', { wave: b.dataset.wave, send_at: '' }).then(function (res) {
+                if (!res.ok) { pkAlert(res.error || 'The time was not cleared.'); return; }
+                evToast('Time cleared'); pollInv();
+            }).catch(function () { pkAlert('Network error.'); }));
+        } else if ((b = e.target.closest('.btn-give-seat'))) {
+            var gname = b.dataset.username;
+            pkBusy(b, evPost('give_seat', { target_username: gname }).then(function (res) {
+                if (!res.ok) { pkAlert(res.error || 'The seat was not given.'); return; }
+                evToast(gname + ' has a seat'); pollInv();
+            }).catch(function () { pkAlert('Network error.'); }));
         } else if ((b = e.target.closest('.btn-approve-inv')) || (b = e.target.closest('.btn-deny-inv'))) {
             var isApprove = b.classList.contains('btn-approve-inv');
             b.disabled = true;
@@ -1505,7 +1617,11 @@ $stmt->execute([$token]);
 $invite = $stmt->fetch();
 $stmt->closeCursor();
 
-if (!$invite) {
+// Held for a later wave: not invited yet, so the link answers as a dead one
+// and says nothing about the event, cancelled or not. (A guest can hold a
+// working link to a held row: one invited long ago who never answered, then
+// moved to a later wave.)
+if (!$invite || (string)($invite['approval_status'] ?? '') === 'held') {
     ev_show_simple('Link Expired', 'This event link is no longer valid. The event may have been updated or removed.');
     exit;
 }
@@ -1519,7 +1635,10 @@ if (!empty($invite['cancelled_at'])) {
     exit;
 }
 
-if (($invite['approval_status'] ?? 'approved') !== 'approved') {
+// Where this guest stands. Waiting for a seat: the page opens and says so
+// (it used to say "waiting for the host to approve", which was not true).
+$tokStatus = (string)(($invite['approval_status'] ?? '') ?: 'approved');
+if ($tokStatus !== 'approved' && $tokStatus !== 'waitlisted') {
     ev_show_simple('Awaiting Approval',
         'Your spot for <strong>' . htmlspecialchars($invite['title']) . '</strong> is waiting for the host to approve. '
         . 'You will receive another notification once you have been approved.');
@@ -1529,6 +1648,13 @@ if (($invite['approval_status'] ?? 'approved') !== 'approved') {
 // ── Build display values ─────────────────────────────────────────────────────
 $eid      = (int)$invite['event_id'];
 $my_rsvp  = strtolower((string)($invite['rsvp'] ?? ''));
+$tokCap      = event_capacity($db, $eid);
+$tokFirstYes = $tokCap['mode'] === 'first_yes';
+$tokWaiting  = $tokStatus === 'waitlisted';
+$tokPlace    = $tokWaiting ? (int)(event_seat_place($db, (int)$invite['id']) ?? 0) : 0;
+// A waiting guest can change their answer only where a Yes is what put them
+// on the list (first to say yes). In list order they have no seat to answer for.
+$tokCanAnswer = !$tokWaiting || $tokFirstYes;
 // Logged-in viewers see the event in THEIR timezone; logged-out invite-link viewers
 // (no account tz) see it in the event creator's timezone. Labeled either way so the
 // zone is unambiguous.
@@ -1566,7 +1692,7 @@ $btn_meta  = [
 ];
 
 // Seats still open, the line the invite link shows (null when there is no limit).
-$seatsLbl = event_seats_label(event_capacity($db, $eid), (int)($invite['is_poker'] ?? 0) === 1);
+$seatsLbl = event_seats_label($tokCap, (int)($invite['is_poker'] ?? 0) === 1);
 
 // The host's invite design: the same look the share link wears.
 require_once __DIR__ . '/_invite_design.php';
@@ -1638,9 +1764,17 @@ $ogDesc = trim($date_lbl . ($time_lbl !== '' ? ' · ' . html_entity_decode($time
         <div style="text-align:center;font-size:.82rem;color:var(--fg-64748b, #64748b);margin-bottom:1rem"><?= htmlspecialchars($site_name) ?></div>
         <?php endif; ?>
 
-        <?php if (in_array($just, $validRsvp, true)): ?>
+        <?php if ($tokWaiting): ?>
+        <div id="evWaitNote" style="background:var(--bg-fffbeb, #fffbeb);border:1.5px solid var(--bd-f59e0b, #f59e0b);border-radius:8px;padding:.7rem 1rem;color:var(--fg-92400e, #92400e);font-size:.9rem;margin-bottom:1.1rem">
+            <?php if ($tokFirstYes): ?>
+            It's full, so you're on the waiting list<?= $tokPlace > 0 ? ' (number ' . $tokPlace . ')' : '' ?>. We'll tell you if a seat opens up.
+            <?php else: ?>
+            You're on the waiting list<?= $tokPlace > 0 ? ' (number ' . $tokPlace . ')' : '' ?>. We'll tell you if a seat opens up.
+            <?php endif; ?>
+        </div>
+        <?php elseif (in_array($just, $validRsvp, true)): ?>
         <div style="background:var(--bg-f0fdf4, #f0fdf4);border:1.5px solid var(--bd-86efac, #86efac);border-radius:8px;padding:.7rem 1rem;color:var(--fg-166534, #166534);font-size:.9rem;margin-bottom:1.1rem">
-            &#10003; Your RSVP is set to <strong><?= htmlspecialchars(ucfirst($just)) ?></strong>.
+            &#10003; Your RSVP is set to <strong><?= htmlspecialchars(ucfirst($just)) ?></strong>.<?= ($just === 'yes' && $tokFirstYes && (int)$tokCap['capacity'] > 0) ? ' You have a seat.' : '' ?>
         </div>
         <?php endif; ?>
 
@@ -1660,6 +1794,9 @@ $ogDesc = trim($date_lbl . ($time_lbl !== '' ? ' · ' . html_entity_decode($time
         <?php endif; ?>
         <?php if ($seatsLbl): ?>
         <div class="ev-seats<?= $seatsLbl['full'] ? ' full' : '' ?>"><?= htmlspecialchars($seatsLbl['text']) ?></div>
+        <?php if ($seatsLbl['hint'] !== '' && !$tokWaiting && $my_rsvp !== 'yes'): ?>
+        <div style="font-size:.82rem;color:var(--fg-64748b, #64748b);margin-top:.2rem"><?= htmlspecialchars($seatsLbl['hint']) ?></div>
+        <?php endif; ?>
         <?php endif; ?>
         <div style="font-size:.85rem;color:var(--fg-64748b, #64748b);margin-top:.45rem">
             &#128197; Add to calendar:
@@ -1671,10 +1808,14 @@ $ogDesc = trim($date_lbl . ($time_lbl !== '' ? ' · ' . html_entity_decode($time
         <div style="margin-top:1rem;font-size:.95rem;color:var(--fg-334155, #334155);line-height:1.55"><?= nl2br(htmlspecialchars($invite['description'])) ?></div>
         <?php endif; ?>
 
-        <!-- RSVP buttons -->
+        <!-- RSVP buttons (none for a guest waiting by list position: there is
+             no seat to answer for until one opens) -->
+        <?php if ($tokCanAnswer): ?>
         <div style="margin-top:1.5rem">
             <div style="font-size:.8rem;font-weight:600;color:var(--fg-64748b, #64748b);margin-bottom:.5rem">
-                <?php if ($my_rsvp !== '' && isset($btn_meta[$my_rsvp])): ?>
+                <?php if ($tokWaiting): ?>
+                    You said <strong style="color:<?= $btn_meta['yes'][1] ?>">Yes</strong> and are waiting for a seat &middot; tap to change:
+                <?php elseif ($my_rsvp !== '' && isset($btn_meta[$my_rsvp])): ?>
                     You're going as <strong style="color:<?= $btn_meta[$my_rsvp][1] ?>"><?= htmlspecialchars($btn_meta[$my_rsvp][0]) ?></strong> &middot; tap to change:
                 <?php else: ?>
                     Will you make it?
@@ -1692,6 +1833,7 @@ $ogDesc = trim($date_lbl . ($time_lbl !== '' ? ' · ' . html_entity_decode($time
                 <?php endforeach; ?>
             </div>
         </div>
+        <?php endif; /* $tokCanAnswer */ ?>
 
         <!-- Who's coming. When the names are withheld (a hidden list, or a
              signed-out visitor to a list that is not public) the headcount

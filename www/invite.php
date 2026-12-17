@@ -270,7 +270,7 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE);
         <?php if ($seatsLbl): ?>
         <div class="iv-seats <?= $isFull ? 'full' : 'open' ?>">
             <?php if (!$isFull || $view !== 'join'): ?>
-            <?= $h($seatsLbl['text']) ?>
+            <?= $h($seatsLbl['text']) ?><?= (!$isFull && $seatsLbl['hint'] !== '') ? '. ' . $h($seatsLbl['hint']) : '' ?>
             <?php elseif ($cap['waitlist']): ?>
             It's full: you'll go on the waiting list.
             <?php else: ?>

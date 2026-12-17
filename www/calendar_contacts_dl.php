@@ -4,13 +4,22 @@
  *
  *   GET /calendar_contacts_dl.php?league_id=0    → user's personal contacts only
  *   GET /calendar_contacts_dl.php?league_id=N    → league roster MERGED with user's personal contacts
+ *       &members_only=1                          → only that league's members ("All members of ...")
+ *       &member_of=M                             → say Member / Not a member about league M (the
+ *                                                  event's own), when the picker shows another league
+ *   GET /calendar_contacts_dl.php?group_id=G     → the people of one group (svc/groups.php), same row shape
  *
  * Admins always get the full user list regardless of league_id.
- * Response: {ok: true, users: [{username, email, phone, display_name, is_pending, is_league_member, pref}]}
+ * Response: {ok: true, users: [{username, email, phone, display_name, is_pending, is_league_member, pref, groups}],
+ *            groups: [{id, name, scope, league_id, league_name, count}]}
  * `pref` is how that person is notified (email / sms / whatsapp / both / none),
  * or '' for the default rule; the editor lights the matching contact glyph.
+ * `groups` on a row are the ids of the caller's groups that person is in: the
+ * caller's own, and the shown league's when the caller runs it. A plain
+ * member is never told a league's groups.
  */
 require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/svc/groups.php';
 header('Content-Type: application/json');
 
 $current = require_login();
@@ -18,7 +27,14 @@ $db      = get_db();
 $uid     = (int)$current['id'];
 $isAdmin = ($current['role'] ?? '') === 'admin';
 
-$league_id = (int)($_GET['league_id'] ?? 0);
+$league_id   = (int)($_GET['league_id'] ?? 0);
+$group_id    = (int)($_GET['group_id'] ?? 0);
+$membersOnly = $league_id > 0 && !empty($_GET['members_only']);
+$actor       = gn_web_actor($current);
+// "Member / Not a member" is said about the event's own league, which need not
+// be the league the picker is showing (the editor's "People from").
+$memberOf = (int)($_GET['member_of'] ?? 0);
+if ($memberOf <= 0 || ($memberOf !== $league_id && !$isAdmin && league_role($memberOf, $uid) === null)) $memberOf = $league_id;
 
 $users = [];
 $seen  = []; // dedup by username-key
@@ -26,9 +42,9 @@ $seen  = []; // dedup by username-key
 // Pre-compute the league's registered-member user_ids so each emitted row
 // can be tagged is_league_member. Empty when no league selected.
 $leagueMemberIds = [];
-if ($league_id > 0) {
+if ($memberOf > 0) {
     $lm = $db->prepare('SELECT user_id FROM league_members WHERE league_id = ? AND user_id IS NOT NULL');
-    $lm->execute([$league_id]);
+    $lm->execute([$memberOf]);
     foreach ($lm->fetchAll(PDO::FETCH_COLUMN) as $mid) {
         $leagueMemberIds[(int)$mid] = true;
     }
@@ -71,6 +87,51 @@ $prefOf = function (array $r) use ($hostPrefs): string {
     return $hostPrefs[strtolower(trim((string)($r['display_name'] ?? '')))] ?? '';
 };
 
+// Every answer leaves through here: by name, only the league's members when
+// that was asked for, each row marked as an account or not, and tagged with
+// the caller's groups it is in.
+$finish = function (array $users) use ($db, $actor, $league_id, $membersOnly): void {
+    usort($users, function ($a, $b) { return strcasecmp($a['display_name'] ?? '', $b['display_name'] ?? ''); });
+    if ($membersOnly) $users = array_values(array_filter($users, fn($u) => !empty($u['is_league_member'])));
+    _mark_accounts($db, $users);
+    $pick = gn_groups_for_picker($db, $actor, $league_id);
+    foreach ($users as &$u) $u['groups'] = $pick['by_key'][strtolower((string)($u['username'] ?? ''))] ?? [];
+    unset($u);
+    echo json_encode(['ok' => true, 'users' => $users, 'groups' => $pick['groups']]);
+    exit;
+};
+
+// ── One group's people ("+ Add a group" in the editor) ──────────────────
+if ($group_id > 0) {
+    $g = gn_group_guard($db, $actor, $group_id);
+    if (isset($g['ok'])) { echo json_encode(['ok' => false, 'error' => 'No such group.']); exit; }
+    $rows  = gn_group_guest_rows($db, $g);
+    $names = array_map(fn($r) => strtolower($r[0]), array_filter($rows, fn($r) => $r[1] === '' && $r[2] === ''));
+    $accts = [];
+    foreach (array_chunk(array_values($names), 400) as $chunk) {
+        $q = $db->prepare('SELECT id, LOWER(username) AS n, LOWER(preferred_contact) AS pref FROM users WHERE LOWER(username) IN (' . implode(',', array_fill(0, count($chunk), '?')) . ')');
+        $q->execute($chunk);
+        foreach ($q->fetchAll() as $r) $accts[$r['n']] = $r;
+    }
+    $sameLeague = $g['league_id'] !== null && (int)$g['league_id'] === $memberOf;
+    foreach ($rows as [$name, $email, $phone]) {
+        $a = $accts[strtolower($name)] ?? null;
+        if ($a) {
+            _add_seen($users, $seen, ['username' => $name, 'email' => '', 'phone' => '', 'display_name' => $name, 'is_pending' => 0,
+                                      'is_league_member' => isset($leagueMemberIds[(int)$a['id']]) ? 1 : 0, 'pref' => (string)($a['pref'] ?: 'email')]);
+        } else {
+            $row = ['username' => strtolower($email) ?: ($phone ?: $name), 'email' => $email, 'phone' => $phone, 'display_name' => $name,
+                    'is_pending' => 1, 'is_league_member' => $sameLeague ? 1 : 0];
+            $row['pref'] = $prefOf($row);
+            _add_seen($users, $seen, $row);
+        }
+    }
+    usort($users, function ($a, $b) { return strcasecmp($a['display_name'] ?? '', $b['display_name'] ?? ''); });
+    _mark_accounts($db, $users);
+    echo json_encode(['ok' => true, 'users' => $users, 'group' => ['id' => (int)$g['id'], 'name' => (string)$g['name']]]);
+    exit;
+}
+
 if ($isAdmin) {
     $rows = $db->query('SELECT id, username, email, phone, preferred_contact FROM users ORDER BY LOWER(username)')->fetchAll();
     foreach ($rows as $r) {
@@ -96,18 +157,15 @@ if ($isAdmin) {
                     contact_phone AS phone,
                     contact_name  AS display_name,
                     1             AS is_pending,
-                    1             AS is_league_member
+                    " . ($memberOf === $league_id ? 1 : 0) . " AS is_league_member
              FROM league_members
              WHERE league_id = ? AND user_id IS NULL
              ORDER BY LOWER(contact_name)"
         );
         $q->execute([$league_id]);
         foreach ($q->fetchAll() as $r) { $r['pref'] = $prefOf($r); _add_seen($users, $seen, $r); }
-        usort($users, function($a, $b) { return strcasecmp($a['display_name'] ?? '', $b['display_name'] ?? ''); });
     }
-    _mark_accounts($db, $users);
-echo json_encode(['ok' => true, 'users' => $users]);
-    exit;
+    $finish($users);
 }
 
 // The current user should always appear in their own picker so they can invite
@@ -122,7 +180,7 @@ _add_seen($users, $seen, [
     'phone'            => $me['phone'] ?? '',
     'display_name'     => $current['username'] . ' (you)',
     'is_pending'       => 0,
-    'is_league_member' => ($league_id > 0 && isset($leagueMemberIds[$uid])) ? 1 : 0,
+    'is_league_member' => ($memberOf > 0 && isset($leagueMemberIds[$uid])) ? 1 : 0,
     'pref'             => strtolower((string)($me['preferred_contact'] ?? 'email')),
 ]);
 
@@ -146,7 +204,7 @@ $pc = $db->prepare(
 $pc->execute([$uid]);
 $personal = $pc->fetchAll();
 foreach ($personal as &$_pcRow) {
-    $_pcRow['is_league_member'] = ($league_id > 0
+    $_pcRow['is_league_member'] = ($memberOf > 0
         && !empty($_pcRow['_linked_uid'])
         && isset($leagueMemberIds[(int)$_pcRow['_linked_uid']])) ? 1 : 0;
     unset($_pcRow['_linked_uid']);
@@ -168,14 +226,18 @@ if ($league_id > 0) {
     // Linked members of the league
     $q1 = $db->prepare(
         "SELECT u.username, " . ($canManage ? "u.email, u.phone, LOWER(u.preferred_contact) AS pref" : "'' AS email, '' AS phone, '' AS pref") . ", u.username AS display_name, lm.known_as,
-                0 AS is_pending, 1 AS is_league_member
+                0 AS is_pending, u.id AS _uid
          FROM league_members lm
          JOIN users u ON u.id = lm.user_id
          WHERE lm.league_id = ? AND u.id <> ?
          ORDER BY LOWER(u.username)"
     );
     $q1->execute([$league_id, $uid]);
-    foreach ($q1->fetchAll() as $r) { _add_seen($users, $seen, $r); }
+    foreach ($q1->fetchAll() as $r) {
+        $r['is_league_member'] = isset($leagueMemberIds[(int)$r['_uid']]) ? 1 : 0;
+        unset($r['_uid']);
+        _add_seen($users, $seen, $r);
+    }
 
     // Pending league contacts (not yet signed up). Some pending invitees were added
     // with phone only (no email), so contact_email may be NULL — fall back to phone,
@@ -189,7 +251,7 @@ if ($league_id > 0) {
                 contact_phone AS phone,
                 contact_name  AS display_name,
                 1             AS is_pending,
-                1             AS is_league_member
+                " . ($memberOf === $league_id ? 1 : 0) . " AS is_league_member
          FROM league_members
          WHERE league_id = ? AND user_id IS NULL
          ORDER BY LOWER(contact_name)"
@@ -200,15 +262,9 @@ if ($league_id > 0) {
 
     // Merge personal contacts (deduped by username-key)
     foreach ($personal as $r) { _add_seen($users, $seen, $r); }
-
-    usort($users, function($a, $b) { return strcasecmp($a['display_name'] ?? '', $b['display_name'] ?? ''); });
-    _mark_accounts($db, $users);
-echo json_encode(['ok' => true, 'users' => $users]);
-    exit;
+    $finish($users);
 }
 
 // No league picked → personal contacts only.
 foreach ($personal as $r) { _add_seen($users, $seen, $r); }
-usort($users, function($a, $b) { return strcasecmp($a['display_name'] ?? '', $b['display_name'] ?? ''); });
-_mark_accounts($db, $users);
-echo json_encode(['ok' => true, 'users' => $users]);
+$finish($users);

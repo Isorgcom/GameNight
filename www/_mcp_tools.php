@@ -22,6 +22,8 @@ require_once __DIR__ . '/svc/stats.php';
 require_once __DIR__ . '/svc/game.php';
 require_once __DIR__ . '/svc/messages.php';
 require_once __DIR__ . '/svc/contacts.php';
+require_once __DIR__ . '/svc/groups.php';
+require_once __DIR__ . '/svc/waves.php';
 
 // ── Argument schema shorthands ───────────────────────────────────────────────
 function mcp_s(string $d, array $more = []): array { return ['type' => 'string', 'description' => $d] + $more; }
@@ -104,6 +106,30 @@ function mcp_contact(PDO $db, array $actor, $ref): array {
     return mcp_pick($ref, $rows, $alias, 'contact', 'contact_not_found');
 }
 
+/** One of the groups the actor can use (their own, and those of leagues they run) by name or id. A league's group is listed as "Name [League]". */
+function mcp_group(PDO $db, array $actor, $ref): array {
+    $l = gn_groups_list($db, $actor, ['all' => true]);
+    if (empty($l['ok'])) return $l;
+    $rows = []; $alias = [];
+    foreach ($l['groups'] as $g) {
+        $rows[(int)$g['id']] = (string)$g['name'] . (!empty($g['league_name']) ? ' [' . $g['league_name'] . ']' : '');
+        $alias[(int)$g['id']] = (string)$g['name'];
+    }
+    return mcp_pick($ref, $rows, $alias, 'group', 'group_not_found');
+}
+
+/** People for a group, each by name or id, as ids: contacts for a group of the actor's own, roster members for a league's. */
+function mcp_group_people(PDO $db, array $actor, ?int $league_id, $refs): array {
+    if (!is_array($refs) || !array_is_list($refs)) return gn_err('bad_field', 'People are given as a list of names or ids.', 400);
+    $ids = [];
+    foreach ($refs as $ref) {
+        $hit = $league_id !== null ? mcp_league_member($db, $actor, $league_id, $ref) : mcp_contact($db, $actor, $ref);
+        if (isset($hit['ok'])) return $hit;
+        $ids[$hit['id']] = true;
+    }
+    return ['ids' => array_keys($ids)];
+}
+
 /** A setup preset, blind schedule or saved timer layout from the actor's library, by name or id. */
 function mcp_library(array $rows, $ref, string $what, string $nf_code): array {
     $named = [];
@@ -132,9 +158,10 @@ function mcp_timer_layout(PDO $db, array $actor, $ref): array {
 function mcp_body(array $a, array $drop): array { return array_diff_key($a, array_flip($drop)); }
 
 function gn_mcp_tools(): array {
-    $guest_items = ['type' => 'array', 'description' => 'People to invite. Each is {"contact_id": 7} for one of the person\'s contacts (from list_contacts; if the contact has an account the invite reaches it), {"user_id": 12} for a league member, or {"name": "Dave", "email": "...", "phone": "..."} for someone typed in (email and phone optional). Add "role": "manager" to make one a co-host.',
+    $guest_items = ['type' => 'array', 'description' => 'People to invite. Each is {"contact_id": 7} for one of the person\'s contacts (from list_contacts; if the contact has an account the invite reaches it), {"user_id": 12} for a league member, or {"name": "Dave", "email": "...", "phone": "..."} for someone typed in (email and phone optional). Add "role": "manager" to make one a co-host, or "wave": 2 to hold one for a later wave of invitations.',
         'items' => ['type' => 'object', 'properties' => ['contact_id' => mcp_i('One of the person\'s contacts, by its id.'), 'name' => mcp_s('Their name.'), 'email' => mcp_s('Email, optional.'), 'phone' => mcp_s('Phone, optional.'),
-            'user_id' => mcp_i('An account id, instead of a name.'), 'role' => mcp_e(['invitee', 'manager'], 'manager makes them a co-host.')]]];
+            'user_id' => mcp_i('An account id, instead of a name.'), 'role' => mcp_e(['invitee', 'manager'], 'manager makes them a co-host.'),
+            'wave' => mcp_i('The wave of invitations this guest is in, 1 to 9. Default 1. In a wave that has not gone out they are held: not invited until send_wave.')]]];
     $event_fields = [
         'title' => mcp_s('The event\'s name.'), 'description' => mcp_s('Details shown to guests.'), 'location' => mcp_s('Address.'), 'venue_name' => mcp_s('Name of the place.'),
         'start_at' => mcp_s('When it starts. ' . MCP_WHEN), 'end_at' => mcp_s('When it ends, same forms. Optional.'),
@@ -146,6 +173,7 @@ function gn_mcp_tools(): array {
         'requires_approval' => mcp_b('Guests who sign themselves up wait for the host\'s approval.'), 'hide_guest_list' => mcp_b('Guests cannot see who else is coming.'),
         'guest_list_public' => mcp_b('Anyone who opens the shared invite link sees who is on the guest list and their answers, as first name and last initial. Cannot be true together with hide_guest_list.'),
         'waitlist_enabled' => mcp_b('People past capacity go on a waitlist.'), 'max_guests' => mcp_i('Capacity, for an event that is not a poker game.'),
+        'seating' => mcp_e(['list', 'first_yes'], 'Who gets a seat when more people are invited than fit. list (the default): the top of the guest list, in order; the rest wait. first_yes: everyone is invited and the first to say yes are seated; a later yes goes on the waiting list in the order it came.'),
         'rsvp_deadline_hours' => mcp_i('Hours before the start by which guests must answer.'), 'reminders_enabled' => mcp_b('Send reminders before the event.'),
         'reminder_minutes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'When to remind, in minutes before the start, e.g. [1440, 120].'],
     ];
@@ -179,10 +207,10 @@ function gn_mcp_tools(): array {
                        'league_id' => mcp_i('Only this league\'s events.'), 'include_cancelled' => mcp_b('Include events that were called off.')],
             'run' => fn($db, $a, $x) => gn_events_list($db, $a, $x)],
         'get_event' => ['title' => 'Get an event', 'scope' => 'read', 'hints' => $ro, 'args' => $eid, 'required' => ['event_id'],
-            'description' => 'One event in full: details, RSVP totals, capacity, how its invitation looks (invite_design), and a summary of its poker game if it has one.',
+            'description' => 'One event in full: details, RSVP totals, capacity and open seats, its seating (list or first_yes), how its invitation looks (invite_design), and a summary of its poker game if it has one. For the host it also lists the later waves of invitations: how many people each holds, when it went out or is timed to, and whether a timer was passed over.',
             'run' => fn($db, $a, $x) => gn_event_get($db, $a, (int)$x['event_id'])],
         'list_guests' => ['title' => 'List guests', 'scope' => 'read', 'hints' => $ro, 'args' => $eid, 'required' => ['event_id'],
-            'description' => 'The guest list of an event: each guest\'s name, answer (yes, no, maybe, or null for not answered), and for the host their status (approved, pending, waitlisted, denied). Use it to see who has not answered.',
+            'description' => 'The guest list of an event: each guest\'s name, answer (yes, no, maybe, or null for not answered), and for the host their status (approved, pending, waitlisted, denied, or held), the wave of invitations they are in, their place on the waiting list and when they answered. held means their wave has not gone out: they have not been invited and do not know about the event. Use it to see who has not answered.',
             'run' => fn($db, $a, $x) => gn_event_invites($db, $a, (int)$x['event_id'])],
         'list_messages' => ['title' => 'List host messages', 'scope' => 'read', 'hints' => $ro, 'args' => $eid, 'required' => ['event_id'],
             'description' => 'Messages the host has sent to an event\'s guests, newest first, and how many may be sent per day.',
@@ -191,6 +219,10 @@ function gn_mcp_tools(): array {
             'description' => 'The user\'s own contacts: the address book they invite people from. Each has a name, email and/or phone, notes, how a typed-in invitation reaches them (invite_via), and whether that person has an account on the site (has_account, with a user_id that add_guests accepts). Use search to find someone.',
             'args' => ['search' => mcp_s('Optional: part of a name, email or phone.')],
             'run' => fn($db, $a, $x) => gn_contacts_list($db, $a, $x)],
+        'list_groups' => ['title' => 'List groups', 'scope' => 'read', 'hints' => $ro, 'required' => [],
+            'description' => 'The user\'s groups: named sets of people ("Regulars", "Backups") they add to a guest list in one go with add_guests. A group of their own holds their contacts; a league\'s group holds that league\'s members and is kept by its owner and managers. Without league_id: their own groups and those of every league they run. A group\'s name is the host\'s private label: never say it to a guest.',
+            'args' => ['league_id' => mcp_i('Only this league\'s groups.'), 'people' => mcp_b('True to list who is in each group.')],
+            'run' => fn($db, $a, $x) => gn_groups_list($db, $a, (isset($x['league_id']) ? ['league_id' => (int)$x['league_id']] : ['all' => true]) + ['people' => !empty($x['people'])])],
         'get_league' => ['title' => 'Get a league', 'scope' => 'read', 'hints' => $ro, 'args' => ['league_id' => mcp_i('The league\'s id, from whoami.'), 'include_members' => mcp_b('Also list the members.')], 'required' => ['league_id'],
             'description' => 'A league: its details and seasons, and optionally its roster. Owners and managers also see people who were added but have not joined yet.',
             'run' => function ($db, $a, $x) {
@@ -254,7 +286,7 @@ function gn_mcp_tools(): array {
             'run' => fn($db, $a, $x) => gn_event_delete($db, $a, (int)$x['event_id'], ['confirm' => $x['confirm'] ?? null]
                                                      + (array_key_exists('notify', $x) ? ['notify' => $x['notify'] === false ? false : true] : []))],
         'duplicate_event' => ['title' => 'Copy an event to a new date', 'scope' => 'events', 'hints' => $wr, 'required' => ['event_id', 'start_at'],
-            'description' => 'Host only. Make a new event from an existing one: same details, game settings, invite design and guest list, with nobody\'s answer carried over. The usual way to set up "the same game next month". Nobody is told until send_invitations.',
+            'description' => 'Host only. Make a new event from an existing one: same details, game settings, seating, invite design and guest list, with nobody\'s answer carried over. Each guest keeps the wave they were in, with every later wave unsent again and no timers. The usual way to set up "the same game next month". Nobody is told until send_invitations.',
             'args' => $eid + ['start_at' => mcp_s('When the copy starts. ' . MCP_WHEN), 'end_at' => mcp_s('When it ends. Optional.'), 'title' => mcp_s('A new name. Optional.')],
             'run' => fn($db, $a, $x) => gn_event_duplicate($db, $a, (int)$x['event_id'], mcp_body($x, ['event_id']))],
         'set_invite_design' => ['title' => 'Design the invitation', 'scope' => 'events', 'hints' => $wr + ['idempotentHint' => true], 'required' => ['event_id'],
@@ -271,13 +303,29 @@ function gn_mcp_tools(): array {
                 if (array_key_exists('copy_from', $x)) $body['copy_from_event_id'] = is_string($x['copy_from']) && ctype_digit($x['copy_from']) ? (int)$x['copy_from'] : $x['copy_from'];
                 return gn_invite_design_set($db, $a, (int)$x['event_id'], $body);
             }],
-        'add_guests' => ['title' => 'Add guests', 'scope' => 'events', 'hints' => $wr + ['idempotentHint' => true], 'args' => $eid + ['guests' => $guest_items], 'required' => ['event_id', 'guests'],
-            'description' => 'Host only. Add people to an event\'s guest list. Anyone already on it is skipped. With a waitlist, people past capacity land on it. Nobody is told until send_invitations.',
-            'run' => fn($db, $a, $x) => gn_invites_add($db, $a, (int)$x['event_id'], ['guests' => $x['guests'] ?? null])],
+        'add_guests' => ['title' => 'Add guests', 'scope' => 'events', 'hints' => $wr + ['idempotentHint' => true], 'required' => ['event_id'],
+            'args' => $eid + ['guests' => $guest_items,
+                              'group' => mcp_ref('Add everyone in one of the user\'s groups, by its name or id (from list_groups), as the group stands now. With or instead of guests.'),
+                              'wave' => mcp_i('The wave of invitations to put them in, 1 to 9. Default 1: invited with send_invitations. In a later wave that has not gone out they are HELD: not invited and unable to see the event until send_wave (or its timer) sends that wave.')],
+            'description' => 'Host only. Add people to an event\'s guest list: named one by one in guests, or a whole group at once, or both. Anyone already on it is skipped. With a waitlist in list-order seating, people past capacity land on it. Putting anyone in a later wave makes the event first to say yes, and the answer says so. Nobody is told until send_invitations (wave 1) or send_wave (later waves).',
+            'run' => function ($db, $a, $x) {
+                $body = [];
+                if (isset($x['guests'])) $body['guests'] = $x['guests'];
+                if (isset($x['group']) && $x['group'] !== '') {
+                    $g = mcp_group($db, $a, $x['group']);
+                    if (isset($g['ok'])) return $g;
+                    $body['group_id'] = $g['id'];
+                }
+                if (isset($x['wave'])) $body['wave'] = $x['wave'];
+                if (!isset($body['guests']) && !isset($body['group_id'])) return gn_err('bad_field', 'Say who to add: guests, a group, or both.', 400);
+                return gn_invites_add($db, $a, (int)$x['event_id'], $body);
+            }],
         'update_guest' => ['title' => 'Change a guest', 'scope' => 'events', 'hints' => $wr + ['idempotentHint' => true], 'required' => ['event_id', 'guest'],
-            'description' => 'Host only. Record a guest\'s answer for them, or make them a co-host. A "no" can free a seat for someone on the waitlist.',
+            'description' => 'Host only. Record a guest\'s answer for them, make them a co-host, move them to another wave of invitations, or give them a seat by hand. A "no" can free a seat for someone on the waitlist. Moving a guest into a wave that has not gone out holds them, which is refused for anyone who has already been invited or has answered.',
             'args' => $eid + ['guest' => mcp_ref('The guest\'s name, or their invite id.'), 'rsvp' => ['type' => ['string', 'null'], 'enum' => ['yes', 'no', 'maybe', null], 'description' => 'Their answer; null clears it.'],
-                       'role' => mcp_e(['invitee', 'manager'], 'manager makes them a co-host (they need an account).')],
+                       'role' => mcp_e(['invitee', 'manager'], 'manager makes them a co-host (they need an account).'),
+                       'wave' => mcp_i('The wave of invitations to move them to, 1 to 9. Wave 1 or a wave already sent makes a held guest an ordinary one, invited by the next send_invitations.'),
+                       'give_seat' => mcp_b('True gives them a seat whatever the seat count says, marked as a Yes. A guest who was on the waiting list is told, which needs the Messages permission. Not together with rsvp.')],
             'run' => function ($db, $a, $x) {
                 $g = mcp_guest($db, $a, (int)$x['event_id'], $x['guest'] ?? '');
                 return isset($g['ok']) ? $g : gn_invite_update($db, $a, (int)$x['event_id'], $g['id'], mcp_body($x, ['event_id', 'guest']));
@@ -296,6 +344,48 @@ function gn_mcp_tools(): array {
                 if (!in_array($x['decision'] ?? '', ['approve', 'deny'], true)) return gn_err('bad_field', 'decision must be approve or deny.', 400);
                 $g = mcp_guest($db, $a, (int)$x['event_id'], $x['guest'] ?? '');
                 return isset($g['ok']) ? $g : gn_invite_decide($db, $a, (int)$x['event_id'], $g['id'], $x['decision'] === 'approve');
+            }],
+        'schedule_wave' => ['title' => 'Time a wave of invitations', 'scope' => 'events', 'hints' => $wr + ['idempotentHint' => true], 'required' => ['event_id', 'wave'],
+            'description' => 'Host only. Set when a later wave of invitations goes out by itself, or clear its timer. When the time comes the wave is sent only if a seat is open and the first invitations have gone out; otherwise it is not sent, the hosts are told why, and it can be sent by hand with send_wave. Setting a time needs the Messages permission, because it sends later; clearing one does not. Nobody is told by setting a timer.',
+            'args' => $eid + ['wave' => mcp_i('Which wave, 2 to 9.'),
+                              'send_at' => ['type' => ['string', 'null'], 'description' => 'When it goes out: a moment with its UTC offset, like 2026-12-12T19:00:00-06:00, before the event starts. null or "" clears the timer.']],
+            'run' => fn($db, $a, $x) => gn_wave_schedule_body($db, $a, (int)$x['event_id'], (int)($x['wave'] ?? 0), ['send_at' => $x['send_at'] ?? null])],
+        'save_group' => ['title' => 'Make or change a group', 'scope' => 'events', 'hints' => $wr + ['idempotentHint' => true], 'required' => [],
+            'description' => 'Make a group of people, or change one: its name and who is in it. Without group, a new one is made (name needed): the user\'s own, holding their contacts, or with league_id that league\'s, holding its members (owner and managers only). People are given by name or id: contacts for a group of their own (list_contacts), roster members for a league\'s (get_league). Nobody is told, and events a group was already added to are not changed.',
+            'args' => ['group' => mcp_ref('The group to change, by its name or id (from list_groups). Leave out to make a new one.'), 'name' => mcp_s('The group\'s name, up to 40 characters.'),
+                       'league_id' => mcp_i('Only when making a new group: make it this league\'s.'),
+                       'people' => ['type' => 'array', 'items' => ['type' => ['string', 'integer']], 'description' => 'The whole set of people, replacing who was there.'],
+                       'add_people' => ['type' => 'array', 'items' => ['type' => ['string', 'integer']], 'description' => 'People to add to it.'],
+                       'remove_people' => ['type' => 'array', 'items' => ['type' => ['string', 'integer']], 'description' => 'People to take out of it.']],
+            'run' => function ($db, $a, $x) {
+                $gid = null; $league_id = null; $body = [];
+                if (isset($x['group']) && $x['group'] !== '') {
+                    $hit = mcp_group($db, $a, $x['group']);
+                    if (isset($hit['ok'])) return $hit;
+                    $gid = $hit['id'];
+                    $g = gn_group_guard($db, $a, $gid);
+                    if (isset($g['ok'])) return $g;
+                    if (isset($x['league_id'])) return gn_err('bad_field', 'A group stays with the host or league it was made for.', 400);
+                    $league_id = $g['league_id'] !== null ? (int)$g['league_id'] : null;
+                } elseif (isset($x['league_id'])) {
+                    $league_id = (int)$x['league_id'];
+                    $body['league_id'] = $league_id;
+                }
+                if (isset($x['name'])) $body['name'] = $x['name'];
+                foreach (['people', 'add_people', 'remove_people'] as $k) {
+                    if (!array_key_exists($k, $x) || $x[$k] === null) continue;
+                    $ids = mcp_group_people($db, $a, $league_id, $x[$k]);
+                    if (isset($ids['ok'])) return $ids;
+                    $body[$k] = $ids['ids'];
+                }
+                return gn_group_save($db, $a, $gid, $body);
+            }],
+        'delete_group' => ['title' => 'Delete a group', 'scope' => 'events', 'hints' => ['readOnlyHint' => false, 'destructiveHint' => true], 'required' => ['group'],
+            'description' => 'Delete one of the user\'s groups, or one of a league they run. Only the group goes: its people stay in the contacts or the league, and on every event they were added to. Confirm with the user which group before calling this.',
+            'args' => ['group' => mcp_ref('The group\'s name, or its id from list_groups.')],
+            'run' => function ($db, $a, $x) {
+                $g = mcp_group($db, $a, $x['group'] ?? '');
+                return isset($g['ok']) ? $g : gn_group_delete($db, $a, $g['id']);
             }],
         'add_contacts' => ['title' => 'Add contacts', 'scope' => 'events', 'hints' => $wr + ['idempotentHint' => true], 'required' => ['contacts'],
             'description' => 'Add people to the user\'s contacts. Each needs a name and an email or a phone (or both). Give them all in one call (up to 200): someone already there with the same email is skipped, one that is not valid is reported, and the rest are added. Nobody is told; a contact is only an address book entry.',
@@ -356,8 +446,12 @@ function gn_mcp_tools(): array {
 
         // ── Reaching people (permission: messages). Each of these sends real email or texts. ──
         'send_invitations' => ['title' => 'Send invitations', 'scope' => 'messages', 'hints' => $wr + ['idempotentHint' => true, 'openWorldHint' => true], 'args' => $eid, 'required' => ['event_id'],
-            'description' => 'Host only. SENDS email or texts: invites every approved guest who has not had an invitation yet. Safe to repeat; people already invited are not sent another. Say how many it will reach and get the user\'s go-ahead first.',
+            'description' => 'Host only. SENDS email or texts: invites every approved guest who has not had an invitation yet. Safe to repeat; people already invited are not sent another. Guests held for a later wave are not included (send_wave). Say how many it will reach and get the user\'s go-ahead first.',
             'run' => fn($db, $a, $x) => gn_invitations_send($db, $a, (int)$x['event_id'])],
+        'send_wave' => ['title' => 'Send a wave of invitations', 'scope' => 'messages', 'hints' => $wr + ['idempotentHint' => true, 'openWorldHint' => true], 'required' => ['event_id', 'wave'],
+            'description' => 'Host only. SENDS email or texts: invites everyone held in a later wave of an event\'s invitations. From then on they can see the event and answer, and the first to say yes are seated. It goes out whether or not seats are open, and even before the first invitations. Safe to repeat: a wave with nobody left to invite sends nothing. Say how many people it reaches and how many seats are open (get_event) and get the user\'s go-ahead first.',
+            'args' => $eid + ['wave' => mcp_i('Which wave, 2 to 9 (get_event lists them).')],
+            'run' => fn($db, $a, $x) => gn_wave_send($db, $a, (int)$x['event_id'], (int)($x['wave'] ?? 0))],
         'resend_invitation' => ['title' => 'Resend one invitation', 'scope' => 'messages', 'hints' => $wr + ['openWorldHint' => true], 'required' => ['event_id', 'guest'],
             'description' => 'Host only. SENDS one guest their invitation again.',
             'args' => $eid + ['guest' => mcp_ref('The guest\'s name, or their invite id.')],

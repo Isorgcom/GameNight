@@ -585,7 +585,7 @@ function sync_invitees($db, $session_id, $event_id): int {
 // Both reads are taken to the end (fetchAll), so nothing is left open.
 function sync_invitees_plan($db, $session_id, $event_id): array {
     // Every row of the session, removed ones too, so a removed player is not re-added.
-    $st = $db->prepare('SELECT id, LOWER(display_name) AS dn, rsvp, removed FROM poker_players WHERE session_id = ?');
+    $st = $db->prepare('SELECT id, LOWER(display_name) AS dn, rsvp, removed, held_out FROM poker_players WHERE session_id = ?');
     $st->execute([$session_id]);
     $rows = $st->fetchAll();
     $existingNames = array_column($rows, 'dn');
@@ -595,9 +595,17 @@ function sync_invitees_plan($db, $session_id, $event_id): array {
     // The account, if any, is the invite's own user_id (set by the host at
     // write time), never a name match: the roster row's user_id is what a
     // player's results and tickets attach to.
-    $st = $db->prepare("SELECT ei.username, LOWER(ei.username) AS ln, ei.rsvp, ei.user_id FROM event_invites ei WHERE ei.event_id = ? AND ei.approval_status IN ('approved', 'pending') GROUP BY LOWER(ei.username)");
+    // A guest held for a later wave of invitations is not on the roster. One
+    // who was on it before being held is taken off and marked (held_out), and
+    // comes back, answered or not, once invited; a player the host removed
+    // comes back only by saying yes.
+    $st = $db->prepare("SELECT ei.username, LOWER(ei.username) AS ln, ei.rsvp, ei.user_id, ei.approval_status FROM event_invites ei WHERE ei.event_id = ? AND ei.approval_status IN ('approved', 'pending', 'held') GROUP BY LOWER(ei.username)");
     $st->execute([$event_id]);
-    $invites = $st->fetchAll();
+    $invites = []; $heldNames = [];
+    foreach ($st->fetchAll() as $inv) {
+        if ($inv['approval_status'] === 'held') $heldNames[$inv['ln']] = true;
+        else $invites[] = $inv;
+    }
 
     $ops = [];
     $invitedNames = [];
@@ -609,8 +617,9 @@ function sync_invitees_plan($db, $session_id, $event_id): array {
         }
         foreach ($rows as $r) {
             if ($r['dn'] !== $inv['ln']) continue;
-            // A removed player who RSVPs yes again comes back.
-            if ((string)$r['removed'] === '1' && $inv['rsvp'] === 'yes') $ops[] = ['unremove', (int)$r['id'], $inv['rsvp']];
+            // A removed player who RSVPs yes again comes back; so does one
+            // who was only off the roster while held for a later wave.
+            if ((string)$r['removed'] === '1' && ($inv['rsvp'] === 'yes' || (string)$r['held_out'] === '1')) $ops[] = ['unremove', (int)$r['id'], $inv['rsvp']];
             elseif ($r['rsvp'] !== $inv['rsvp'])                         $ops[] = ['rsvp', (int)$r['id'], $inv['rsvp']];
         }
     }
@@ -618,7 +627,7 @@ function sync_invitees_plan($db, $session_id, $event_id): array {
     // rows that are plainly active (removed = 0), as the query this replaces
     // selected them, so an already-removed row is never touched.
     foreach ($rows as $r) {
-        if ((string)$r['removed'] === '0' && !in_array($r['dn'], $invitedNames)) $ops[] = ['remove', (int)$r['id']];
+        if ((string)$r['removed'] === '0' && !in_array($r['dn'], $invitedNames)) $ops[] = [isset($heldNames[$r['dn']]) ? 'hold' : 'remove', (int)$r['id']];
     }
     return $ops;
 }
@@ -626,14 +635,16 @@ function sync_invitees_plan($db, $session_id, $event_id): array {
 function sync_invitees_apply($db, $session_id, array $ops): int {
     $ins   = $db->prepare('INSERT INTO poker_players (session_id, user_id, display_name, rsvp) VALUES (?, ?, ?, ?)');
     $rsvp  = $db->prepare('UPDATE poker_players SET rsvp = ? WHERE id = ?');
-    $back  = $db->prepare('UPDATE poker_players SET removed = 0, rsvp = ? WHERE id = ?');
+    $back  = $db->prepare('UPDATE poker_players SET removed = 0, held_out = 0, rsvp = ? WHERE id = ?');
     $gone  = $db->prepare('UPDATE poker_players SET removed = 1 WHERE id = ?');
+    $hold  = $db->prepare('UPDATE poker_players SET removed = 1, held_out = 1 WHERE id = ?');
     foreach ($ops as $op) {
         switch ($op[0]) {
             case 'insert':   $ins->execute([$session_id, $op[1], $op[2], $op[3]]); break;
             case 'rsvp':     $rsvp->execute([$op[2], $op[1]]); break;
             case 'unremove': $back->execute([$op[2], $op[1]]); break;
             case 'remove':   $gone->execute([$op[1]]); break;
+            case 'hold':     $hold->execute([$op[1]]); break;
         }
     }
     return count($ops);
@@ -987,9 +998,17 @@ function pk_apply_tournament_payouts($db, $session_id) {
 function pk_ticket_ensure_invite($db, int $target_event_id, ?int $user_id, string $display_name, ?int $source_event_id): void {
     if ($target_event_id <= 0 || $display_name === '') return;
     try {
-        $chk = $db->prepare('SELECT id FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL');
+        $chk = $db->prepare('SELECT id, approval_status FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL');
         $chk->execute([$target_event_id, $display_name]);
-        if (db_one($chk)) return;
+        if ($have = db_one($chk)) {
+            // On that event's list for a later wave, not invited yet: the seat
+            // they won is the invitation, so they are in, with a Yes. (They
+            // are about to be told "You won a seat", with a link that must open.)
+            if (($have['approval_status'] ?? '') === 'held') {
+                event_rsvp_record($db, (int)$have['id'], 'yes', ['host' => true, 'approve' => true]);
+            }
+            return;
+        }
 
         $phone = null; $email = null; $username = $display_name;
         if ($user_id) {

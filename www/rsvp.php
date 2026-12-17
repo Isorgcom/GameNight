@@ -35,7 +35,9 @@ $stmt->execute([$token]);
 $invite = $stmt->fetch();
 $stmt->closeCursor();
 
-if (!$invite) {
+// Held for a later wave: no invitation has gone out, so the link answers as a
+// dead one and says nothing about the event, cancelled or not.
+if (!$invite || (string)($invite['approval_status'] ?? '') === 'held') {
     show_page('Link Expired', 'This RSVP link is no longer valid. The event may have been updated.', 'error');
     exit;
 }
@@ -48,13 +50,32 @@ if (!empty($invite['cancelled_at'])) {
     exit;
 }
 
-// Reject RSVPs for invites that haven't been approved yet (or were denied).
-if (($invite['approval_status'] ?? 'approved') !== 'approved') {
+// Where this guest stands decides whether the link takes an answer.
+$inviteStatus = (string)(($invite['approval_status'] ?? '') !== '' ? $invite['approval_status'] : 'approved');
+$seatCap      = event_capacity($db, (int)$invite['event_id']);
+$firstYes     = $seatCap['mode'] === 'first_yes';
+// On the waiting list by list position: there is no seat to answer for yet.
+// (In first-to-say-yes seating a waiting guest already said Yes and may still
+// change that, so the link works for them.)
+if ($inviteStatus === 'waitlisted' && !$firstYes) {
+    $place = event_seat_place($db, (int)$invite['id']);
+    show_page('On the waiting list',
+        "You're on the waiting list for <strong>" . htmlspecialchars($invite['title']) . '</strong>'
+        . ($place ? ' (number ' . (int)$place . ')' : '') . ". We'll tell you if a seat opens up.",
+        'error');
+    exit;
+}
+// Not approved yet, or denied.
+if ($inviteStatus !== 'approved' && $inviteStatus !== 'waitlisted') {
     show_page('Awaiting Approval',
         'Your spot for <strong>' . htmlspecialchars($invite['title']) . '</strong> is waiting for the host to approve. You will receive another notification when you have been approved.',
         'error');
     exit;
 }
+// First to say yes: would a Yes right now get a seat, wait, or be turned away?
+$isSeated  = $inviteStatus === 'approved' && ($invite['rsvp'] ?? '') === 'yes';
+$yesIsFull = $firstYes && $rsvp === 'yes' && !$isSeated && $inviteStatus === 'approved'
+          && $seatCap['capacity'] > 0 && $seatCap['filled'] >= $seatCap['capacity'];
 
 $flipsSoFar   = (int)($invite['rsvp_token_flips'] ?? 0);
 $rsvp_changed = ($invite['rsvp'] ?? '') !== $rsvp;
@@ -115,13 +136,17 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     $body .= '<div style="font-size:.9rem;color:var(--fg-475569, #475569)">' . htmlspecialchars($pretty_date) . '</div>';
     if ($pretty_time !== '') $body .= '<div style="font-size:.9rem;color:var(--fg-475569, #475569)">' . $pretty_time . '</div>';
     // Seats still open, the line the invite link and the personal link show.
-    $seatsLbl = event_seats_label(event_capacity($db, (int)$invite['event_id']), (int)($invite['is_poker'] ?? 0) === 1);
+    $seatsLbl = event_seats_label($seatCap, (int)($invite['is_poker'] ?? 0) === 1);
     if ($seatsLbl) {
         $body .= '<div style="display:inline-block;margin-top:.5rem;font-size:.85rem;font-weight:600;border-radius:8px;padding:.3rem .65rem;'
                . ($seatsLbl['full']
                     ? 'background:var(--bg-fffbeb, #fffbeb);color:var(--fg-92400e, #92400e);border:1px solid #f59e0b'
                     : 'background:var(--bg-f0fdf4, #f0fdf4);color:var(--fg-166534, #166534)')
                . '">' . htmlspecialchars($seatsLbl['text']) . '</div>';
+        // First to say yes: an invitation is not a seat, so say how seats go.
+        if ($firstYes) {
+            $body .= '<div style="margin-top:.35rem;font-size:.82rem;color:var(--fg-64748b, #64748b)">Seats go to the first to say yes.</div>';
+        }
     }
     if (!empty($invite['description'])) {
         $body .= '<div style="margin-top:.7rem;font-size:.9rem;color:var(--fg-334155, #334155);line-height:1.5">' . nl2br(htmlspecialchars($invite['description'])) . '</div>';
@@ -131,6 +156,23 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
         $body .= $names_block('Maybe', $maybeList, '#d97706');
     }
     $body .= '</div>';
+
+    // Where a waiting guest stands, and what a Yes to a full event will do,
+    // said before the button and not after it.
+    $amber = 'text-align:left;background:var(--bg-fffbeb, #fffbeb);color:var(--fg-92400e, #92400e);border:1px solid #f59e0b;border-radius:8px;padding:.6rem .8rem;margin-bottom:1rem;font-size:.92rem';
+    if ($inviteStatus === 'waitlisted') {
+        $place = event_seat_place($db, (int)$invite['id']);
+        $body .= '<div style="' . $amber . '">You said yes after it filled, so you are on the waiting list'
+               . ($place ? ' (number ' . (int)$place . ')' : '') . ". We'll tell you if a seat opens up."
+               . ($rsvp === 'yes' ? '' : ' Confirming below takes you off the waiting list.') . '</div>';
+    } elseif ($yesIsFull && !$seatCap['waitlist']) {
+        $body .= '<div style="' . $amber . "\">Sorry, it's full. Every seat has been taken.</div>";
+        $body .= '<p style="margin-top:1rem"><a href="/event.php?token=' . urlencode($token) . '" style="color:var(--fg-64748b, #64748b);text-decoration:none;font-size:.875rem">Back to the event</a></p>';
+        show_page("It's full", $body, 'error');
+        exit;
+    } elseif ($yesIsFull) {
+        $body .= '<div style="' . $amber . "\">It's full. Say yes and you go on the waiting list, in the order answers come in. We'll tell you if a seat opens up.</div>";
+    }
 
     $body     .= '<p>RSVP for this event as <strong>' . $label . '</strong>?</p>';
     $btnColor  = $rsvp === 'yes' ? '#16a34a' : ($rsvp === 'no' ? '#dc2626' : '#d97706');
@@ -162,18 +204,25 @@ if ($rsvp_changed && $flipsSoFar >= MAX_RSVP_TOKEN_FLIPS) {
     exit;
 }
 
-// Update the RSVP + bump the flip counter only when the value actually changed.
-if ($rsvp_changed) {
-    $db->prepare('UPDATE event_invites SET rsvp = ?, rsvp_token_flips = rsvp_token_flips + 1 WHERE id = ?')
-       ->execute([$rsvp, $invite['id']]);
-} else {
-    $db->prepare('UPDATE event_invites SET rsvp = ? WHERE id = ?')
-       ->execute([$rsvp, $invite['id']]);
+// Record the answer. event_rsvp_record() decides the seat (and moves the next
+// guest up when one is given back), inside one transaction.
+$res = event_rsvp_record($db, (int)$invite['id'], $rsvp);
+if (!$res['ok']) {
+    show_page('Link Expired', 'This RSVP link is no longer valid. The event may have been updated.', 'error');
+    exit;
 }
-
-// Auto-promote waitlisted invitee if someone declined
-if ($rsvp === 'no') {
-    maybe_promote_waitlisted($db, (int)$invite['event_id']);
+if ($res['seat'] === 'full') {
+    // The last seat went between the confirm screen and this press.
+    show_page("It's full",
+        "Sorry, every seat for <strong>" . htmlspecialchars($invite['title']) . '</strong> has been taken.'
+        . '<p style="margin-top:1rem"><a href="/event.php?token=' . urlencode($token) . '" style="color:var(--fg-64748b, #64748b);text-decoration:none;font-size:.875rem">Back to the event</a></p>',
+        'error');
+    exit;
+}
+// Bump the flip counter only when the value actually changed.
+if ($rsvp_changed) {
+    $db->prepare('UPDATE event_invites SET rsvp_token_flips = rsvp_token_flips + 1 WHERE id = ?')
+       ->execute([$invite['id']]);
 }
 
 // Log every flip via tokenized link, even for pending (non-account) invitees,
@@ -188,7 +237,8 @@ if ($rsvp_changed) {
 
     // Notify the event owner AND every per-event manager (not just the creator).
     require_once __DIR__ . '/_notifications.php';
-    queue_rsvp_reply_notifications($db, (int)$invite['event_id'], null, $invite['username'], $invite['username'], $rsvp);
+    queue_rsvp_reply_notifications($db, (int)$invite['event_id'], null, $invite['username'], $invite['username'], $rsvp,
+        $res['seat'] === 'waitlisted' ? 'waitlist' : null, ['place' => $res['place']]);
 }
 
 // Land the invitee on the public event page (no login required). It shows the event

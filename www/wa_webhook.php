@@ -254,6 +254,7 @@ if (in_array($keyword, ['events', 'list', 'e', 'status', 's'], true)) {
         WHERE ei.user_id = ?
           AND e.start_date >= ?
           AND e.cancelled_at IS NULL
+          AND COALESCE(ei.approval_status, 'approved') <> 'held'
         ORDER BY e.start_date ASC
         LIMIT 10
     ");
@@ -323,12 +324,29 @@ $invStmt = $db->prepare("
     WHERE ei.user_id = ?
       AND e.start_date >= ?
       AND e.cancelled_at IS NULL
-      AND ei.approval_status = 'approved'
+      AND (ei.approval_status = 'approved'
+           OR (ei.approval_status = 'waitlisted' AND e.seat_mode = 'first_yes'))
     ORDER BY e.start_date ASC
     LIMIT 10
 ");
 $invStmt->execute([(int)$user['id'], $today]);
 $invites = $invStmt->fetchAll();
+
+// On a waiting list by list position: there is no seat to answer for yet, and
+// "you have no invites" would be untrue.
+$waitStmt = $db->prepare("
+    SELECT e.title FROM event_invites ei
+    JOIN events e ON e.id = ei.event_id
+    WHERE ei.user_id = ? AND e.start_date >= ? AND e.cancelled_at IS NULL
+      AND ei.approval_status = 'waitlisted' AND e.seat_mode <> 'first_yes'
+      AND ei.occurrence_date IS NULL
+    ORDER BY e.start_date ASC LIMIT 1
+");
+$waitStmt->execute([(int)$user['id'], $today]);
+$waiting_title = (string)(db_val($waitStmt) ?: '');
+$waiting_msg   = $waiting_title !== ''
+    ? 'You are on the waiting list for "' . $waiting_title . '". We will tell you if a seat opens up.'
+    : '';
 
 $pendStmt = $db->prepare("
     SELECT COUNT(*) FROM event_invites ei
@@ -347,31 +365,24 @@ if ($directNumber !== null || $directAll) {
     if (empty($invites)) {
         send_whatsapp($from, $has_pending
             ? 'Your invite is waiting for the host to approve.'
-            : "You don't have any upcoming event invites.");
+            : ($waiting_msg !== '' ? $waiting_msg : "You don't have any upcoming event invites."));
         exit;
     }
     if ($directAll) {
-        $count = 0;
+        $count = 0; $notes = [];
         foreach ($invites as $inv) {
-            $db->prepare('UPDATE event_invites SET rsvp = ? WHERE id = ?')->execute([$rsvp, $inv['invite_id']]);
-            if ($rsvp === 'no') maybe_promote_waitlisted($db, (int)$inv['event_id']);
-            $db->prepare('INSERT INTO activity_log (user_id, action, ip) VALUES (?, ?, ?)')
-               ->execute([$user['id'], "WhatsApp RSVP $rsvp for event id: " . $inv['event_id'], $from]);
-            $count++;
-            _wa_notify_creator($db, $user, $inv, $rsvp, $from);
+            $tr = event_rsvp_by_text($db, $inv, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp');
+            if ($tr['ok']) $count++;
+            if ($tr['note'] !== '') $notes[] = $tr['note'];
         }
-        send_whatsapp($from, "Updated all $count events to: " . ucfirst($rsvp) . ".");
+        send_whatsapp($from, "Updated all $count events to: " . ucfirst($rsvp) . "." . ($notes ? " " . implode(" ", $notes) : ""));
         exit;
     }
     $idx = $directNumber - 1;
     if ($idx >= 0 && $idx < count($invites)) {
         $invite = $invites[$idx];
-        $db->prepare('UPDATE event_invites SET rsvp = ? WHERE id = ?')->execute([$rsvp, $invite['invite_id']]);
-        if ($rsvp === 'no') maybe_promote_waitlisted($db, (int)$invite['event_id']);
-        $db->prepare('INSERT INTO activity_log (user_id, action, ip) VALUES (?, ?, ?)')
-           ->execute([$user['id'], "WhatsApp RSVP $rsvp for event id: " . $invite['event_id'], $from]);
-        send_whatsapp($from, "Got it! Your RSVP for \"{$invite['title']}\" on {$invite['start_date']} is now: " . ucfirst($rsvp) . ".");
-        _wa_notify_creator($db, $user, $invite, $rsvp, $from);
+        $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp');
+        send_whatsapp($from, $tr['reply']);
         exit;
     }
     send_whatsapp($from, "Invalid selection. Reply with a number 1-" . count($invites) . ".");
@@ -391,28 +402,21 @@ if ($isNumber || $isAll) {
         $db->prepare('DELETE FROM sms_pending_rsvp WHERE user_id = ?')->execute([$user['id']]);
 
         if ($isAll) {
-            $count = 0;
+            $count = 0; $notes = [];
             foreach ($invites as $inv) {
-                $db->prepare('UPDATE event_invites SET rsvp = ? WHERE id = ?')->execute([$rsvp, $inv['invite_id']]);
-                if ($rsvp === 'no') maybe_promote_waitlisted($db, (int)$inv['event_id']);
-                $db->prepare('INSERT INTO activity_log (user_id, action, ip) VALUES (?, ?, ?)')
-                   ->execute([$user['id'], "WhatsApp RSVP $rsvp for event id: " . $inv['event_id'], $from]);
-                $count++;
-                _wa_notify_creator($db, $user, $inv, $rsvp, $from);
+                $tr = event_rsvp_by_text($db, $inv, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp');
+                if ($tr['ok']) $count++;
+                if ($tr['note'] !== '') $notes[] = $tr['note'];
             }
-            send_whatsapp($from, "Updated all $count events to: " . ucfirst($rsvp) . ".");
+            send_whatsapp($from, "Updated all $count events to: " . ucfirst($rsvp) . "." . ($notes ? " " . implode(" ", $notes) : ""));
             exit;
         }
 
         $idx = (int)$keyword - 1;
         if ($idx >= 0 && $idx < count($invites)) {
             $invite = $invites[$idx];
-            $db->prepare('UPDATE event_invites SET rsvp = ? WHERE id = ?')->execute([$rsvp, $invite['invite_id']]);
-            if ($rsvp === 'no') maybe_promote_waitlisted($db, (int)$invite['event_id']);
-            $db->prepare('INSERT INTO activity_log (user_id, action, ip) VALUES (?, ?, ?)')
-               ->execute([$user['id'], "WhatsApp RSVP $rsvp for event id: " . $invite['event_id'], $from]);
-            send_whatsapp($from, "Got it! Your RSVP for \"{$invite['title']}\" on {$invite['start_date']} is now: " . ucfirst($rsvp) . ".");
-            _wa_notify_creator($db, $user, $invite, $rsvp, $from);
+            $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp');
+            send_whatsapp($from, $tr['reply']);
             exit;
         }
 
@@ -463,20 +467,15 @@ if (!$rsvp) {
 if (empty($invites)) {
     send_whatsapp($from, $has_pending
         ? 'Your invite is waiting for the host to approve.'
-        : "You don't have any upcoming event invites.");
+        : ($waiting_msg !== '' ? $waiting_msg : "You don't have any upcoming event invites."));
     exit;
 }
 
 // ── Single invite: update immediately ───────────────────────────────────────
 if (count($invites) === 1) {
     $invite = $invites[0];
-    $db->prepare('UPDATE event_invites SET rsvp = ? WHERE id = ?')->execute([$rsvp, $invite['invite_id']]);
-    if ($rsvp === 'no') maybe_promote_waitlisted($db, (int)$invite['event_id']);
-    $db->prepare('INSERT INTO activity_log (user_id, action, ip) VALUES (?, ?, ?)')
-       ->execute([$user['id'], "WhatsApp RSVP $rsvp for event id: " . $invite['event_id'], $from]);
-    $label = ucfirst($rsvp);
-    send_whatsapp($from, "Got it! Your RSVP for \"{$invite['title']}\" on {$invite['start_date']} is now: $label.");
-    _wa_notify_creator($db, $user, $invite, $rsvp, $from);
+    $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp');
+    send_whatsapp($from, $tr['reply']);
     exit;
 }
 
@@ -494,11 +493,3 @@ foreach ($invites as $i => $inv) {
 $reply .= "\nReply 1-" . count($invites) . " or ALL to RSVP $label.";
 send_whatsapp($from, $reply);
 exit;
-
-// ── Notify event owner + managers of an RSVP change ─────────────────────────
-function _wa_notify_creator($db, $user, $invite, $rsvp, $from): void {
-    $rsvp_changed = ($invite['old_rsvp'] ?? '') !== $rsvp;
-    if (!$rsvp_changed) return;
-    require_once __DIR__ . '/_notifications.php';
-    queue_rsvp_reply_notifications($db, (int)$invite['event_id'], null, $user['username'], $user['username'], $rsvp);
-}

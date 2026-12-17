@@ -63,6 +63,17 @@ if ($queued_count > 0) {
     echo "Queued $queued_count reminder row(s).\n";
 }
 
+// ── 1b. Waves of invitations whose time has come ─────────────────────────────
+// Before the drain, so a wave's invitations go out in this same run. A wave is
+// sent when a seat is open and the first invitations have gone out; otherwise
+// it is passed over once and the host is told (svc/waves.php).
+try {
+    require_once __DIR__ . '/svc/waves.php';
+    foreach (event_waves_run_due($db) as $line) echo "Waves: $line\n";
+} catch (\Throwable $e) {
+    error_log('GameNight cron: the wave timers failed: ' . $e->getMessage());
+}
+
 // ── 2. Drain the notification queue (safety net for retries) ─────────────────
 $queue_sent = 0;
 $queue_failed = 0;
@@ -173,6 +184,8 @@ try {
 }
 
 // ── 3. RSVP deadline processor: demote non-responders, promote waitlisters ─────
+// List order only. In first-to-say-yes seating a guest who has not answered
+// holds no seat, so there is nobody to move down.
 $deadline_processed = 0;
 $now_local = new DateTime('now', $local_tz);
 
@@ -186,6 +199,7 @@ $deadlineEvents = $db->prepare(
        AND e.rsvp_deadline_hours > 0
        AND e.rsvp_deadline_processed = 0
        AND e.cancelled_at IS NULL
+       AND COALESCE(e.seat_mode, 'list') <> 'first_yes'
        AND e.start_date >= ?"
 );
 $deadlineEvents->execute([$now_local->format('Y-m-d')]);

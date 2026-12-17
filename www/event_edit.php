@@ -83,6 +83,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         $_SESSION['flash'] = ['type' => 'success', 'msg' => $action === 'add' ? 'Event added.' : 'Event updated.'];
     }
+    // A wave's time that could not be used (in the past, after the start).
+    if (!empty($res['notes'])) $_SESSION['flash']['msg'] .= ' ' . implode(' ', (array)$res['notes']);
 
     // Land on the canonical event page after save: it has the roster and Send
     // Invitations, and unlike the calendar ?open= deep link it can't miss when
@@ -113,6 +115,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $eid   = (int)($_GET['id'] ?? 0);
 $event = null;
 $eventInvitesRows = [];
+$wavesSent = []; $waveTimes = [];   // later waves already sent; timers still to come (wave => datetime-local, host's timezone)
 $pokerRow = null;
 $isCopy = false;
 
@@ -146,7 +149,7 @@ if ($eid > 0) {
                             ORDER BY COALESCE(ei.sort_order, 999999), ei.username");
         $is->execute([$eid, $occDate]);
     } else {
-        $is = $db->prepare("SELECT ei.username, ei.phone, ei.email, ei.rsvp, ei.event_role, ei.approval_status, ei.sort_order,
+        $is = $db->prepare("SELECT ei.username, ei.phone, ei.email, ei.rsvp, ei.event_role, ei.approval_status, ei.sort_order, ei.invite_wave,
                                    u.preferred_contact AS pref,
                                    (u.id IS NOT NULL) AS acct, (COALESCE(u.email, '') <> '') AS acct_email, (COALESCE(u.phone, '') <> '') AS acct_phone
                             FROM event_invites ei LEFT JOIN users u ON u.id = ei.user_id
@@ -155,6 +158,30 @@ if ($eid > 0) {
         $is->execute([$eid]);
     }
     $eventInvitesRows = $is->fetchAll();
+
+    // Waves of invitations (the event's own list, not one date of an old
+    // repeating event). A guest can still be held for a later wave while
+    // nothing has reached them: on the list, told nothing, no answer, not
+    // running the event. The save applies the same rule (_event_save.php);
+    // this only lets the page say so before the host saves.
+    if (!$occDate) {
+        $holdable = array_flip(event_holdable_invites($db, $eid));   // lowercase name => invite id
+        foreach ($eventInvitesRows as &$_wr) {
+            $_wr['wave'] = max(1, (int)($_wr['invite_wave'] ?? 1));
+            $_wr['can_hold'] = (int)isset($holdable[strtolower((string)$_wr['username'])]);
+            unset($_wr['invite_wave']);
+        }
+        unset($_wr);
+        $wq = $db->prepare('SELECT wave, send_at, sent_at, skipped_at FROM event_invite_waves WHERE event_id = ?');
+        $wq->execute([$eid]);
+        $wtz = new DateTimeZone(display_timezone((int)$current['id']));
+        foreach ($wq->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            if ($r['sent_at'] !== null) { $wavesSent[] = (int)$r['wave']; continue; }
+            if ($r['send_at'] !== null && $r['skipped_at'] === null) {
+                try { $waveTimes[(int)$r['wave']] = (new DateTime($r['send_at'], new DateTimeZone('UTC')))->setTimezone($wtz)->format('Y-m-d\\TH:i'); } catch (Throwable $x) {}
+            }
+        }
+    }
 
     $ps = $db->prepare('SELECT event_id, game_type, buyin_amount, num_tables, seats_per_table FROM poker_sessions WHERE event_id = ?');
     $ps->execute([$eid]);
@@ -195,7 +222,7 @@ if ($eid > 0) {
         // it is saved, and a row tied to an account under a name the host
         // typed (claim_verified_invites(), auth.php) holds no address to fall
         // back on. See gn_event_duplicate() for the same rule in the API.
-        $is = $db->prepare("SELECT COALESCE(u.username, ei.username) AS username, ei.phone, ei.email, ei.event_role, ei.approval_status, ei.sort_order,
+        $is = $db->prepare("SELECT COALESCE(u.username, ei.username) AS username, ei.phone, ei.email, ei.event_role, ei.approval_status, ei.sort_order, ei.invite_wave,
                                    u.preferred_contact AS pref,
                                    (u.id IS NOT NULL) AS acct, (COALESCE(u.email, '') <> '') AS acct_email, (COALESCE(u.phone, '') <> '') AS acct_phone
                             FROM event_invites ei LEFT JOIN users u ON u.id = ei.user_id
@@ -207,6 +234,12 @@ if ($eid > 0) {
             $_k = strtolower((string)$r['username']);
             if (isset($_copySeen[$_k])) continue;   // one account, two rows on the original
             $_copySeen[$_k] = true;
+            // Nobody on the copy has been invited or has answered: each guest
+            // keeps their wave, and every wave after the first starts unsent
+            // (no timers are copied).
+            $r['wave'] = max(1, (int)($r['invite_wave'] ?? 1)); unset($r['invite_wave']);
+            $r['approval_status'] = $r['wave'] > 1 ? 'held' : 'approved';
+            $r['can_hold'] = 1;
             $r['rsvp'] = null; $eventInvitesRows[] = $r;
         }
 
@@ -272,13 +305,17 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
     <title><?= htmlspecialchars($pageHeading) ?> &mdash; <?= htmlspecialchars($site_name) ?></title>
     <link rel="stylesheet" href="/style.css?v=<?= htmlspecialchars(APP_VERSION . '.' . (@filemtime(__DIR__ . '/style.css') ?: 0)) ?>">
     <style>
-        /* Page frame: the editor fills the viewport below the nav, with the invite
-           panes scrolling internally — same layout the 95vh modal provided. */
+        /* Page frame: the card is at least as tall as the window and grows with
+           its guest list, so the page scrolls and the Invited list is never a
+           small scrolling box. Only the picker beside it keeps its own scroll. */
+        /* Focus is never left under the pinned menu bar or the save bar. The menu
+           bar is one row or two; script keeps --ee-nav-h at its real height. */
+        html { scroll-padding-top:calc(var(--ee-nav-h, 3.5rem) + .5rem);scroll-padding-bottom:5rem; }
         .evedit-wrap { max-width: 1280px; margin: 1rem auto; padding: 0 1rem; }
-        .evedit-card { background:var(--bg-ffffff, #ffffff); border:1.5px solid var(--bd-e2e8f0, #e2e8f0); border-radius:12px; box-shadow:0 4px 18px rgba(15,23,42,.06); display:flex; flex-direction:column; min-height:0; height:calc(100vh - 170px);height:calc(100dvh - 170px); min-height:540px; overflow:hidden; }
+        .evedit-card { background:var(--bg-ffffff, #ffffff); border:1.5px solid var(--bd-e2e8f0, #e2e8f0); border-radius:12px; box-shadow:0 4px 18px rgba(15,23,42,.06); display:flex; flex-direction:column; min-height:max(540px, calc(100vh - 170px));min-height:max(540px, calc(100dvh - 170px)); }
         .evedit-head { display:flex; align-items:center; gap:.75rem; padding:.9rem 1.25rem; border-bottom:1px solid var(--bd-e2e8f0, #e2e8f0); flex-shrink:0; }
         .evedit-head h1 { font-size:1.15rem; font-weight:700; margin:0; flex:1; }
-        .evedit-card form { display:flex; flex-direction:column; flex:1; min-height:0; overflow-y:auto; }
+        .evedit-card form { display:flex; flex-direction:column; flex:1; min-height:0; }
 
         /* ── Editor styles (copied from calendar.php's editor modal so the page
               renders identically; Phase 2 retires the modal copy) ── */
@@ -291,7 +328,6 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .edit-top-bar .edit-title-input { width:100%;box-sizing:border-box; }
         .edit-top-bar .edit-title-input.is-invalid { border-color:#dc2626;box-shadow:0 0 0 3px rgba(220,38,38,.12); }
         .req { color:var(--fg-dc2626, #dc2626);font-weight:700; }
-        .req-note { font-size:.72rem;color:var(--fg-64748b, #64748b);align-self:flex-end;padding-bottom:.4rem;white-space:nowrap; }
         .sr-only { position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0; }
         .edit-top-bar label { font-size:.72rem;font-weight:600;color:var(--fg-64748b, #64748b);display:flex;flex-direction:column;gap:.1rem; }
         #eColorDot { width:38px;height:38px;border-radius:50%;cursor:pointer;border:3px solid transparent;padding:0;flex-shrink:0;transition:border-color .15s,box-shadow .15s;position:relative; }
@@ -337,6 +373,76 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .inv-rsvp-no { background:var(--bg-fee2e2, #fee2e2);color:var(--fg-991b1b, #991b1b); }
         .inv-rsvp-maybe { background:var(--bg-fef9c3, #fef9c3);color:var(--fg-854d0e, #854d0e); }
         .inv-rsvp-waitlist { background:var(--bg-eff6ff, #eff6ff);color:var(--fg-1e40af, #1e40af);border:1px solid var(--bd-93c5fd, #93c5fd); }
+        .inv-rsvp-pending { background:var(--bg-fffbeb, #fffbeb);color:var(--fg-92400e, #92400e);border:1px solid var(--bd-f59e0b, #f59e0b); }
+        .inv-rsvp-denied { background:var(--bg-f1f5f9, #f1f5f9);color:var(--fg-475569, #475569);border:1px solid var(--bd-cbd5e1, #cbd5e1); }
+        /* First to say yes: the waiting list is its own block, in the order the
+           answers came, and a host can seat anyone on it by hand. */
+        .inv-wait-divider { padding:.4rem .6rem;font-size:.8125rem;font-weight:700;color:var(--fg-1e40af, #1e40af);background:var(--bg-eff6ff, #eff6ff);border-radius:6px;border-left:3px solid #2563eb;cursor:default;margin:.55rem 0 .15rem; }
+        .invite-pane-list li.inv-wait-divider { white-space:normal;overflow:visible; }   /* wraps on a phone; a list row would cut it short */
+        .inv-give-seat { flex-shrink:0;font:inherit;font-size:.66rem;font-weight:700;padding:.12rem .4rem;border-radius:4px;cursor:pointer;background:var(--bg-ffffff, #ffffff);color:var(--fg-1e40af, #1e40af);border:1px solid var(--bd-93c5fd, #93c5fd); }
+        .inv-give-seat:hover { background:var(--bg-eff6ff, #eff6ff); }
+        /* How the seats stand: beside the pane's title, not a row of its own. */
+        .ee-invited-head { flex:1;min-width:0;display:flex;align-items:baseline;gap:.6rem;flex-wrap:wrap; }
+        .inv-seat-note { font-size:.8125rem;font-weight:500;text-transform:none;letter-spacing:0;color:var(--fg-475569, #475569); }
+        .inv-seat-note strong { color:var(--fg-0f172a, #0f172a); }
+        /* What just happened to the list (a group was added): information, so blue. */
+        .inv-rsvp-held { background:var(--bg-f1f5f9, #f1f5f9);color:var(--fg-475569, #475569);border:1px solid var(--bd-cbd5e1, #cbd5e1); }
+        /* Sections of the Invited list. Once an event has a later wave the list
+           reads as sections under one-row headers: the first invitations, then
+           each wave still to go out. The header new people are added under is
+           marked: tinted, with its button filled and reading "Adding here". Its
+           two groups (what it is, its controls) wrap in one place. */
+        .invite-pane-list li.inv-sec-head { display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;padding:.35rem .6rem;margin:.55rem 0 .15rem;font-size:.8125rem;color:var(--fg-475569, #475569);background:var(--bg-f1f5f9, #f1f5f9);border-radius:6px;border-left:3px solid var(--bd-cbd5e1, #cbd5e1);cursor:default;white-space:normal;overflow:visible; }
+        .invite-pane-list li.inv-sec-head:first-child { margin-top:.1rem; }
+        .invite-pane-list li.inv-sec-head.wv-target { background:var(--bg-eff6ff, #eff6ff);border-left-color:#2563eb; }
+        .inv-sec-head .wv-head { display:flex;align-items:center;gap:.5rem;flex:1 1 9rem;min-width:0; }
+        .inv-sec-head .wv-tail { display:flex;align-items:center;gap:.4rem;flex:0 0 auto;max-width:100%;flex-wrap:wrap; }   /* wraps in reading order on a narrow phone, never past the edge */
+        .inv-sec-head .wv-label { flex:0 1 auto;min-width:0;min-height:26px;font:inherit;text-align:left;background:none;border:0;border-radius:4px;padding:.1rem .15rem;margin:0 0 0 -.15rem;color:inherit;cursor:pointer;white-space:normal; }
+        .inv-sec-head .wv-label strong { font-size:.875rem;font-weight:700;color:var(--fg-1e293b, #1e293b); }
+        .inv-sec-head .wv-label:hover strong { text-decoration:underline; }
+        .inv-sec-head .wv-add { font:inherit;font-weight:600;min-height:26px;padding:.12rem .55rem;border:1px solid var(--bd-cbd5e1, #cbd5e1);border-radius:6px;background:var(--bg-ffffff, #ffffff);color:var(--fg-334155, #334155);cursor:pointer;white-space:nowrap; }
+        .inv-sec-head .wv-add { font-weight:700;border-color:var(--bd-93c5fd, #93c5fd);color:var(--fg-1e40af, #1e40af); }
+        .inv-sec-head .wv-add:hover { background:var(--bg-f8fafc, #f8fafc); }
+        /* The section new people join: its button is filled and says so. */
+        .inv-sec-head .wv-add.is-on, .inv-sec-head .wv-add.is-on:hover { background:#2563eb;border-color:#2563eb;color:#fff; }
+        /* Schedule send: the same slide switch as Poker and Reminders. Its
+           checkbox is hidden inside the label, so the label is the positioned box. */
+        .inv-sec-head .pk-toggle-input:focus-visible + .pk-toggle-slider { outline-color:var(--fg-1e40af, #1e40af); }   /* the page's blue ring is under 3:1 on this header's dark tint */
+        .inv-sec-head .wv-sched { position:relative;display:inline-flex;align-items:center;gap:.4rem;min-height:26px;padding-right:.2rem;font-weight:600;color:var(--fg-334155, #334155);cursor:pointer;white-space:nowrap;user-select:none; }
+        .inv-sec-head .wv-remove { font:inherit;font-size:1rem;line-height:1;min-width:26px;min-height:26px;padding:0 .35rem;border:1px solid var(--bd-cbd5e1, #cbd5e1);border-radius:6px;background:var(--bg-ffffff, #ffffff);color:var(--fg-64748b, #64748b);cursor:pointer; }
+        .inv-sec-head .wv-remove:hover { background:var(--bg-fef2f2, #fef2f2);color:var(--fg-dc2626, #dc2626); }
+        /* The date and time a wave goes out by itself: shown only while Schedule send is on. */
+        .inv-sec-head .wv-time-row { flex:1 1 100%;display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;padding:.3rem 0 .15rem; }
+        .inv-sec-head .wv-time-row[hidden] { display:none; }
+        .inv-sec-head .wv-time-lbl { display:inline-flex;align-items:center;gap:.4rem;font-weight:600; }
+        .inv-sec-head .wv-time { font:inherit;font-weight:500;min-height:28px;padding:.15rem .35rem;border:1px solid var(--bd-cbd5e1, #cbd5e1);border-radius:5px;background:var(--bg-ffffff, #ffffff);color:var(--fg-0f172a, #0f172a); }
+        .inv-sec-head .wv-time-row small { flex:1 1 14rem;font-size:.8125rem;color:var(--fg-475569, #475569); }   /* the darker grey: the header is tinted */
+        @media (pointer: coarse) {
+            .inv-sec-head .wv-label, .inv-sec-head .wv-add, .inv-sec-head .wv-sched, .inv-sec-head .wv-remove, .inv-sec-head .wv-time { min-height:44px; }
+            .inv-sec-head .wv-remove { min-width:44px; }
+            .inv-sec-head .wv-add { padding-left:.8rem;padding-right:.8rem; }
+        }
+        .inv-held-item .inv-name-text { color:var(--fg-64748b, #64748b); }
+        .inv-wave-bar { display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;padding:.5rem .65rem .6rem;font-size:.8125rem;color:var(--fg-64748b, #64748b); }
+        .inv-wave-bar button { font:inherit;font-weight:600;min-height:28px;padding:.18rem .65rem;border:1.5px solid var(--bd-cbd5e1, #cbd5e1);border-radius:6px;background:var(--bg-ffffff, #ffffff);color:var(--fg-334155, #334155);cursor:pointer;white-space:nowrap; }
+        .inv-wave-bar button:hover { background:var(--bg-f8fafc, #f8fafc); }
+        .ag-wave { display:flex;align-items:center;gap:.4rem;padding:.3rem .5rem .45rem;font-size:.76rem;color:var(--fg-475569, #475569);border-bottom:1px solid var(--bd-e2e8f0, #e2e8f0);margin-bottom:.3rem; }
+        .ag-wave select { flex:1;min-width:0;font:inherit;padding:.15rem .3rem;border:1px solid var(--bd-cbd5e1, #cbd5e1);border-radius:5px;background:var(--bg-ffffff, #ffffff);color:var(--fg-0f172a, #0f172a); }
+        .inv-info-note { padding:.35rem .65rem;font-size:.8125rem;color:var(--fg-1e40af, #1e40af);background:var(--bg-eff6ff, #eff6ff);border-bottom:1px solid var(--bd-bfdbfe, #bfdbfe); }
+        /* The picker's source: whose people it lists, and one group of them. */
+        .ee-from-row { display:flex;padding:.1rem .65rem .3rem; }
+        .ee-from-row label { display:flex;align-items:center;gap:.4rem;flex:1;min-width:0;font-size:.8125rem;font-weight:600;color:var(--fg-64748b, #64748b);white-space:nowrap; }
+        .ee-from-row select { flex:1;min-width:0;font:inherit;font-size:.8125rem;padding:.2rem .3rem;border:1.5px solid var(--bd-cbd5e1, #cbd5e1);border-radius:6px;background:var(--bg-ffffff, #ffffff);color:var(--fg-1e293b, #1e293b); }
+        /* + Add a group: a menu of the host's groups on the Invited header. */
+        #eAddGroupDD .rem-dd-btn { font-size:.8125rem;font-weight:600;padding:.2rem .6rem;min-height:28px;text-transform:none;letter-spacing:0; }
+        #eAddGroupDD .rem-dd-panel { left:auto;right:0;min-width:240px;max-width:300px;max-height:320px;overflow-y:auto;padding:.35rem;text-transform:none;letter-spacing:0;font-weight:400; }
+        .ag-item { display:flex;width:100%;align-items:baseline;gap:.5rem;text-align:left;background:none;border:0;border-radius:6px;padding:.4rem .5rem;font:inherit;font-size:.85rem;font-weight:500;color:var(--fg-1e293b, #1e293b);cursor:pointer; }
+        .ag-item:hover { background:var(--bg-f1f5f9, #f1f5f9); }
+        .ag-name { flex:1;min-width:0;overflow-wrap:anywhere; }
+        .ag-n { color:var(--fg-64748b, #64748b);font-size:.75rem;white-space:nowrap; }
+        .ag-head { font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--fg-64748b, #64748b);padding:.4rem .5rem .15rem; }
+        .ag-note { font-size:.8rem;color:var(--fg-64748b, #64748b);padding:.4rem .5rem; }
+        .ag-foot { border-top:1px solid var(--bd-e2e8f0, #e2e8f0);margin-top:.3rem;padding:.45rem .5rem .2rem;font-size:.78rem;font-weight:500; }
         .inv-contact-ctl { flex-shrink:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:.15rem;padding:.05rem .3rem;border-radius:4px;line-height:1;background:none;border:0;font:inherit;color:inherit;min-width:24px;min-height:24px; }
         .inv-contact-ctl:focus-visible { outline:2px solid #2563eb;outline-offset:1px; }
         .inv-contact-ctl:hover { background:var(--bg-e2e8f0, #e2e8f0); }
@@ -348,8 +454,8 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .inv-contact-ctl .inv-ci-stop { color:var(--fg-92400e, #92400e);background:var(--bg-fef3c7, #fef3c7); }
         .inv-contact-ctl .inv-off { font-size:.6rem;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:var(--fg-92400e, #92400e);background:var(--bg-fef3c7, #fef3c7);border-radius:3px;padding:.05rem .3rem; }
         .inv-contact-ctl .inv-na { font-size:.6rem;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:var(--fg-991b1b, #991b1b);background:var(--bg-fee2e2, #fee2e2);border-radius:3px;padding:.05rem .3rem; }
-        .inv-capacity-divider { padding:.2rem .6rem;font-size:.68rem;font-weight:700;color:var(--fg-b45309, #b45309);background:var(--bg-fef3c7, #fef3c7);border-radius:4px;text-align:center;cursor:default;margin:.15rem 0; }
-        .inv-declined-divider { padding:.2rem .6rem;font-size:.68rem;font-weight:700;color:var(--fg-475569, #475569);background:var(--bg-f1f5f9, #f1f5f9);border-radius:4px;text-align:center;cursor:pointer;margin:.15rem 0; }
+        .inv-capacity-divider { padding:.3rem .6rem;font-size:.8125rem;font-weight:700;color:var(--fg-b45309, #b45309);background:var(--bg-fef3c7, #fef3c7);border-radius:4px;text-align:center;cursor:default;margin:.15rem 0; }
+        .inv-declined-divider { padding:.4rem .6rem;font-size:.8125rem;font-weight:700;color:var(--fg-475569, #475569);background:var(--bg-f1f5f9, #f1f5f9);border-radius:6px;border-left:3px solid var(--bd-cbd5e1, #cbd5e1);cursor:pointer;margin:.55rem 0 .15rem; }
         .inv-declined-divider:hover { background:var(--bg-e2e8f0, #e2e8f0); }
         .inv-declined-item { opacity:.5;cursor:default !important; }
         .inv-declined-item .inv-rsvp-badge { display:inline-block !important; }
@@ -359,11 +465,11 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .inv-arrow-btn:hover { background:var(--bg-eff6ff, #eff6ff);border-color:#2563eb;color:var(--fg-2563eb, #2563eb); }
         .arrow-mobile { display:none; }
         .invite-pane { display:flex;flex-direction:column;border:1.5px solid var(--bd-e2e8f0, #e2e8f0);border-radius:8px;overflow:hidden;min-height:200px; }
-        .invite-pane-header { background:var(--bg-f8fafc, #f8fafc);padding:.35rem .65rem;font-size:.7rem;font-weight:700;color:var(--fg-64748b, #64748b);text-transform:uppercase;letter-spacing:.05em;flex-shrink:0;border-bottom:1px solid var(--bd-e2e8f0, #e2e8f0); }
-        .inv-col-head { display:flex;align-items:center;gap:.4rem;padding:.25rem .6rem;font-size:.6rem;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--fg-64748b, #64748b);border-bottom:1px solid var(--bd-eef2f7, #eef2f7);flex-shrink:0; }
+        .invite-pane-header { background:var(--bg-f8fafc, #f8fafc);padding:.4rem .65rem;font-size:.8125rem;font-weight:700;color:var(--fg-64748b, #64748b);text-transform:uppercase;letter-spacing:.05em;flex-shrink:0;border-bottom:1px solid var(--bd-e2e8f0, #e2e8f0); }
+        .inv-col-head { display:flex;align-items:center;gap:.4rem;padding:.3rem .6rem;font-size:.8125rem;font-weight:600;color:var(--fg-64748b, #64748b);border-bottom:1px solid var(--bd-eef2f7, #eef2f7);flex-shrink:0; }
         .inv-col-head span:not(:first-child) { text-align:center; }
         .inv-col-contact { width:3.5rem;flex-shrink:0; }
-        .inv-col-rsvp    { width:3.4rem;flex-shrink:0; }
+        .inv-col-rsvp    { width:4.4rem;flex-shrink:0; }   /* wide enough for the Waitlist and Pending badges */
         .inv-col-mgr     { width:3.4rem;flex-shrink:0; }
         #eInvitedList li[data-iname] .inv-col-rsvp,
         #eInvitedList li[data-iname] .inv-col-mgr { display:inline-flex;align-items:center;justify-content:center; }
@@ -371,6 +477,13 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .invite-pane-search { width:100%;padding:.38rem .65rem;border:none;border-bottom:1.5px solid var(--bd-e2e8f0, #e2e8f0);font-size:.85rem;box-sizing:border-box;flex-shrink:0; }
         .invite-pane-search:focus {border-color:#2563eb; }
         .invite-pane-list { flex:1;overflow-y:auto;list-style:none;margin:0;padding:.2rem; }
+        /* The Invited list shows every guest: it grows, the page scrolls. Its
+           pane is not clipped either, so a menu opened from its header can
+           hang below a short list. It ends at its last row, so "+ Add a later
+           wave" sits right under the last guest. */
+        #eInvitedList { flex:0 0 auto;overflow:visible;padding-bottom:.5rem; }
+        .edit-invite-panel .invite-pane:last-child { overflow:visible; }
+        .edit-invite-panel .invite-pane:last-child .invite-pane-header { border-radius:7px 7px 0 0; }
         .invite-pane-list li { padding:.35rem .6rem;border-radius:5px;font-size:.875rem;cursor:pointer;user-select:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
         .invite-pane-list li:hover { background:var(--bg-f1f5f9, #f1f5f9); }
         .invite-pane-list li.inv-selected { background:var(--bg-dbeafe, #dbeafe) !important;color:var(--fg-1e40af, #1e40af); }
@@ -394,7 +507,7 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .edit-toolbar .btn { font-size:.78rem;padding:.42rem .75rem;min-height:30px; }
         .btn-send { background:#15803d;border-color:#15803d;color:#fff; }
         .btn-send:hover { background:#166534;border-color:#166534; }
-        #eAddNameBtn { min-height:24px; }
+        #eAddNameBtn { min-height:28px; }
         .edit-desc-wrap { padding:0 1rem .5rem;flex-shrink:0; }
         .edit-desc-wrap textarea { width:100%;resize:vertical;min-height:80px;max-height:150px;padding:.5rem .7rem;border:1.5px solid var(--bd-e2e8f0, #e2e8f0);border-radius:7px;font-size:.85rem;box-sizing:border-box;font-family:inherit; }
         .edit-desc-wrap textarea:focus {border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.08); }
@@ -430,6 +543,9 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .go-row span small { display: block; color: var(--fg-64748b, #64748b); font-size: .72rem; line-height: 1.3; }
         /* A row whose control is a picker: title and hint above, the picker full width under them. */
         .go-row-pick { flex-direction: column; gap: .3rem; }
+        .go-row-seat { flex-direction: column; gap: .35rem; cursor: default; }
+        .go-row-seat .pk-seg { align-self: flex-start; }
+        .go-row-seat .pk-seg button { font-size: .78rem; padding: .3rem .6rem; }
         .go-row-pick select { width: 100%; padding: .28rem .4rem; border: 1.5px solid var(--bd-e2e8f0, #e2e8f0); border-radius: 6px;
             font-size: .82rem; background: var(--bg-ffffff, #ffffff); color: var(--fg-334155, #334155); }
         /* Explicit per-row remove — visible everywhere (double-click was invisible UX) */
@@ -447,6 +563,25 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
             #eAddNameBtn { min-height:36px; }
         }
         .edit-actions-mobile { display:none; }
+        @media (min-width: 1025px) {
+            /* Side by side: the picker (and the arrows beside it) stay in view
+               while a long guest list scrolls past. The picker fills the row
+               when the row is short and stops at the window's height when it is
+               long; its list takes no height of its own (height:0, then grows),
+               so a long list of contacts never makes the page longer. */
+            .edit-invite-panel { --ee-top:calc(var(--ee-nav-h, 3.5rem) + .75rem);padding-bottom:.75rem; }
+            #eAllUsersPane, .invite-arrows { position:sticky;top:var(--ee-top);max-height:calc(100vh - var(--ee-top) - 5rem);max-height:calc(100dvh - var(--ee-top) - 5rem); }
+            #eAllUsersPane { min-height:20rem; }
+            #eAllUsersList { flex:1 1 0;height:0;min-height:0; }
+            .edit-invite-panel .invite-pane:last-child { min-height:20rem; }
+            /* The save buttons live in the toolbar. Once that row has scrolled
+               out of view the bar the phone uses takes over at the bottom of the
+               window (script adds .is-on). One pinned bar per edge: the site's
+               menu at the top, this one at the bottom, each a single row. */
+            .edit-actions-mobile.is-on { display:flex;justify-content:flex-end;align-items:center;gap:.6rem;position:sticky;bottom:0;z-index:40;padding:.55rem 1.25rem;background:var(--bg-ffffff, #ffffff);border-top:1.5px solid var(--bd-e2e8f0, #e2e8f0);box-shadow:0 -6px 16px rgba(15,23,42,.08);border-radius:0 0 10px 10px; }
+            .edit-actions-mobile.is-on .btn { flex:0 0 auto;font-size:.82rem;padding:.45rem .9rem;min-height:34px; }
+            body.ee-savebar-on .help-pill, body.ee-savebar-on .help-stack, body.ee-savebar-on .help-bubble { bottom:84px; }
+        }
         @media (max-width: 1024px) {
             /* Phone flow: no arrow strip — tap a name to invite, tap again to remove.
                Action buttons leave the mid-page toolbar for a sticky bottom bar that
@@ -473,6 +608,7 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
             .arrow-mobile { display:inline; }
             .invite-pane { min-height:180px; }
             .invite-pane-list { max-height:260px; }
+            #eInvitedList { max-height:none; }
             .invite-pane-list li { padding:.5rem .75rem;font-size:.95rem; }
             .invite-pane input[type="text"] { min-height:44px;font-size:1rem; }
             #eAllUsersList li:not(.dimmed):not(.custom-row)::after { content:'+';float:right;color:var(--fg-22c55e, #22c55e);font-weight:700;font-size:1.1rem; }
@@ -513,7 +649,6 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
             .edit-top-bar .ef-addr   { grid-column:span 6;order:6; }
             .edit-top-bar .ef-league { grid-column:span 3;order:7; }
             .edit-top-bar .ef-vis    { grid-column:span 3;order:8; }
-            .edit-top-bar .req-note  { grid-column:span 6;order:9;padding:0;align-self:auto;white-space:normal; }
 
             .edit-toolbar { display:contents; }
             .edit-toolbar-spacer { display:none; }
@@ -558,8 +693,20 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
             .ee-invited-title { display:none; }
             .ee-pick-btn { display:inline-flex;flex:1;justify-content:center;align-items:center;min-height:42px;font-size:.88rem !important;padding:.4rem .5rem !important;text-transform:none;letter-spacing:0; }
             #eAddNameBtn { flex:1;justify-content:center;min-height:42px;font-size:.88rem !important;padding:.4rem .5rem !important;text-transform:none;letter-spacing:0; }
+            /* Three buttons do not fit one row of a phone: the group menu takes its own. */
+            .edit-invite-panel .invite-pane:last-child .invite-pane-header { flex-wrap:wrap; }
+            #eAddGroupDD { order:3;flex-basis:100%;display:block; }
+            #eAddGroupDD .rem-dd-btn { width:100%;min-height:42px;justify-content:center;font-size:.88rem; }
+            .inv-sec-head button { touch-action:manipulation; }
+            .invite-pane-list li.inv-sec-head { font-size:.9rem;padding:.4rem .6rem; }
+            .inv-sec-head .wv-label strong { font-size:1rem; }
+            .ee-invited-head { display:none; }
+            .ee-invited-head.has-note { display:block;order:9;flex:1 1 100%; }
+            .inv-seat-note { font-size:.9rem; }
+            #eAddGroupDD .rem-dd-panel { left:0;right:0;max-width:none; }
+            .ee-from-row select { min-height:38px;font-size:.9rem; }
             .inv-col-head { display:none; }
-            #eInvitedList { max-height:none;overflow:visible;padding:.1rem .4rem .4rem; }
+            #eInvitedList { padding:.1rem .4rem .4rem; }
             #eInvitedList li[data-iname] { display:grid;grid-template-columns:auto auto 1fr auto;grid-template-areas:"name name name x" "contact rsvp mgr x";align-items:center;gap:.1rem .6rem;padding:.55rem .4rem;white-space:normal;border-top:1px solid var(--bd-f1f5f9, #f1f5f9);border-radius:0; }
             #eInvitedList li[data-iname]:first-child { border-top:0; }
             #eInvitedList li[data-iname] .inv-name-text { grid-area:name;font-weight:600;font-size:1rem; }
@@ -639,7 +786,7 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
             <!-- ── Unified top bar: league + vis + color + title + date + time + duration ── -->
             <div class="edit-top-bar">
                 <label class="ef-league">League
-                    <select name="league_id" id="eLeagueId" data-act-change="onLeagueChange">
+                    <select name="league_id" id="eLeagueId" data-act-change="leagueChangeAsked">
                         <option value="0">None</option>
                         <?php foreach ($myLeaguesForForm as $_lg): ?>
                             <option value="<?= (int)$_lg['id'] ?>" data-default-visibility="<?= htmlspecialchars($_lg['default_visibility']) ?>"><?= htmlspecialchars($_lg['name']) ?></option>
@@ -653,10 +800,10 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                         <?php if ($isAdmin): ?><option value="public">Public</option><?php endif; ?>
                     </select>
                 </label>
-                <label class="edit-title-label"><span>Title <span class="req" aria-hidden="true">*</span></span>
+                <label class="edit-title-label"><span>Title <span class="req" aria-hidden="true" title="Required">*</span></span>
                     <input type="text" name="title" id="eTitle" class="edit-title-input" placeholder="Event title" required aria-required="true" autocomplete="off">
                 </label>
-                <label class="ef-date"><span>Date <span class="req" aria-hidden="true">*</span></span><input type="date" name="start_date" id="eStartDate" required aria-required="true"></label>
+                <label class="ef-date"><span>Date <span class="req" aria-hidden="true" title="Required">*</span></span><input type="date" name="start_date" id="eStartDate" required aria-required="true"></label>
                 <label class="ef-time">Time <input type="time" id="eTimeNative"><input type="hidden" name="start_time" id="eStartTime"></label>
                 <label class="ef-dur">Duration
                     <select id="eDuration">
@@ -672,7 +819,6 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                 <label class="ef-addr" style="flex:1;min-width:170px">Address
                     <input type="text" name="location" id="eLocation" placeholder="Street address (optional)" maxlength="200" autocomplete="off">
                 </label>
-                <span class="req-note"><span class="req" aria-hidden="true">*</span> required</span>
             </div>
 
             <!-- ── Toolbar: toggles + actions ── -->
@@ -695,6 +841,18 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                             <input type="checkbox" name="waitlist_enabled" id="eWaitlistEnabled" value="1" data-act-change="capacityChanged">
                             <span><strong>Waitlist</strong><small>When the event is full, extra guests queue up and get promoted automatically</small></span>
                         </label>
+                        <?php /* Who gets a seat when the list is longer than the seat count. Shown
+                                 only when the event has a limit (seats x tables, or Max guests).
+                                 The hidden field is what event_save() reads. */ ?>
+                        <div class="go-row go-row-seat" id="eSeatModeRow" style="display:none">
+                            <span><strong>Seating</strong><small id="eSeatModeHint">The top of the list holds the seats. Guests below the cutoff wait.</small></span>
+                            <div class="pk-seg" id="eSeatSeg" aria-label="Seating">
+                                <span class="pk-seg-thumb"></span>
+                                <button type="button" data-seat="list" class="active" data-act="setSeatMode" data-a1="list">List order</button>
+                                <button type="button" data-seat="first_yes" data-act="setSeatMode" data-a1="first_yes">First to say yes</button>
+                            </div>
+                            <input type="hidden" name="seat_mode" id="eSeatMode" value="list">
+                        </div>
                         <label class="go-row">
                             <input type="checkbox" name="requires_approval" id="eRequiresApproval" value="1" data-act-change="updateGuestOptsBadge">
                             <span><strong>Require approval</strong><small>Walk-in QR and self sign-ups wait for your OK</small></span>
@@ -807,6 +965,23 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                            aria-label="<?= $isAdmin ? 'Search name, email, phone' : 'Search name' ?>"
                            placeholder="<?= $isAdmin ? 'Search name, email, phone&hellip;' : 'Search name&hellip;' ?>"
                            data-act-input="filterAllUsers" data-input-a1="@value" autocomplete="off">
+                    <div class="ee-from-row" id="ePeopleFromRow"<?= $myLeaguesForForm ? '' : ' style="display:none"' ?>>
+                        <label>People from
+                            <select id="ePeopleFrom" data-act-change="onPeopleFromChange" title="Whose people the list below shows. This does not move the event to another league.">
+                                <option value="0"><?= $isAdmin ? 'All users' : 'My contacts' ?></option>
+                                <?php foreach ($myLeaguesForForm as $_lg): ?>
+                                    <option value="<?= (int)$_lg['id'] ?>"><?= htmlspecialchars($_lg['name']) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="ee-from-row" id="eGroupFilterRow" style="display:none">
+                        <label>Group
+                            <select id="eGroupFilter" data-act-change="onGroupFilterChange" title="Show one of your groups, then add everyone shown">
+                                <option value="">Everyone</option>
+                            </select>
+                        </label>
+                    </div>
                     <label id="eHideNonMembersWrap" style="display:none;align-items:center;gap:.4rem;padding:.25rem .65rem .35rem;font-size:.75rem;color:var(--fg-64748b, #64748b);cursor:pointer">
                         <input type="checkbox" id="eHideNonMembers" class="pk-toggle-input" data-act-change="onHideNonMembersChange">
                         <span class="pk-toggle-sm"></span>
@@ -824,8 +999,12 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                 <!-- Right: invited users -->
                 <div class="invite-pane">
                     <div class="invite-pane-header" style="display:flex;align-items:center;gap:.5rem">
-                        <span class="ee-invited-title" style="flex:1">Invited</span>
+                        <span class="ee-invited-head"><span class="ee-invited-title">Invited</span><span class="inv-seat-note" id="eSeatNote" style="display:none" aria-live="polite"></span></span>
                         <button type="button" class="btn btn-outline ee-pick-btn" title="Pick people from the site's user list" data-act="openGuestPicker" aria-controls="eAllUsersPane">+ Add from users</button>
+                        <div class="rem-dd" id="eAddGroupDD">
+                            <button type="button" class="rem-dd-btn" data-act="toggleAddGroupDD" data-a1="@event" aria-haspopup="true" aria-expanded="false" aria-controls="eAddGroupPanel" title="Add one of your groups, or a whole league, to the list">+ Add a group</button>
+                            <div class="rem-dd-panel" id="eAddGroupPanel"></div>
+                        </div>
                         <button type="button" class="btn btn-primary" style="font-size:.72rem;padding:.18rem .55rem" title="Invite someone who isn't a user — just a name, with optional email/phone" id="eAddNameBtn" data-act="addBlankInviteRow">+ Add Name</button>
                     </div>
                     <div class="inv-col-head" aria-hidden="true">
@@ -834,14 +1013,22 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                         <span class="inv-col-rsvp">RSVP</span>
                         <span class="inv-col-mgr"></span>
                     </div>
+                    <div class="inv-info-note" id="eListNote" style="display:none"></div>
                     <ul class="invite-pane-list" id="eInvitedList" role="listbox" aria-multiselectable="true" aria-label="Invited"></ul>
+                    <?php if (!$occDate): ?>
+                    <div class="inv-wave-bar" id="eWaveBar">
+                        <button type="button" id="eAddWaveBtn" data-act="addWave" title="Invite some people later: they are not invited until you send their wave">+ Add a later wave</button>
+                        <span id="eWaveBarHint">For people you want to hold back: they are not invited until you send their wave.</span>
+                    </div>
+                    <?php endif; ?>
                 </div>
             </div>
             <!-- Hidden inputs synced from invite lists -->
             <div id="eInviteData"></div>
 
-            <!-- Mobile action bar: sticky at the bottom, after the invite picker
-                 (the toolbar buttons above are hidden on small screens) -->
+            <!-- The save bar, pinned to the bottom of the window. Always there up to
+                 1024px (the toolbar's own buttons are hidden); above that only
+                 while the toolbar has scrolled out of view. -->
             <div class="edit-actions-mobile">
                 <button type="submit" class="btn btn-primary" id="eSubmitBtnMobile" data-save="quiet" data-set-value="eSendAfterSave:"><?= $event ? 'Save Changes' : 'Add Event' ?></button>
                 <?php if (get_setting('notifications_enabled', '0') === '1'): ?>
@@ -894,6 +1081,9 @@ const CAN_CREATE_EVENTS = <?= $canCreateEvents ? 'true' : 'false' ?>;
 const CURRENT_USER_ID   = <?= js_json($current['id'] ?? null, JSON_HEX_TAG) ?>;
 const EVENT             = <?= js_json($event ?: null) ?>;
 const EVENT_INVITES     = <?= js_json($eventInvitesRows, JSON_HEX_TAG) ?>;
+const WAVES_SENT        = <?= js_json(array_values(array_map('intval', $wavesSent)), JSON_HEX_TAG) ?>;
+const WAVE_TIMES        = <?= js_json((object)$waveTimes, JSON_HEX_TAG) ?>;
+const WAVES_ON          = <?= $occDate ? 'false' : 'true' ?>;
 <?php
 // The event's league's known-as names by lower-cased screen name (v1.13.0),
 // for the invited list; the picker's rows carry their own known_as.
@@ -987,6 +1177,7 @@ function buildAllUsersList() {
         li.dataset.upref    = u.pref      || '';
         li.dataset.uacct    = u.is_account ? ('1' + (u.has_email ? 'e' : '') + (u.has_phone ? 'p' : '')) : '';
         li.dataset.member   = u.is_league_member ? '1' : '0';
+        li.dataset.groups   = (u.groups && u.groups.length) ? ',' + u.groups.join(',') + ',' : '';
         li.setAttribute('role', 'option'); li.setAttribute('aria-selected', 'false'); li.tabIndex = -1;
         li.textContent = display;
         if (u.known_as && String(u.known_as).toLowerCase() !== String(display).toLowerCase()) {
@@ -1037,15 +1228,40 @@ function buildAllUsersList() {
     }
 }
 
-// Fetch the scoped contact list for the current league selection and rebuild the pane.
+// Whose people the picker lists ("People from") is its own choice: it starts
+// on the event's league and follows it, but picking another league there
+// leaves the event where it is. Member / Not a member is always said about
+// the event's own league.
+var PICK_GROUPS = [], _pickSeq = 0;
+function eventLeagueId() { var s = document.getElementById('eLeagueId'); return s ? (parseInt(s.value, 10) || 0) : 0; }
+function peopleFromId() { var s = document.getElementById('ePeopleFrom'); return s ? (parseInt(s.value, 10) || 0) : eventLeagueId(); }
+function onPeopleFromChange() { refreshUserList(); }
+function onGroupFilterChange() { var s = document.getElementById('eUserSearch'); filterAllUsers(s ? s.value : ''); }
+// The Group filter: the caller's own groups, and the shown league's when they
+// run it. Pick one and "Add all visible" adds that group.
+function buildGroupFilter() {
+    var row = document.getElementById('eGroupFilterRow'), sel = document.getElementById('eGroupFilter');
+    if (!row || !sel) return;
+    var keep = sel.value;
+    sel.innerHTML = '';
+    sel.appendChild(new Option('Everyone', ''));
+    PICK_GROUPS.forEach(function (g) { sel.appendChild(new Option(g.name + ' (' + g.count + ')', String(g.id))); });
+    sel.value = PICK_GROUPS.some(function (g) { return String(g.id) === keep; }) ? keep : '';
+    row.style.display = PICK_GROUPS.length ? '' : 'none';
+}
+
+// Fetch the scoped contact list for the picker's source and rebuild the pane.
 function refreshUserList() {
-    var lgSel = document.getElementById('eLeagueId');
-    var leagueId = lgSel ? (parseInt(lgSel.value, 10) || 0) : 0;
-    fetch('/calendar_contacts_dl.php?league_id=' + leagueId, { credentials: 'same-origin' })
+    var leagueId = peopleFromId(), eventLeague = eventLeagueId();
+    var mine = ++_pickSeq;
+    fetch('/calendar_contacts_dl.php?league_id=' + leagueId + (eventLeague && eventLeague !== leagueId ? '&member_of=' + eventLeague : ''), { credentials: 'same-origin' })
         .then(r => r.json())
         .then(j => {
+            if (mine !== _pickSeq) return;   // a later choice has been asked for since
             if (j && j.ok) {
                 ALL_USERS = j.users || [];
+                PICK_GROUPS = j.groups || [];
+                buildGroupFilter();
                 buildAllUsersList();
                 var searchEl = document.getElementById('eUserSearch');
                 filterAllUsers(searchEl ? searchEl.value : '');
@@ -1059,6 +1275,8 @@ function filterAllUsers(q) {
     const digits = raw.replace(/\D/g,'');
     const hideCb = document.getElementById('eHideNonMembers');
     const hideNonMembers = !!(hideCb && hideCb.checked);
+    const groupSel = document.getElementById('eGroupFilter');
+    const groupKey = (groupSel && groupSel.value) ? ',' + groupSel.value + ',' : '';
     document.querySelectorAll('#eAllUsersList li:not(.custom-row)').forEach(li => {
         const textMatch = !raw ||
             (li.dataset.username && li.dataset.username.includes(raw)) ||
@@ -1066,7 +1284,8 @@ function filterAllUsers(q) {
             (li.dataset.email    && li.dataset.email.includes(raw))    ||
             (digits && li.dataset.phone && li.dataset.phone.includes(digits));
         const memberMatch = !hideNonMembers || li.dataset.member === '1';
-        li.style.display = (textMatch && memberMatch) ? '' : 'none';
+        const groupMatch = !groupKey || (li.dataset.groups || '').indexOf(groupKey) !== -1;
+        li.style.display = (textMatch && memberMatch && groupMatch) ? '' : 'none';
     });
 }
 
@@ -1081,7 +1300,7 @@ function onHideNonMembersChange() {
 // the page is told only THAT they are reachable, never the address.
 // stop: '1' when the guest's number replied STOP to the site's texts (known
 // only for guests already saved on this event).
-function inviteUser(username, phone, email, rsvp, role, approvalStatus, pref, acct, stop) {
+function inviteUser(username, phone, email, rsvp, role, approvalStatus, pref, acct, stop, opts) {
     // Skip if already invited
     const existing = Array.from(document.querySelectorAll('#eInvitedList li[data-iname]'))
         .map(li => li.dataset.iname.toLowerCase());
@@ -1095,6 +1314,10 @@ function inviteUser(username, phone, email, rsvp, role, approvalStatus, pref, ac
     li.dataset.irsvp    = rsvp   || '';
     li.dataset.irole    = role   || 'invitee';
     li.dataset.istatus  = approvalStatus || 'approved';
+    // The wave the guest is stored in, and whether they can still be held for a
+    // later one (nothing has reached them). A row added just now can be.
+    li.dataset.iwave    = String((opts && opts.wave) || 1);
+    li.dataset.ihold    = (opts && opts.lock) ? '' : '1';
     li.dataset.ipref    = pref   || '';   // how they are notified: email / sms / whatsapp / both / none, or '' for the default rule
     li.dataset.iacct    = acct   || '';
     li.dataset.istop    = stop ? '1' : '';
@@ -1130,13 +1353,8 @@ function inviteUser(username, phone, email, rsvp, role, approvalStatus, pref, ac
     // RSVP status badge — in a fixed-width column so the header lines up. Empty when no reply.
     const rsvpSlot = document.createElement('span');
     rsvpSlot.className = 'inv-col-rsvp';
-    var badge = document.createElement('span');
-    badge.className = 'inv-rsvp-badge';
-    if (rsvp === 'yes')        { badge.textContent = 'Yes';    badge.classList.add('inv-rsvp-yes');    rsvpSlot.appendChild(badge); }
-    else if (rsvp === 'no')    { badge.textContent = 'No';     badge.classList.add('inv-rsvp-no');     rsvpSlot.appendChild(badge); }
-    else if (rsvp === 'maybe') { badge.textContent = 'Maybe';  badge.classList.add('inv-rsvp-maybe');  rsvpSlot.appendChild(badge); }
-    else if (approvalStatus === 'waitlisted') { badge.textContent = 'Waitlist'; badge.classList.add('inv-rsvp-waitlist'); rsvpSlot.appendChild(badge); }
     li.appendChild(rsvpSlot);
+    paintInvBadge(li);
 
     // Manager toggle column (fixed width; toggle shown to admins, the event creator, and —
     // on a brand-new event — the host creating it). The empty column keeps rows aligned.
@@ -1160,6 +1378,19 @@ function inviteUser(username, phone, email, rsvp, role, approvalStatus, pref, ac
         mgrSlot.appendChild(tog);
     }
     li.appendChild(mgrSlot);
+
+    // Give seat: only shown on a guest waiting for a seat in first-to-say-yes
+    // seating (updateDividerLine() decides). It acts at once, not on Save:
+    // where a guest stands is the server's record, never the form's.
+    const seatBtn = document.createElement('button');
+    seatBtn.type = 'button';
+    seatBtn.className = 'inv-give-seat';
+    seatBtn.textContent = 'Give seat';
+    seatBtn.title = 'Seat this guest now, even if the event is full';
+    seatBtn.style.display = 'none';
+    seatBtn.addEventListener('click', function(e) { e.stopPropagation(); giveSeat(li); });
+    seatBtn.addEventListener('dblclick', function(e) { e.stopPropagation(); });
+    li.appendChild(seatBtn);
 
     // Explicit remove control (works on touch, where double-click doesn't exist)
     const xBtn = document.createElement('button');
@@ -1197,11 +1428,338 @@ function inviteUser(username, phone, email, rsvp, role, approvalStatus, pref, ac
         updateDirty();
     });
 
-    document.getElementById('eInvitedList').appendChild(li);
+    // A held guest goes under their wave's line; anyone else goes where the
+    // host is adding people (the first invitations, or one wave's line).
+    waveInsert(li, (approvalStatus === 'held' && opts && opts.wave > 1) ? opts.wave : ADD_TARGET);
     syncInviteState();
     updateDividerLine();
     updateDirty();
     setRoving(document.getElementById('eInvitedList'));
+}
+
+// ── Waves of invitations ─────────────────────────────────────────────────────
+// A wave line is a row of the Invited list that stays where it is put. Guests
+// below it are in that wave: on the list, not invited until the wave is sent
+// (from the event page, or at the time set on the line). A row's wave is read
+// off its position on save. Only waves still to be sent have a line: once a
+// wave is out its people are ordinary invited guests in the main list.
+// ADD_TARGET is where a new guest goes: 1 for the first invitations, or the
+// number of a wave line. Every way of adding follows it (the picker, + Add
+// Name, + Add a group); the header of that section is marked "Adding here".
+var WAVE_MAX = 9, ADD_TARGET = 1;
+function waveDividers() { return Array.from(document.querySelectorAll('#eInvitedList li.inv-wave-divider')); }
+function waveLabel(n, count) { return 'Wave ' + n + ': not invited yet' ; }
+function nextWaveNumber() {
+    var n = 1;
+    WAVES_SENT.forEach(function (w) { if (w > n) n = w; });
+    waveDividers().forEach(function (d) { if (+d.dataset.wave > n) n = +d.dataset.wave; });
+    return n + 1 <= WAVE_MAX ? n + 1 : 0;
+}
+// A section header's parts. What it is on one side (a button: pressing it
+// makes this the section new people join), its controls on the other. The
+// section people are being added to says so on its add button.
+function secEl(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; if (tag === 'button') e.type = 'button'; return e; }
+function secHead(li, name) {
+    li.setAttribute('role', 'presentation');
+    li.draggable = false;
+    var head = secEl('span', 'wv-head'), tail = secEl('span', 'wv-tail');
+    var pick = secEl('button', 'wv-label');
+    pick.appendChild(secEl('strong', 'wv-name', name));
+    pick.appendChild(secEl('span', 'wv-meta'));
+    pick.addEventListener('click', function (e) { e.stopPropagation(); setAddTarget(+li.dataset.wave || 1); });
+    head.appendChild(pick);
+    var a = secEl('button', 'wv-add', '+ Add people');
+    a.addEventListener('click', function (e) { e.stopPropagation(); addToWaveLine(li); });
+    tail.appendChild(a);
+    li.appendChild(head); li.appendChild(tail);
+    return tail;
+}
+function paintSecAdd(li, target, what) {
+    var a = li.querySelector('.wv-add');
+    a.textContent = target ? 'Adding here' : '+ Add people';
+    a.classList.toggle('is-on', target);
+    a.title = target ? 'New people are added to ' + what + '. Press to pick them.' : 'Add people to ' + what;
+    a.setAttribute('aria-label', target ? 'Adding people to ' + what : 'Add people to ' + what);
+}
+var _wvSeq = 0;
+function makeWaveDivider(n, timeVal) {
+    var li = document.createElement('li');
+    li.className = 'inv-sec-head inv-wave-divider';
+    li.dataset.wave = String(n);
+    var tail = secHead(li, 'Wave ' + n);
+    // When it goes out: by hand, unless Schedule send is switched on. The date
+    // and time show only while it is.
+    var rowId = 'eWaveTime' + (++_wvSeq);
+    var sw = secEl('label', 'wv-sched');
+    var cb = secEl('input', 'pk-toggle-input wv-sched-cb'); cb.type = 'checkbox';
+    cb.setAttribute('role', 'switch'); cb.setAttribute('aria-controls', rowId);
+    sw.appendChild(cb); sw.appendChild(secEl('span', 'pk-toggle-slider')); sw.appendChild(secEl('span', 'wv-sched-txt', 'Schedule send'));
+    sw.addEventListener('click', function (e) { e.stopPropagation(); });
+    cb.addEventListener('change', function () { setWaveSched(li, cb.checked); updateDirty(); });
+    tail.insertBefore(sw, tail.firstChild);
+    // Remove sits beside the wave's name, not at the end of the row: the
+    // switch and + Add people then fit one row on a phone in the order they
+    // are tabbed through, and it is out of the column of the guests' own x.
+    var x = secEl('button', 'wv-remove', '×');
+    x.addEventListener('click', function (e) { e.stopPropagation(); removeWave(li); });
+    li.querySelector('.wv-head').appendChild(x);
+    var row = secEl('span', 'wv-time-row'); row.id = rowId; row.hidden = true;
+    var tl = secEl('label', 'wv-time-lbl');
+    tl.appendChild(document.createTextNode('Send on '));
+    var t = secEl('input', 'wv-time'); t.type = 'datetime-local'; t.value = timeVal || '';
+    t.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); e.stopPropagation(); });
+    t.addEventListener('click', function (e) { e.stopPropagation(); });
+    t.addEventListener('input', function () { paintWaveSched(li); });
+    t.addEventListener('change', function () { paintWaveSched(li); });
+    tl.appendChild(t); row.appendChild(tl);
+    row.appendChild(secEl('small', 'wv-time-hint'));
+    li.appendChild(row);
+    setWaveSched(li, !!t.value);
+    paintWaveDivider(li, 0);
+    return li;
+}
+// Schedule send on or off. Off means the host sends the wave, so no time is
+// posted; the time last picked is kept on the row in case the switch goes
+// back on.
+function setWaveSched(li, on) {
+    var t = li.querySelector('.wv-time');
+    if (!on && t.value) { li._wvKept = t.value; t.value = ''; }
+    else if (on && !t.value && li._wvKept) t.value = li._wvKept;
+    li.querySelector('.wv-sched-cb').checked = !!on;
+    li.querySelector('.wv-time-row').hidden = !on;
+    paintWaveSched(li);
+}
+function paintWaveSched(li) {
+    li.querySelector('.wv-time-hint').textContent = li.querySelector('.wv-time').value
+        ? 'It goes out then, if a seat is open.'
+        : 'Pick a date and time. Until you do, this wave waits for you to send it.';
+}
+function paintWaveDivider(li, count) {
+    var n = li.dataset.wave, pick = li.querySelector('.wv-label'), target = +n === ADD_TARGET;
+    li.dataset.n = String(count || 0);
+    li.classList.toggle('wv-target', target);
+    li.querySelector('.wv-name').textContent = 'Wave ' + n;
+    li.querySelector('.wv-meta').textContent = ': not invited yet (' + (count || 0) + ')';
+    pick.setAttribute('aria-pressed', target ? 'true' : 'false');
+    pick.title = target ? 'New people are added to wave ' + n : 'Add new people to wave ' + n;
+    paintSecAdd(li, target, 'wave ' + n);
+    li.querySelector('.wv-time').setAttribute('aria-label', 'When wave ' + n + ' goes out');
+    var x = li.querySelector('.wv-remove');
+    x.title = 'Remove this wave: its people join the section above';
+    x.setAttribute('aria-label', 'Remove wave ' + n);
+    li.querySelector('.wv-sched').title = 'Off: you send wave ' + n + ' yourself from the event page. On: it goes out at the date and time you pick, if a seat is open.';
+    li.querySelector('.wv-sched-cb').setAttribute('aria-label', 'Schedule send, wave ' + n);
+}
+// The first invitations get a header of their own once there is a later
+// wave to tell them from. It is not a wave line: no code that reads the
+// lines (the save, a row's wave, the keyboard, a drop) ever sees it.
+function waveFirstHead(show, count) {
+    var ul = document.getElementById('eInvitedList'), h = ul.querySelector('li.inv-wave-first');
+    if (!show) { if (h) h.remove(); return; }
+    if (!h) {
+        h = document.createElement('li');
+        h.className = 'inv-sec-head inv-wave-first';
+        secHead(h, 'First invitations');
+    }
+    if (ul.firstElementChild !== h) ul.insertBefore(h, ul.firstChild);
+    if (count !== undefined) h.dataset.n = String(count || 0);
+    var target = ADD_TARGET === 1, pick = h.querySelector('.wv-label');
+    h.classList.toggle('wv-target', target);
+    h.querySelector('.wv-meta').textContent = ' (' + (+h.dataset.n || 0) + ')';
+    paintSecAdd(h, target, 'the first invitations');
+    pick.setAttribute('aria-pressed', target ? 'true' : 'false');
+    pick.title = target ? 'New people are added to the first invitations' : 'Add new people to the first invitations';
+}
+// Where a new row goes: the end of the main list, or of one wave's section.
+function waveInsert(li, wave) {
+    var ul = document.getElementById('eInvitedList'), divs = waveDividers(), at = -1;
+    for (var i = 0; i < divs.length; i++) if (+divs[i].dataset.wave === +wave) at = i;
+    if (at === -1) { ul.insertBefore(li, divs[0] || null); return; }
+    ul.insertBefore(li, divs[at + 1] || null);
+}
+function hasWaveLine(n) { return waveDividers().some(function (d) { return +d.dataset.wave === +n; }); }
+// Paint where new people go: the section headers and the title of the
+// phone's picker. firstCount: how many people the first invitations hold,
+// when the caller has just counted them.
+function renderAddTo(firstCount) {
+    var divs = waveDividers();
+    if (ADD_TARGET > 1 && !hasWaveLine(ADD_TARGET)) ADD_TARGET = 1;
+    waveFirstHead(divs.length > 0, firstCount);
+    divs.forEach(function (d) { paintWaveDivider(d, +d.dataset.n || 0); });
+    document.querySelectorAll('.ee-sheet-title').forEach(function (t) { t.textContent = ADD_TARGET > 1 ? 'Add to wave ' + ADD_TARGET : 'Add guests'; });
+    // The button explains itself only until there is a wave to look at.
+    var hint = document.getElementById('eWaveBarHint');
+    if (hint) hint.style.display = divs.length ? 'none' : '';
+}
+// The host's choice: a press on a section's header or on its + Add people.
+function setAddTarget(n, quiet) {
+    n = parseInt(n, 10) || 1;
+    if (n > 1 && !hasWaveLine(n)) n = 1;
+    var was = ADD_TARGET;
+    ADD_TARGET = n;
+    renderAddTo();
+    if (quiet === true || was === n) return;
+    listNote(n > 1 ? 'People you add now go into wave ' + n + '. They are not invited until you send that wave.'
+                   : 'People you add now join the first invitations.');
+}
+// + Add people on a section's header: point new people at that section and go
+// straight to picking them (the sheet on a phone, the search box beside the
+// list elsewhere).
+function addToWaveLine(li) {
+    setAddTarget(+li.dataset.wave || 1);
+    if (window.matchMedia('(max-width: 640px)').matches) { openGuestPicker(); return; }
+    var s = document.getElementById('eUserSearch');
+    if (s) s.focus();
+}
+// Waves only make sense where a Yes takes the seat.
+function wavesNeedFirstYes() {
+    if (seatMode() === 'first_yes') return '';
+    setSeatMode('first_yes', 'waves');
+    return seatLimit() > 0 ? ' Seating is now First to say yes: once a wave is out, a Yes takes a seat whichever wave it came from.' : '';
+}
+// Make a line for wave n if there is none (n = 0: the next free number). Returns the number, or 0.
+function ensureWave(n, timeVal) {
+    if (!WAVES_ON) return 0;
+    if (!n) n = nextWaveNumber();
+    if (!n) return 0;
+    var divs = waveDividers();
+    for (var i = 0; i < divs.length; i++) if (+divs[i].dataset.wave === n) return n;
+    var ul = document.getElementById('eInvitedList'), before = null;
+    divs.forEach(function (d) { if (before === null && +d.dataset.wave > n) before = d; });
+    ul.insertBefore(makeWaveDivider(n, timeVal), before);
+    return n;
+}
+function addWave() {
+    var n = ensureWave(0, '');
+    if (!n) { listNote('An event can have up to ' + WAVE_MAX + ' waves.'); return; }
+    var extra = wavesNeedFirstYes();
+    ADD_TARGET = n;   // the next people added are the ones this wave was made for
+    updateDividerLine(); updateDirty();
+    listNote('Wave ' + n + ' added. People you add now go below its line and are not invited until you send that wave.' + extra);
+}
+// Taking a line away leaves its people where they are, so they join the
+// section above. The lines after it are renumbered to stay in step.
+function removeWave(li) {
+    var aim = null;
+    waveDividers().forEach(function (d) { if (d !== li && +d.dataset.wave === ADD_TARGET) aim = d; });
+    li.remove();
+    var n = 1;
+    WAVES_SENT.forEach(function (w) { if (w > n) n = w; });
+    waveDividers().forEach(function (d) { n++; d.dataset.wave = String(n); });
+    ADD_TARGET = aim ? +aim.dataset.wave : 1;
+    updateDividerLine(); updateDirty();
+}
+
+// ── Seating: list order, or first to say yes ─────────────────────────────────
+// The mode lives in the hidden #eSeatMode (posted as seat_mode). Where each
+// guest stands (seated, waiting, pending, denied) is the server's record: the
+// editor shows it and never posts it back.
+var SEAT_HINTS = {
+    list: 'The top of the list holds the seats. Guests below the cutoff wait and move up when someone drops out.',
+    first_yes: 'Everyone on the list is invited. Each Yes takes a seat until they run out; later ones wait in the order they answered.'
+};
+var WAITLIST_HINTS = {
+    list: 'When the event is full, extra guests queue up and get promoted automatically',
+    first_yes: 'After the last seat, a Yes waits in line and gets the next seat that opens. Off: a Yes to a full event is turned away'
+};
+function seatMode() {
+    var el = document.getElementById('eSeatMode');
+    return el && el.value === 'first_yes' ? 'first_yes' : 'list';
+}
+// Seats x tables for poker, Max guests for anything else; 0 = no limit.
+function seatLimit() {
+    var poker = document.getElementById('eIsPoker');
+    if (poker && poker.checked) {
+        return (parseInt(document.getElementById('ePokerTables').value, 10) || 1) * (parseInt(document.getElementById('ePokerSeats').value, 10) || 8);
+    }
+    var mg = document.getElementById('eMaxGuests');
+    return mg ? (parseInt(mg.value, 10) || 0) : 0;
+}
+function setSeatMode(mode, quiet) {
+    mode = mode === 'first_yes' ? 'first_yes' : 'list';
+    if (mode === 'list' && waveDividers().length) {
+        // Waves need a Yes to take the seat. On load this only repairs a
+        // stored mode; from a click it says why nothing changed.
+        mode = 'first_yes';
+        if (quiet !== true) listNote('Waves of invitations need First to say yes. Remove the wave lines to use List order.');
+    }
+    var was = seatMode();
+    document.getElementById('eSeatMode').value = mode;
+    document.querySelectorAll('#eSeatSeg button').forEach(function (b) {
+        var on = b.dataset.seat === mode;
+        b.classList.toggle('active', on);
+    });
+    document.getElementById('eSeatModeHint').textContent = SEAT_HINTS[mode];
+    var wl = document.querySelector('#eWaitlistLabel small');
+    if (wl) wl.textContent = WAITLIST_HINTS[mode];
+    if (typeof positionSegThumb === 'function') positionSegThumb('eSeatSeg', quiet !== true && was !== mode);
+    updateDividerLine();
+    updateGuestOptsBadge();
+    if (quiet !== true) updateDirty();
+}
+// The Seating row only means something when there is a seat limit.
+function syncSeatRow() {
+    var row = document.getElementById('eSeatModeRow');
+    if (!row) return;
+    var show = seatLimit() > 0;
+    if ((row.style.display !== 'none') === show) return;
+    row.style.display = show ? '' : 'none';
+    if (show && typeof positionSegThumb === 'function') positionSegThumb('eSeatSeg', false);
+}
+// A guest waiting for a seat because the event was full when they said Yes.
+function invIsWaiting(li) {
+    return seatMode() === 'first_yes' && li.dataset.istatus === 'waitlisted' && li.dataset.irsvp === 'yes';
+}
+// One badge per row: where the guest stands if that needs saying, else their answer.
+function paintInvBadge(li) {
+    var slot = li.querySelector('.inv-col-rsvp');
+    if (!slot) return;
+    var st = li.dataset.istatus || 'approved', rsvp = li.dataset.irsvp || '', txt = '', cls = '';
+    if (st === 'pending')        { txt = 'Pending';  cls = 'inv-rsvp-pending'; }
+    else if (st === 'denied')    { txt = 'Denied';   cls = 'inv-rsvp-denied'; }
+    else if (li.dataset.iheld)   { txt = 'Wave ' + li.dataset.iheld; cls = 'inv-rsvp-held'; }
+    else if (invIsWaiting(li))   { txt = 'Waitlist'; cls = 'inv-rsvp-waitlist'; }
+    else if (rsvp === 'yes')     { txt = 'Yes';      cls = 'inv-rsvp-yes'; }
+    else if (rsvp === 'no')      { txt = 'No';       cls = 'inv-rsvp-no'; }
+    else if (rsvp === 'maybe')   { txt = 'Maybe';    cls = 'inv-rsvp-maybe'; }
+    else if (st === 'waitlisted' && seatMode() === 'list') { txt = 'Waitlist'; cls = 'inv-rsvp-waitlist'; }
+    var key = cls + '|' + txt;
+    if (slot.dataset.painted === key) return;
+    slot.dataset.painted = key;
+    slot.innerHTML = '';
+    if (!txt) return;
+    var badge = document.createElement('span');
+    badge.className = 'inv-rsvp-badge ' + cls;
+    badge.textContent = txt;
+    if (st === 'pending') badge.title = 'Asked to come; waiting for a host to approve';
+    if (st === 'denied')  badge.title = 'Turned down by a host';
+    if (cls === 'inv-rsvp-held') badge.title = 'Not invited until wave ' + li.dataset.iheld + ' is sent';
+    slot.appendChild(badge);
+}
+// Seat a waiting guest now. Saved at once (it is not part of the form), so it
+// neither needs Save nor marks the page as changed.
+function giveSeat(li) {
+    if (!EVENT || !EVENT.id || li.dataset.busy) return;
+    li.dataset.busy = '1';
+    var fd = new FormData();
+    fd.append('action', 'give_seat');
+    fd.append('csrf_token', CSRF);
+    fd.append('event_id', EVENT.id);
+    fd.append('target_username', li.dataset.iname);
+    fetch('/calendar.php', { method: 'POST', body: fd, headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+        delete li.dataset.busy;
+        if (j && j.ok) {
+            li.dataset.istatus = 'approved';
+            li.dataset.irsvp = 'yes';
+            updateDividerLine();
+            if (typeof pkAnnounce === 'function') pkAnnounce(li.dataset.iname + ' has a seat.');
+        } else {
+            pkAlert((j && j.error) || 'Could not give the seat. Try again.');
+        }
+    })
+    .catch(function () { delete li.dataset.busy; pkAlert('Could not give the seat. Try again.'); });
 }
 
 // ── Per-invitee contact icon + inline editor ─────────────────────────────────
@@ -1334,7 +1892,7 @@ function addBlankInviteRow() {
         '<input type="text" class="cr-contact" placeholder="Email or phone" aria-label="Email or phone" autocomplete="off">' +
         '<button type="button" class="cr-remove" aria-label="Remove this name" data-remove-closest="li\" data-then="customRowRemoved">&times;</button>' +
         '</div>';
-    ul.appendChild(li);
+    waveInsert(li, ADD_TARGET);
     // Divider first, focus last — anything that reshuffles the list would steal
     // the caret straight back out of the field we just opened.
     updateDividerLine();
@@ -1422,6 +1980,33 @@ function closeGuestPicker() {
 document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && document.body.classList.contains('ee-picker-open')) { e.preventDefault(); closeGuestPicker(); }
 });
+// Wide screens keep the save buttons in the toolbar. When that row is out of
+// view (under the pinned menu bar counts as out) the bar at the bottom of the
+// window takes over, so Save is never a scroll away.
+// The site's menu bar is pinned and is one row or two, so what sticks under
+// it and what counts as out of view both take its measured height.
+(function () {
+    var top = document.getElementById('eSubmitBtn'), bar = document.querySelector('.edit-actions-mobile'), io = null, timer = null;
+    function navHeight() {
+        var nav = document.getElementById('mainNav');
+        var h = nav ? Math.round(nav.getBoundingClientRect().height) : 56;
+        document.documentElement.style.setProperty('--ee-nav-h', h + 'px');
+        return h;
+    }
+    function watch() {
+        var h = navHeight();
+        if (!top || !bar || !('IntersectionObserver' in window)) return;
+        if (io) io.disconnect();
+        io = new IntersectionObserver(function (es) {
+            var off = !es[es.length - 1].isIntersecting;
+            bar.classList.toggle('is-on', off);
+            document.body.classList.toggle('ee-savebar-on', off);
+        }, { rootMargin: '-' + (h + 4) + 'px 0px 0px 0px' });
+        io.observe(top);
+    }
+    watch();
+    window.addEventListener('resize', function () { clearTimeout(timer); timer = setTimeout(watch, 150); });
+})();
 document.getElementById('eInvitedList').addEventListener('input', syncSaveButtons);
 document.getElementById('eInvitedList').addEventListener('click', function(){ setTimeout(syncSaveButtons, 0); });
 
@@ -1481,7 +2066,9 @@ function syncAria(ul) {
 }
 function moveRow(li, dir) {
     var ul = li.parentNode;
-    var named = Array.from(ul.querySelectorAll('li[data-iname]'));
+    // A wave line is a stop on the way: Alt+Down from the last row above it
+    // lands the row just below the line.
+    var named = Array.from(ul.querySelectorAll('li[data-iname], li.inv-wave-divider'));
     var i = named.indexOf(li), j = i + dir;
     if (i < 0 || j < 0 || j >= named.length) return;
     if (dir < 0) ul.insertBefore(li, named[j]); else ul.insertBefore(li, named[j].nextSibling);
@@ -1588,7 +2175,7 @@ function moveAllLeft() {
         else ul.appendChild(dragging);
     });
     function getDragAfterElement(container, y) {
-        var items = Array.from(container.querySelectorAll('li[data-iname]:not(.inv-dragging)'));
+        var items = Array.from(container.querySelectorAll('li[data-iname]:not(.inv-dragging), li.inv-wave-divider'));
         var closest = null, closestOffset = Number.NEGATIVE_INFINITY;
         items.forEach(function(child) {
             var box = child.getBoundingClientRect();
@@ -1613,7 +2200,11 @@ function updateDividerLine() {
     if (!ul) return;
 
     // Remove old dividers only (not the LI items themselves)
-    ul.querySelectorAll('.inv-capacity-divider, .inv-declined-divider').forEach(function(el) { el.remove(); });
+    ul.querySelectorAll('.inv-capacity-divider, .inv-declined-divider, .inv-wait-divider').forEach(function(el) { el.remove(); });
+    ul.querySelectorAll('.inv-wait-item').forEach(function(li) {
+        li.classList.remove('inv-wait-item');
+        li.draggable = true;
+    });
     // Reset declined styling on all items so we can re-sort
     ul.querySelectorAll('.inv-declined-item').forEach(function(li) {
         li.classList.remove('inv-declined-item');
@@ -1621,7 +2212,39 @@ function updateDividerLine() {
         li.style.display = '';
     });
 
-    var cap = getPokerCapacity();
+    // Waves: a row below a wave line is held for that wave. A guest who has
+    // already been invited or has answered cannot be, so a row like that goes
+    // back above the first line and the host is told why.
+    var wDivs = waveDividers(), sentBack = [], counts = {};
+    ul.querySelectorAll('.inv-held-item').forEach(function (li) { li.classList.remove('inv-held-item'); });
+    if (wDivs.length) {
+        var curWave = 1;
+        Array.from(ul.children).forEach(function (el) {
+            if (el.classList.contains('inv-wave-divider')) { curWave = +el.dataset.wave; return; }
+            var named = el.hasAttribute('data-iname');
+            if (!named && !el.classList.contains('custom-row')) return;
+            if (named && (el.dataset.irsvp === 'no' || invIsWaiting(el))) { el.dataset.iheld = ''; return; }
+            if (curWave > 1 && named && !el.dataset.ihold) {
+                ul.insertBefore(el, wDivs[0]); sentBack.push(el.dataset.iname); el.dataset.iheld = ''; counts[1] = (counts[1] || 0) + 1; return;
+            }
+            el.dataset.iheld = curWave > 1 ? String(curWave) : '';
+            if (curWave > 1) el.classList.add('inv-held-item');
+            if (inviteRowCounts(el)) counts[curWave] = (counts[curWave] || 0) + 1;
+        });
+        wDivs.forEach(function (d) { d.dataset.n = String(counts[+d.dataset.wave] || 0); });
+        if (sentBack.length) {
+            listNote(sentBack.length === 1 ? sentBack[0] + ' has already been invited or has answered, so they stay in the list above.'
+                                           : sentBack.length + ' people have already been invited or have answered, so they stay in the list above.');
+        }
+    } else {
+        ul.querySelectorAll('li[data-iheld]').forEach(function (li) { li.dataset.iheld = ''; });
+    }
+    renderAddTo(wDivs.length ? (counts[1] || 0) : 0);
+
+    // List order: the cutoff is drawn by position. First to say yes: nobody
+    // waits because of where they sit in the list, so there is no cutoff.
+    var firstYes = seatMode() === 'first_yes';
+    var cap = firstYes ? 0 : getPokerCapacity();
 
     // Separate active (non-declined) from declined. Hand-typed rows are counted
     // alongside registered invitees: they take real seats, so leaving them out
@@ -1631,8 +2254,13 @@ function updateDividerLine() {
     var allItems = Array.from(ul.querySelectorAll('li[data-iname], li.custom-row'));
     var active = [];
     var declined = [];
+    var waiting = [];
     allItems.forEach(function(li) {
+        if (li.hasAttribute('data-iname')) paintInvBadge(li);
+        var gs = li.querySelector('.inv-give-seat');
+        if (gs) gs.style.display = invIsWaiting(li) ? '' : 'none';
         if (li.dataset.irsvp === 'no') declined.push(li);
+        else if (invIsWaiting(li)) waiting.push(li);
         else active.push(li);
     });
 
@@ -1662,6 +2290,38 @@ function updateDividerLine() {
             divider.draggable = false;
             ul.insertBefore(divider, cutoffAt);
         }
+    }
+
+    // First to say yes: guests who said Yes after the last seat, in the order
+    // they answered (the order the server keeps and the page was loaded in).
+    // Not draggable: that order was earned, and Give seat is how a host
+    // overrides it.
+    if (waiting.length > 0) {
+        var waitDivider = document.createElement('li');
+        waitDivider.className = 'inv-wait-divider';
+        waitDivider.setAttribute('role', 'presentation');
+        waitDivider.textContent = 'Waiting list (' + waiting.length + '): next seat goes to the first';
+        waitDivider.draggable = false;
+        ul.appendChild(waitDivider);
+        waiting.forEach(function(li) {
+            li.classList.add('inv-wait-item');
+            li.draggable = false;
+            ul.appendChild(li);
+        });
+    }
+    // How the seats stand, above the list.
+    var note = document.getElementById('eSeatNote');
+    if (note) {
+        var limit = seatLimit();
+        if (firstYes && limit > 0) {
+            var taken = active.filter(function(li) { return li.dataset.irsvp === 'yes' && (li.dataset.istatus || 'approved') === 'approved' && !li.dataset.iheld; }).length;
+            note.innerHTML = '<strong>' + limit + '</strong> seat' + (limit !== 1 ? 's' : '') + ', <strong>' + taken + '</strong> taken'
+                           + (waiting.length ? ', <strong>' + waiting.length + '</strong> waiting' : '') + '. First to say yes.';
+            note.style.display = '';
+        } else {
+            note.style.display = 'none';
+        }
+        if (note.parentNode) note.parentNode.classList.toggle('has-note', note.style.display !== 'none');
     }
 
     // Add declined section at the bottom
@@ -1743,6 +2403,7 @@ function snapshot() {
     document.querySelectorAll('#eInvitedList li').forEach(function (li) {
         if (li.hasAttribute('data-iname')) parts.push('inv:' + li.dataset.iname + '|' + li.dataset.irole + '|' + li.dataset.iemail + '|' + li.dataset.iphone);
         else if (li.classList.contains('custom-row')) parts.push('cr:' + ((li.querySelector('.cr-name') || {}).value || '') + '|' + ((li.querySelector('.cr-contact') || {}).value || ''));
+        else if (li.classList.contains('inv-wave-divider')) parts.push('wave:' + li.dataset.wave + '|' + ((li.querySelector('.wv-time') || {}).value || ''));
     });
     return parts.join('\n');
 }
@@ -1833,10 +2494,22 @@ document.getElementById('editForm').addEventListener('submit', function(e) {
     // document order. It used to be two passes — registered invitees, then
     // host-typed rows — so a hand-typed guest dropped to the end of the list on
     // save no matter where the host had placed them.
+    // A row's wave: the line it sits under; in the main list the wave it is
+    // stored in when that wave has gone out, else the first.
+    function rowWave(li) {
+        if (li.dataset.iheld) return li.dataset.iheld;
+        var w = parseInt(li.dataset.iwave, 10) || 1;
+        return (w > 1 && WAVES_SENT.indexOf(w) !== -1) ? w : 1;
+    }
     var sortIdx = 0;
     document.querySelectorAll('#eInvitedList li').forEach(li => {
+        if (li.classList.contains('inv-wave-divider')) {
+            addHidden('wave_send_at[' + li.dataset.wave + ']', (li.querySelector('.wv-time') || {}).value || '');
+            return;
+        }
         if (li.hasAttribute('data-iname')) {
             sortIdx++;
+            if (WAVES_ON) addHidden('invite_wave[]', rowWave(li));
             addHidden('invite_username[]',   li.dataset.iname);
             addHidden('invite_phone[]',      li.dataset.iphone);
             addHidden('invite_email[]',      li.dataset.iemail);
@@ -1857,6 +2530,7 @@ document.getElementById('editForm').addEventListener('submit', function(e) {
             else phone = contact;
         }
         sortIdx++;
+        if (WAVES_ON) addHidden('invite_wave[]', rowWave(li));
         addHidden('invite_username[]',   uname);
         addHidden('invite_phone[]',      phone);
         addHidden('invite_email[]',      email);
@@ -1938,7 +2612,11 @@ function setDD(id, open) {
 // Guest-options dropdown: badge shows how many options are active.
 function toggleGuestOptsDD(e) {
     if (e) e.stopPropagation();
-    setDD('eGuestOptsDD', document.getElementById('eGuestOptsDD').classList.toggle('open'));
+    var open = document.getElementById('eGuestOptsDD').classList.toggle('open');
+    setDD('eGuestOptsDD', open);
+    // The Seating control measures zero while the panel is shut: place its
+    // thumb now that it can be measured.
+    if (open && typeof positionSegThumb === 'function') positionSegThumb('eSeatSeg', false);
 }
 // Guest list picker: the hint under the title says what the choice does.
 var GUEST_LIST_HINTS = {
@@ -1954,6 +2632,8 @@ function guestListChanged() {
 }
 function updateGuestOptsBadge() {
     var n = 0;
+    syncSeatRow();
+    if (seatMode() === 'first_yes' && seatLimit() > 0) n++;
     ['eWaitlistEnabled', 'eRequiresApproval'].forEach(function(id) {
         var el = document.getElementById(id);
         if (el && el.checked) n++;
@@ -1984,14 +2664,14 @@ function updateRemSummary() {
     });
 })();
 document.addEventListener('click', function(e) {
-    ['eRemDD', 'eGuestOptsDD'].forEach(function(id) {
+    ['eRemDD', 'eGuestOptsDD', 'eAddGroupDD'].forEach(function(id) {
         var dd = document.getElementById(id);
         if (dd && dd.classList.contains('open') && !dd.contains(e.target)) setDD(id, false);
     });
 });
 // Escape closes a dropdown and puts focus back on its button; focus leaving
 // the dropdown closes it too, so a Tab past it never leaves a panel hanging.
-['eRemDD', 'eGuestOptsDD'].forEach(function (id) {
+['eRemDD', 'eGuestOptsDD', 'eAddGroupDD'].forEach(function (id) {
     var dd = document.getElementById(id); if (!dd) return;
     dd.addEventListener('keydown', function (e) {
         if (e.key !== 'Escape' || !dd.classList.contains('open')) return;
@@ -1999,8 +2679,17 @@ document.addEventListener('click', function(e) {
         setDD(id, false);
         var btn = dd.querySelector('.rem-dd-btn'); if (btn) btn.focus();
     });
+    // Only focus that moves to something outside closes the dropdown. Focus
+    // that leaves for nowhere (no relatedTarget) is not a reason: Safari, and
+    // so every browser on an iPhone or iPad, does not focus a button, a tick
+    // box or a label that is pressed, so focus drops to nothing an instant
+    // before the click, and a panel closed at that moment takes the pressed
+    // control away before its click arrives. The menu of groups puts focus on
+    // its first entry, so there every tap died. A press outside still closes
+    // the panel, by the click handler above. (The console's preset menu
+    // follows the same rule, checkin.js.)
     dd.addEventListener('focusout', function (e) {
-        if (e.relatedTarget && dd.contains(e.relatedTarget)) return;
+        if (!e.relatedTarget || dd.contains(e.relatedTarget)) return;
         if (dd.classList.contains('open')) setDD(id, false);
     });
 });
@@ -2026,12 +2715,163 @@ function updateCapacityLine() {
     document.getElementById('eCapacityHint').textContent = 'Capacity: ' + cap + ' seat' + (cap !== 1 ? 's' : '');
     if (typeof updateDividerLine === 'function') updateDividerLine();
 }
+// Where the list is cut in list order: the seat limit, when the waitlist is
+// on. Seats x tables for poker, Max guests for the rest (the save cuts both).
 function getPokerCapacity() {
-    if (!document.getElementById('eIsPoker').checked) return 0;
     if (!document.getElementById('eWaitlistEnabled').checked) return 0;
-    var tables = parseInt(document.getElementById('ePokerTables').value, 10) || 1;
-    var seats  = parseInt(document.getElementById('ePokerSeats').value, 10) || 8;
-    return tables * seats;
+    return seatLimit();
+}
+
+// The league select. Changing it on a saved event with guests asks first and
+// says what it does: hosts were switching the league only to pick people from
+// another one, which moved the game. "People from" is the control for that.
+function leagueChangeAsked() {
+    var lgSel = document.getElementById('eLeagueId');
+    var prev = lgSel.dataset.cur || '0', next = lgSel.value || '0';
+    var guests = document.querySelectorAll('#eInvitedList li[data-iname]').length;
+    var nameOf = function (v) { var o = lgSel.querySelector('option[value="' + v + '"]'); return o ? o.textContent : ''; };
+    var esc = function (t) { var d = document.createElement('div'); d.textContent = t; return d.innerHTML; };
+    var go = function () { lgSel.dataset.cur = next; onLeagueChange(); };
+    if (prev === next) return;
+    if (!guests) { go(); return; }
+    if (!EDIT_MODE) {
+        go();
+        if (next !== '0') listNote('This event is now in ' + nameOf(next) + '. To pick people from another league and leave the event where it is, use People from.');
+        return;
+    }
+    var msg = next !== '0'
+        ? 'Moving this event to <strong>' + esc(nameOf(next)) + '</strong> does more than change who you can pick from:'
+          + '<ul style="margin:.5rem 0 .6rem 1.1rem;padding:0">'
+          + '<li>its members can see the event when Visibility is League members only</li>'
+          + '<li>its owner and managers can run the game</li>'
+          + '<li>guests who are not members are invited to join the league</li>'
+          + '<li>the game counts in its standings</li></ul>'
+          + 'To add people from another league and leave the event where it is, use <strong>People from</strong> above the list of names.'
+        : 'Taking this event out of <strong>' + esc(nameOf(prev)) + '</strong> means its owner and managers can no longer run the game, '
+          + 'its members no longer see it through the league, and it stops counting in the league\'s standings.';
+    pkConfirm(msg, { title: next !== '0' ? 'Move this event to another league?' : 'Take this event out of its league?',
+                     okLabel: next !== '0' ? 'Move it' : 'Take it out' }).then(function (yes) {
+        if (yes) { go(); return; }
+        lgSel.value = prev;
+        updateDirty();
+    });
+}
+
+// A line above the guest list saying what just happened to it. Goes away by itself.
+var _listNoteTimer = null;
+function listNote(text) {
+    var el = document.getElementById('eListNote');
+    if (!el) return;
+    el.textContent = text;
+    el.style.display = text ? '' : 'none';
+    if (text && typeof pkAnnounce === 'function') pkAnnounce(text);
+    clearTimeout(_listNoteTimer);
+    if (text) _listNoteTimer = setTimeout(function () { el.style.display = 'none'; }, 9000);
+}
+
+// ── + Add a group ─────────────────────────────────────────────────────────────
+// The menu is read when it opens, so a group made in another tab is there.
+function toggleAddGroupDD(e) {
+    if (e) e.stopPropagation();
+    var dd = document.getElementById('eAddGroupDD');
+    var open = !dd.classList.contains('open');
+    setDD('eAddGroupDD', open);
+    if (!open) return;
+    var panel = document.getElementById('eAddGroupPanel');
+    panel.innerHTML = '<div class="ag-note">Loading&hellip;</div>';
+    fetch('/groups_dl.php?action=list&all=1', { credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (j) { renderAddGroupMenu((j && j.ok) ? (j.groups || []) : []); })
+        .catch(function () { panel.innerHTML = '<div class="ag-note">Could not load your groups.</div>'; });
+}
+function renderAddGroupMenu(groups) {
+    var panel = document.getElementById('eAddGroupPanel');
+    panel.innerHTML = '';
+    var add = function (cls, text) { var d = document.createElement('div'); d.className = cls; d.textContent = text; panel.appendChild(d); return d; };
+    // Invite them with everyone, or hold them for a later wave: the same
+    // choice as the bar above the list, and it starts where that one stands.
+    if (WAVES_ON) {
+        var wl = document.createElement('label'); wl.className = 'ag-wave';
+        wl.appendChild(document.createTextNode('Invite '));
+        var ws = document.createElement('select'); ws.id = 'eAddGroupWave';
+        var wopt = function (v, t) { var o = document.createElement('option'); o.value = v; o.textContent = t; ws.appendChild(o); };
+        wopt('1', 'with everyone');
+        waveDividers().forEach(function (d) { wopt(d.dataset.wave, 'later, in wave ' + d.dataset.wave); });
+        if (nextWaveNumber()) wopt('new', 'later, in a new wave');
+        ws.value = String(ADD_TARGET);
+        wl.appendChild(ws); panel.appendChild(wl);
+    }
+    var item = function (label, count, url, what) {
+        var b = document.createElement('button');
+        b.type = 'button'; b.className = 'ag-item';
+        var n = document.createElement('span'); n.className = 'ag-name'; n.textContent = label; b.appendChild(n);
+        if (count !== null) { var c = document.createElement('span'); c.className = 'ag-n'; c.textContent = count + (count === 1 ? ' person' : ' people'); b.appendChild(c); }
+        b.addEventListener('click', function () { addPeopleFrom(url, what); });
+        panel.appendChild(b);
+    };
+    // A whole league: the event's own, and the one the picker is showing.
+    var lgSel = document.getElementById('eLeagueId'), leagues = [];
+    [eventLeagueId(), peopleFromId()].forEach(function (id) { if (id > 0 && leagues.indexOf(id) === -1) leagues.push(id); });
+    leagues.forEach(function (id) {
+        var opt = lgSel ? lgSel.querySelector('option[value="' + id + '"]') : null;
+        if (opt) item('All members of ' + opt.textContent, null, '/calendar_contacts_dl.php?league_id=' + id + '&members_only=1&member_of=' + id, opt.textContent);
+    });
+    var mine = groups.filter(function (g) { return g.scope !== 'league'; });
+    if (mine.length) add('ag-head', 'My groups');
+    mine.forEach(function (g) { item(g.name, g.count, '/calendar_contacts_dl.php?group_id=' + g.id + '&member_of=' + eventLeagueId(), g.name); });
+    var lastLeague = null;
+    groups.filter(function (g) { return g.scope === 'league'; }).forEach(function (g) {
+        if (g.league_id !== lastLeague) { add('ag-head', g.league_name || 'League'); lastLeague = g.league_id; }
+        item(g.name, g.count, '/calendar_contacts_dl.php?group_id=' + g.id + '&member_of=' + eventLeagueId(), g.name);
+    });
+    if (!groups.length) add('ag-note', 'No groups yet. A group is a set of people you add to a guest list in one go.');
+    var foot = add('ag-foot', '');
+    var a = document.createElement('a');
+    a.href = '/contacts.php?view=groups'; a.target = '_blank'; a.rel = 'noopener';
+    a.textContent = groups.length ? 'Manage groups' : 'Make a group';
+    foot.appendChild(a);
+    var first = panel.querySelector('.ag-item');
+    if (first) first.focus();
+}
+// Add the people a URL of calendar_contacts_dl.php answers with (one group, or
+// a league's members) to the guest list. Someone already on it is left alone.
+function addPeopleFrom(url, what) {
+    var wsel = document.getElementById('eAddGroupWave'), toWave = wsel ? wsel.value : String(ADD_TARGET);
+    setDD('eAddGroupDD', false);
+    fetch(url, { credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+            if (!j || !j.ok) { pkAlert('Could not load those people.'); return; }
+            var have = {};
+            document.querySelectorAll('#eInvitedList li[data-iname]').forEach(function (li) { have[li.dataset.iname.toLowerCase()] = true; });
+            var added = 0, already = 0, wave = 1, extra = '';
+            var fresh = (j.users || []).some(function (u) {
+                var nm = u.is_pending ? (u.display_name || u.username || '') : (u.username || '');
+                return nm && !have[nm.toLowerCase()];
+            });
+            // A new line is made only when there is somebody to put under it.
+            if (toWave === 'new') wave = fresh ? (ensureWave(0, '') || 1) : ADD_TARGET;
+            else {
+                wave = parseInt(toWave, 10) || 1;
+                if (wave > 1 && !hasWaveLine(wave)) wave = fresh ? (ensureWave(wave, '') || 1) : 1;
+            }
+            if (wave > 1) extra = wavesNeedFirstYes();
+            ADD_TARGET = wave;   // the menu's choice is the bar's choice
+            (j.users || []).forEach(function (u) {
+                var name = u.is_pending ? (u.display_name || u.username || '') : (u.username || '');
+                if (!name) return;
+                if (have[name.toLowerCase()]) { already++; return; }
+                inviteUser(name, u.phone || '', u.email || '', '', '', '', u.pref || '',
+                    u.is_account ? ('1' + (u.has_email ? 'e' : '') + (u.has_phone ? 'p' : '')) : '');
+                have[name.toLowerCase()] = true;
+                added++;
+            });
+            updateDividerLine();
+            var msg = added ? 'Added ' + added + ' from ' + what + (wave > 1 ? ' to wave ' + wave + '. They are not invited until you send that wave.' + extra : '.') : (already ? 'Everyone in ' + what + ' is already on the list.' : 'Nobody is in ' + what + ' yet.');
+            if (added && already) msg += ' ' + already + (already === 1 ? ' was' : ' were') + ' already on the list.';
+            listNote(msg);
+        })
+        .catch(function () { pkAlert('Request failed. Nobody was added.'); });
 }
 
 function onLeagueChange() {
@@ -2050,7 +2890,13 @@ function onLeagueChange() {
         // No league selected — fall back to invitees_only if the current selection requires a league
         if (visSel.value === 'league') visSel.value = 'invitees_only';
     }
-    // Scope the invite picker to the newly-selected league (or personal network when 0).
+    // The picker follows the event's league (or the personal network when 0).
+    // The host can then point it elsewhere with People from.
+    var pf = document.getElementById('ePeopleFrom');
+    if (pf) {
+        var want = hasLeague ? lgSel.value : '0';
+        if ([].some.call(pf.options, function (o) { return o.value === want; })) pf.value = want;
+    }
     if (typeof refreshUserList === 'function') refreshUserList();
     // Re-fetch remembered poker defaults scoped to the new league (new events only).
     if (_isNewEventOpen) loadPokerDefaultsIntoEditor();
@@ -2144,6 +2990,7 @@ function regenWalkinFromEdit() {
     document.getElementById('eRsvpDeadline').value  = (ev && ev.rsvp_deadline_hours) ? String(ev.rsvp_deadline_hours) : '';
     document.getElementById('eWaitlistEnabled').checked = ev ? !!(parseInt(ev.waitlist_enabled) || ev.waitlist_enabled === null) : false;
     document.getElementById('eMaxGuests').value = (ev && ev.max_guests) ? ev.max_guests : '';
+    document.getElementById('eSeatMode').value = (ev && ev.seat_mode === 'first_yes') ? 'first_yes' : 'list';
     togglePokerFields();
 
     // Reminder config: on for new events; for edits, respect the stored toggle.
@@ -2168,6 +3015,7 @@ function regenWalkinFromEdit() {
     var visSel = document.getElementById('eVisibility');
     if (lgSel && visSel) {
         lgSel.value  = (ev && ev.league_id)  ? String(ev.league_id)  : '0';
+        lgSel.dataset.cur = lgSel.value || '0';   // what leagueChangeAsked() compares a change against
         visSel.value = (ev && ev.visibility) ? ev.visibility         : 'invitees_only';
         onLeagueChange();
         if (ev && ev.visibility) visSel.value = ev.visibility;
@@ -2191,12 +3039,19 @@ function regenWalkinFromEdit() {
     // Build panes: invited list from server rows, all-users list (admin preload or async).
     buildAllUsersList();
     document.getElementById('eInvitedList').innerHTML = '';
+    // A line for every wave that is still to go out and has people or a time.
+    var waveNeeded = {};
+    EVENT_INVITES.forEach(function (inv) { if (inv.approval_status === 'held' && +inv.wave > 1) waveNeeded[+inv.wave] = true; });
+    Object.keys(WAVE_TIMES).forEach(function (w) { waveNeeded[+w] = true; });
+    Object.keys(waveNeeded).map(Number).sort(function (a, b) { return a - b; }).forEach(function (w) { ensureWave(w, WAVE_TIMES[w] || ''); });
     EVENT_INVITES.forEach(function(inv) {
         inviteUser(inv.username, inv.phone || '', inv.email || '', inv.rsvp || '', inv.event_role || 'invitee', inv.approval_status || 'approved', inv.pref || '',
-            +inv.acct ? ('1' + (+inv.acct_email ? 'e' : '') + (+inv.acct_phone ? 'p' : '')) : '', +inv.stop ? '1' : '');
+            +inv.acct ? ('1' + (+inv.acct_email ? 'e' : '') + (+inv.acct_phone ? 'p' : '')) : '', +inv.stop ? '1' : '',
+            { wave: +inv.wave || 1, lock: !+inv.can_hold });
     });
     syncInviteState();
     filterAllUsers('');
+    setSeatMode(seatMode(), true);   // paints the control, the hints and the list for the stored mode
     updateDividerLine();
     markSaved();   // the baseline the unsaved-changes guard compares against
     // Fetch the scoped contact list for the current league selection.

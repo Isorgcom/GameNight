@@ -77,6 +77,27 @@ function pause_drain_on_rate_limit(): void {
  *                                      reminders and RSVP links); NULL means no account,
  *                                      reached through the invite row's contact details.
  */
+/**
+ * Notices to the people running an event. Nobody running one is held for a
+ * later wave, so these are never held back (see event_guest_is_held()).
+ */
+const HOST_NOTICE_TYPES = ['rsvp_to_creator', 'wave_notice', 'sms_optout', 'sms_reply'];
+
+/**
+ * Is this person on the event's list only as a guest held for a later wave of
+ * invitations? Such a guest is told nothing about the event: not queued for,
+ * not sent to. Matched by account when there is one, else by the name on the
+ * list.
+ */
+function event_guest_is_held(PDO $db, int $event_id, ?int $user_id, string $username): bool {
+    if ($event_id <= 0) return false;
+    $q = $db->prepare("SELECT 1 FROM event_invites
+                       WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'held'
+                         AND ((user_id IS NOT NULL AND user_id = ?) OR LOWER(username) = LOWER(?)) LIMIT 1");
+    $q->execute([$event_id, (int)($user_id ?? 0), $username]);
+    return (bool)db_val($q);
+}
+
 function queue_event_notification(
     PDO $db,
     int $event_id,
@@ -98,17 +119,23 @@ function queue_event_notification(
         $user_id = ($linked !== false && $linked !== null) ? (int)$linked : null;
     }
 
+    // Nothing is queued for a guest held for a later wave. The sender checks
+    // again (for a row queued before the guest was held), but it cannot be
+    // left to the sender alone: a removal or a deleted event takes the
+    // guest's row away before the queue drains, and the notice would go out.
+    if (!in_array($notify_type, HOST_NOTICE_TYPES, true) && event_guest_is_held($db, $event_id, $user_id, $username)) return;
+
     // Per-recipient daily cap (circuit breaker against accidental storms).
     // Reminders are exempt because they're pre-scheduled with their own dedup.
     // rsvp_to_creator is exempt too: its volume is naturally bounded by the
     // invitee count, and capping it would silently drop legitimate RSVP replies
     // to an owner/manager mid-event.
-    if (!in_array($notify_type, ['reminder', 'rsvp_to_creator', 'event_message', 'event_poll'], true)) {
+    if (!in_array($notify_type, ['reminder', 'rsvp_to_creator', 'wave_notice', 'event_message', 'event_poll'], true)) {
         $cap = defined('MAX_NOTIFICATIONS_PER_DAY') ? MAX_NOTIFICATIONS_PER_DAY : 20;
         $c = $db->prepare(
             "SELECT COUNT(*) FROM pending_notifications
              WHERE " . ($user_id !== null ? "user_id = ?" : "user_id IS NULL AND LOWER(username) = LOWER(?)") . "
-               AND notify_type NOT IN ('reminder', 'rsvp_to_creator', 'event_message', 'event_poll')
+               AND notify_type NOT IN ('reminder', 'rsvp_to_creator', 'wave_notice', 'event_message', 'event_poll')
                AND created_at >= datetime('now', '-1 day')"
         );
         $c->execute([$user_id !== null ? $user_id : $username]);
@@ -138,27 +165,12 @@ function queue_event_notification(
 }
 
 /**
- * Queue an "<responder> replied YES/NO/MAYBE" notification to everyone who
- * manages the event: the event owner (events.created_by) AND every per-event
- * manager (event_invites.event_role = 'manager'). The responder is never
- * notified about their own reply. Callers should only invoke this when the
- * RSVP actually changed. Shared by all RSVP write paths (rsvp.php, calendar.php,
- * sms_webhook.php, wa_webhook.php) so the recipient logic stays in one place.
+ * The people a notice about an event's guests goes to: the creator and every
+ * manager row, deduped by account id. A manager row with no account is kept
+ * by name and reached through its own contact details. Each queue row is
+ * addressed to the id, never the name. Keyed 'u<id>' or 'n<lowercase name>'.
  */
-function queue_rsvp_reply_notifications(
-    PDO $db,
-    int $event_id,
-    ?string $occurrence_date,
-    string $responder_username,
-    string $responder_display,
-    string $rsvp,
-    ?string $via = null
-): void {
-    if ($event_id <= 0 || $rsvp === '') return;
-
-    // Recipients: the creator and every manager row, deduped by account id. A
-    // manager row with no account is kept by name and reached through its own
-    // contact details. Each queue row is addressed to the id, never the name.
+function event_host_recipients(PDO $db, int $event_id): array {
     $recips = [];
     $c = $db->prepare('SELECT u.id, u.username FROM events e JOIN users u ON u.id = e.created_by WHERE e.id = ?');
     $c->execute([$event_id]);
@@ -171,6 +183,49 @@ function queue_rsvp_reply_notifications(
         $mid = $mu['user_id'] !== null ? (int)$mu['user_id'] : null;
         $recips[$mid !== null ? 'u' . $mid : 'n' . strtolower((string)$mu['username'])] = ['id' => $mid, 'username' => (string)$mu['username']];
     }
+    return $recips;
+}
+
+/**
+ * Tell the people who run an event what a wave's timer did. $payload:
+ * ['kind' => 'sent', 'wave', 'count', 'open' (seats still open, null for no
+ * limit)] or ['kind' => 'skipped', 'wave', 'count', 'reason' ('full' |
+ * 'first_not_sent' | 'started')]. Not used when a host sends a wave by hand:
+ * they are looking at the result.
+ */
+function queue_wave_notice(PDO $db, int $event_id, array $payload): void {
+    if ($event_id <= 0) return;
+    foreach (event_host_recipients($db, $event_id) as $u) {
+        queue_event_notification($db, $event_id, $u['username'], 'wave_notice', null, $payload, null, $u['id']);
+    }
+}
+
+/**
+ * Queue an "<responder> replied YES/NO/MAYBE" notification to everyone who
+ * manages the event: the event owner (events.created_by) AND every per-event
+ * manager (event_invites.event_role = 'manager'). The responder is never
+ * notified about their own reply. Callers should only invoke this when the
+ * RSVP actually changed. Shared by all RSVP write paths (rsvp.php, calendar.php,
+ * sms_webhook.php, wa_webhook.php) so the recipient logic stays in one place.
+ *
+ * $via says how the answer came about when that changes the wording: 'share'
+ * (joined from the invite link), 'waitlist' (a Yes after the event filled;
+ * $extra['place'] is their number in line) or 'seat' (a waiting guest who got
+ * a seat that opened). $extra is merged into the payload.
+ */
+function queue_rsvp_reply_notifications(
+    PDO $db,
+    int $event_id,
+    ?string $occurrence_date,
+    string $responder_username,
+    string $responder_display,
+    string $rsvp,
+    ?string $via = null,
+    array $extra = []
+): void {
+    if ($event_id <= 0 || $rsvp === '') return;
+
+    $recips = event_host_recipients($db, $event_id);
 
     // Never notify the responder about their own reply.
     foreach ($recips as $k => $r) {
@@ -182,7 +237,7 @@ function queue_rsvp_reply_notifications(
             'rsvp'               => $rsvp,
             'responder_username' => $responder_username,
             'responder_display'  => $responder_display,
-        ] + ($via !== null ? ['via' => $via] : []), null, $u['id']);
+        ] + ($via !== null ? ['via' => $via] : []) + array_filter($extra, fn($v) => $v !== null), null, $u['id']);
     }
 }
 
@@ -387,7 +442,7 @@ function queue_recipient_declined(PDO $db, int $event_id, ?int $user_id, string 
 /**
  * Drop the unsent queue rows of people no longer on an event's list: reminders
  * for anyone who is not an approved guest, invitations and RSVP nudges for
- * anyone not on the list at all. Called after every path that removes or
+ * anyone not on the list at all or held for a later wave. Called after every path that removes or
  * denies a guest, so the host's queue (and the delivery view) only holds
  * messages to people who are still invited. Returns the rows removed.
  */
@@ -403,7 +458,7 @@ function purge_queue_for_dropped_guests(PDO $db, int $event_id): int {
                 (pn.notify_type = 'reminder'
                  AND NOT EXISTS (SELECT 1 FROM event_invites ei WHERE $match AND ei.approval_status = 'approved'))
              OR (pn.notify_type IN ('invite', 'rsvp_nudge')
-                 AND NOT EXISTS (SELECT 1 FROM event_invites ei WHERE $match))))"
+                 AND NOT EXISTS (SELECT 1 FROM event_invites ei WHERE $match AND ei.approval_status <> 'held'))))"
     );
     $st->execute([$event_id]);
     return $st->rowCount();
@@ -450,7 +505,8 @@ function cancel_event_with_notifications(PDO $db, int $event_id, int $actor_id, 
     $tz = new DateTimeZone(get_setting('timezone', 'UTC'));
     $today = (new DateTime('now', $tz))->format('Y-m-d');
     if ($notify && empty($evt['cancelled_at']) && (string)$evt['start_date'] >= $today) {
-        $invStmt = $db->prepare("SELECT username, user_id FROM event_invites WHERE event_id=? AND occurrence_date IS NULL");
+        // (Not a guest held for a later wave: they were never told there was one.)
+        $invStmt = $db->prepare("SELECT username, user_id FROM event_invites WHERE event_id=? AND occurrence_date IS NULL AND COALESCE(approval_status, 'approved') <> 'held'");
         $invStmt->execute([$event_id]);
         foreach ($invStmt->fetchAll() as $inv) {
             queue_event_notification($db, $event_id, $inv['username'], 'cancel_event', null, [
@@ -518,9 +574,10 @@ function cancel_event_keep(PDO $db, int $event_id, int $actor_id): ?array {
        ->execute([$actor_id ?: null, $event_id]);
 
     // Everyone on the list hears, whatever they answered: a "no" is told too,
-    // so nobody is left wondering, as the old delete did.
+    // so nobody is left wondering, as the old delete did. A guest held for a
+    // later wave is not on it yet: they were never told there was an event.
     $notified = 0;
-    $invStmt = $db->prepare("SELECT username, user_id FROM event_invites WHERE event_id=? AND occurrence_date IS NULL");
+    $invStmt = $db->prepare("SELECT username, user_id FROM event_invites WHERE event_id=? AND occurrence_date IS NULL AND COALESCE(approval_status, 'approved') <> 'held'");
     $invStmt->execute([$event_id]);
     foreach ($invStmt->fetchAll() as $inv) {
         queue_event_notification($db, $event_id, $inv['username'], 'cancel_event', null, [
@@ -546,6 +603,12 @@ function cancel_event_keep(PDO $db, int $event_id, int $actor_id): ?array {
  * ['seat_info' => ' Table X, Seat Y.'] (empty string when not a poker event).
  */
 function approve_event_invitee(PDO $db, int $event_id, string $target, int $actor_id): array {
+    // A guest held for a later wave is not waiting for approval: they are
+    // invited by sending their wave (or moved up in the editor). Nothing is
+    // changed and nobody is told; 'held' lets the caller say why.
+    $hq = $db->prepare("SELECT 1 FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL AND approval_status = 'held'");
+    $hq->execute([$event_id, $target]);
+    if (db_val($hq)) return ['seat_info' => '', 'held' => true];
     $db->prepare("UPDATE event_invites SET approval_status='approved' WHERE event_id=? AND LOWER(username)=LOWER(?)")
        ->execute([$event_id, $target]);
     db_log_activity($actor_id, "approve_invite for $target on event id: $event_id");
@@ -601,7 +664,7 @@ function _notify_category(string $type): string {
         'event_comment'                                              => 'comments',
         'waitlist_promoted', 'rsvp_deadline_demoted', 'poker_approved', 'joined_event' => 'status',
         'event_message', 'event_poll', 'sms_reply'                   => 'messages',
-        'rsvp_to_creator', 'sms_optout'                              => 'rsvp_replies',
+        'rsvp_to_creator', 'sms_optout', 'wave_notice'               => 'rsvp_replies',
         'dm'                                                         => 'dms',
         'ticket_reply', 'ticket_admin'                               => 'tickets',
         'security_alert'                                             => 'security',
@@ -736,6 +799,27 @@ function _rsvp_buttons_html(string $site_url, string $rsvp_token, bool $allowMay
         . '</p>';
 }
 
+
+/**
+ * The line an invitation or an RSVP nudge carries when the event seats the
+ * first to say yes: "9 seats, first to say yes." in the invitation, and how
+ * many are left ("3 of 9 seats left. Seats go to the first to say yes.") in a
+ * nudge. Empty in list order and when the event has no limit.
+ */
+function _first_yes_seat_line(PDO $db, int $event_id, array $event, bool $left): string {
+    $cap = event_capacity($db, $event_id);
+    if (($cap['mode'] ?? 'list') !== 'first_yes' || (int)($cap['capacity'] ?? 0) <= 0) return '';
+    $poker = (int)($event['is_poker'] ?? 0) === 1;
+    if ($left) {
+        $lbl = event_seats_label($cap, $poker);
+        if (!$lbl) return '';
+        return $lbl['full'] ? ($lbl['hint'] !== '' ? "It's full. " . $lbl['hint'] : "It's full.")
+                            : $lbl['text'] . '. ' . $lbl['hint'];
+    }
+    $n = (int)$cap['capacity'];
+    return $n . ($poker ? ' seat' : ' spot') . ($n !== 1 ? 's' : '') . ', first to say yes.';
+}
+
 /**
  * The matching plain-text block for SMS bodies: reply instructions plus one
  * view link. (Three per-answer links made invite texts long and spammy -
@@ -784,6 +868,10 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
         // row id so retries of THIS row still dedup, but distinct RSVPs (different
         // responders / later changes) are never collapsed into one.
         $type_tag = 'rsvp_to_creator_' . $row_id;
+    } elseif ($type === 'wave_notice') {
+        // One per wave per thing that happened to it; a wave passed over
+        // twice (the host set a new time) is two notices.
+        $type_tag = 'wave_notice_' . $row_id;
     } elseif ($type === 'event_message') {
         // Each host message send is distinct; discriminate per queued row so a
         // host can send multiple notes over time without them deduping together.
@@ -823,7 +911,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
         if (queue_recipient_declined($db, $event_id, $row_uid0, $username, $row['occurrence_date'] ?? null)) return true;
     }
 
-    $evStmt = $db->prepare('SELECT id, title, description, location, venue_name, start_date, end_date, start_time, end_time, created_by, cancelled_at, invite_design FROM events WHERE id = ?');
+    $evStmt = $db->prepare('SELECT id, title, description, location, venue_name, start_date, end_date, start_time, end_time, created_by, cancelled_at, invite_design, is_poker FROM events WHERE id = ?');
     $evStmt->execute([$event_id]);
     $event = $evStmt->fetch();
     $evStmt->closeCursor();
@@ -832,6 +920,13 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
     // nudges and the rest queued before or after are dropped here.
     if ($event && !empty($event['cancelled_at'])
         && !in_array($type, ['cancel_event', 'event_message', 'event_comment', 'rsvp_to_creator'], true)) {
+        return true;
+    }
+    // A guest held for a later wave of invitations is sent nothing about the
+    // event, whoever queued it and whenever. Every send passes through here,
+    // so this is the one place that rule cannot be missed.
+    if (!in_array($type, HOST_NOTICE_TYPES, true)
+        && event_guest_is_held($db, $event_id, isset($row['user_id']) && $row['user_id'] !== null ? (int)$row['user_id'] : null, $username)) {
         return true;
     }
     // For types like cancel_event where the event may already be deleted,
@@ -967,12 +1062,16 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             $allowMaybe = get_setting('allow_maybe_rsvp', '1') === '1';
 
             $subject = "You're invited: " . $title . ' (' . $when . ')';
+            // First to say yes: being invited holds no seat, so the
+            // invitation says how many there are and how they are given.
+            $seatLine = _first_yes_seat_line($db, $event_id, $event, false);
+            $seatSms  = $seatLine !== '' ? ' ' . $seatLine : '';
             $rsvpButtons = '';
             if ($rsvp_token !== '') {
-                $smsBody = "You've been invited to \"$title\" on $when.$locSms " . _rsvp_links_sms($site_url, $rsvp_token, $allowMaybe);
+                $smsBody = "You've been invited to \"$title\" on $when.$locSms$seatSms " . _rsvp_links_sms($site_url, $rsvp_token, $allowMaybe);
                 $rsvpButtons = '<p style="margin-top:1.5rem">RSVP now:</p>' . _rsvp_buttons_html($site_url, $rsvp_token, $allowMaybe);
             } else {
-                $smsBody = "You've been invited to \"$title\" on $when.$locSms Reply YES, NO, or MAYBE to RSVP. View: $url";
+                $smsBody = "You've been invited to \"$title\" on $when.$locSms$seatSms Reply YES, NO, or MAYBE to RSVP. View: $url";
             }
             $desc = $event['description'] ?? '';
             // The token-based public page lets invitees view details + RSVP without logging in.
@@ -987,6 +1086,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
                       . '<p>Hi ' . htmlspecialchars($user['username']) . ',</p>'
                       . '<p>You have been invited to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($when) . '.</p>'
                       . $locHtml
+                      . ($seatLine !== '' ? '<p><strong>' . htmlspecialchars($seatLine) . '</strong></p>' : '')
                       . ($desc ? '<p>' . nl2br(htmlspecialchars($desc)) . '</p>' : '')
                       . $rsvpButtons
                       . '<p style="margin-top:1rem"><a href="' . htmlspecialchars($event_link) . '" style="display:inline-block;padding:.5rem 1.5rem;border-radius:6px;text-decoration:none;font-weight:600;background:' . $look['accent'] . ';color:#fff">Event Details</a></p>';
@@ -1005,17 +1105,21 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             $allowMaybe = get_setting('allow_maybe_rsvp', '1') === '1';
 
             $subject = 'Still deciding? ' . $title . ' (' . $when . ')';
+            // First to say yes: how many seats are left is the reason to answer.
+            $seatLine = _first_yes_seat_line($db, $event_id, $event, true);
+            $seatSms  = $seatLine !== '' ? ' ' . $seatLine : '';
             $rsvpButtons = '';
             if ($rsvp_token !== '') {
-                $smsBody = "Friendly reminder: you haven't RSVPed for \"$title\" on $when.$locSms " . _rsvp_links_sms($site_url, $rsvp_token, $allowMaybe);
+                $smsBody = "Friendly reminder: you haven't RSVPed for \"$title\" on $when.$locSms$seatSms " . _rsvp_links_sms($site_url, $rsvp_token, $allowMaybe);
                 $rsvpButtons = _rsvp_buttons_html($site_url, $rsvp_token, $allowMaybe);
             } else {
-                $smsBody = "Friendly reminder: you haven't RSVPed for \"$title\" on $when.$locSms Reply YES, NO, or MAYBE. View: $url";
+                $smsBody = "Friendly reminder: you haven't RSVPed for \"$title\" on $when.$locSms$seatSms Reply YES, NO, or MAYBE. View: $url";
             }
             $htmlBody = '<p>Hi ' . htmlspecialchars($user['username']) . ',</p>'
                       . '<p>Just a friendly nudge &mdash; the host is still waiting on your RSVP for <strong>'
                       . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($when) . '.</p>'
                       . $locHtml
+                      . ($seatLine !== '' ? '<p><strong>' . htmlspecialchars($seatLine) . '</strong></p>' : '')
                       . $rsvpButtons;
             break;
 
@@ -1098,9 +1202,64 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
                 $htmlBody = '<p><strong>' . htmlspecialchars($responder) . '</strong> joined <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . ' from your invite link.</p>';
                 break;
             }
+            if (($payload['via'] ?? '') === 'seat') {
+                // First to say yes: a waiting guest took a seat that opened.
+                $subject = "$responder got the open seat at \"$title\"";
+                $smsBody = "$responder was next on the waiting list and now has a seat at \"$title\" on $start.";
+                $htmlBody = '<p><strong>' . htmlspecialchars($responder) . '</strong> was next on the waiting list and now has a seat at <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . '.</p>'
+                          . '<p><a href="' . htmlspecialchars($url) . '">View event</a></p>';
+                break;
+            }
+            if (($payload['via'] ?? '') === 'waitlist') {
+                // A Yes after the last seat: coming if a seat opens.
+                $n    = (int)($payload['place'] ?? 0);
+                $line = $n > 0 ? "number $n on the waiting list" : 'on the waiting list';
+                $subject = "$responder replied YES to \"$title\" (waiting list)";
+                $smsBody = "$responder replied YES to \"$title\" on $start. It is full, so they are $line.";
+                $htmlBody = '<p><strong>' . htmlspecialchars($responder) . '</strong> replied <strong>YES</strong> to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . '.</p>'
+                          . '<p>It is full, so they are ' . htmlspecialchars($line) . '.</p>'
+                          . '<p><a href="' . htmlspecialchars($url) . '">View event</a></p>';
+                break;
+            }
             $subject = "$responder replied $rsvp to \"$title\"";
             $smsBody = "$responder replied $rsvp to \"$title\" on $start.";
             $htmlBody = '<p><strong>' . htmlspecialchars($responder) . '</strong> replied <strong>' . htmlspecialchars($rsvp) . '</strong> to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . '.</p>';
+            break;
+
+        case 'wave_notice':
+            // What a wave's timer did, for the people running the event.
+            $wv    = (int)($payload['wave'] ?? 0);
+            $cnt   = (int)($payload['count'] ?? 0);
+            $ppl   = $cnt . ' guest' . ($cnt !== 1 ? 's' : '');
+            $thing = (int)($event['is_poker'] ?? 0) === 1 ? 'game' : 'event';
+            if (($payload['kind'] ?? '') === 'sent') {
+                $open = $payload['open'] ?? null;
+                $openLine = $open === null ? '' : ((int)$open === 1 ? ' 1 seat is open.' : ' ' . (int)$open . ' seats are open.');
+                $subject  = "Wave $wv of \"$title\" went out to $ppl";
+                $smsBody  = "Wave $wv of the invitations to \"$title\" on $start went out to $ppl." . $openLine;
+                $htmlBody = '<p>Wave ' . $wv . ' of the invitations to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start)
+                          . ' went out to ' . $ppl . '.' . htmlspecialchars($openLine) . '</p>'
+                          . '<p><a href="' . htmlspecialchars($url) . '">View event</a></p>';
+                break;
+            }
+            $why = match ((string)($payload['reason'] ?? '')) {
+                'full'           => "every seat is taken",
+                'first_not_sent' => "the first invitations have not been sent yet",
+                'started'        => "the $thing has already started",
+                default          => "it could not go out",
+            };
+            $short = match ((string)($payload['reason'] ?? '')) {
+                'full'           => "the $thing is full",
+                'first_not_sent' => 'the first invitations are not out',
+                'started'        => "the $thing has started",
+                default          => 'see the event page',
+            };
+            $subject  = "Wave $wv of \"$title\" was not sent: $short";
+            $smsBody  = "Wave $wv of the invitations to \"$title\" on $start was due to go out, but $why, so its $ppl " . ($cnt !== 1 ? 'were' : 'was') . " not invited. You can send it yourself from the event page.";
+            $htmlBody = '<p>Wave ' . $wv . ' of the invitations to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start)
+                      . ' was due to go out, but ' . htmlspecialchars($why) . ', so its ' . $ppl . ' ' . ($cnt !== 1 ? 'were' : 'was') . ' not invited.</p>'
+                      . '<p>You can send it yourself from the event page.</p>'
+                      . '<p><a href="' . htmlspecialchars($url) . '">View event</a></p>';
             break;
 
         case 'event_message':

@@ -24,7 +24,8 @@ $event_link = get_site_url();
 if ($token !== '') {
     // Possessing the unguessable rsvp_token authorizes the invitee (same trust
     // model as event.php); serve the ICS without a login.
-    $st = $db->prepare('SELECT e.* FROM event_invites ei JOIN events e ON e.id = ei.event_id WHERE ei.rsvp_token = ?');
+    // (Not the link of a guest held for a later wave: they are not invited yet.)
+    $st = $db->prepare("SELECT e.* FROM event_invites ei JOIN events e ON e.id = ei.event_id WHERE ei.rsvp_token = ? AND COALESCE(ei.approval_status, 'approved') <> 'held'");
     $st->execute([$token]);
     $event = $st->fetch();
     $st->closeCursor();
