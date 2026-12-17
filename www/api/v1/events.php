@@ -1037,7 +1037,10 @@ function handle_events_invites_post(): void {
         }
 
         // Recompute waitlist for poker events. Anyone past capacity becomes waitlisted.
-        if ((int)$evt['is_poker'] === 1 && (int)$evt['waitlist_enabled'] === 1 && !empty($added)) {
+        // List order only: in first-to-say-yes seating a guest who has not
+        // answered holds no seat, so nobody is cut by position.
+        if ((int)$evt['is_poker'] === 1 && (int)$evt['waitlist_enabled'] === 1 && !empty($added)
+            && event_capacity($db, $event_id)['mode'] === 'list') {
             $sess = $db->prepare('SELECT num_tables, seats_per_table FROM poker_sessions WHERE event_id = ?');
             $sess->execute([$event_id]);
             $row = $sess->fetch();
@@ -1046,7 +1049,7 @@ function handle_events_invites_post(): void {
                 $cap = (int)$row['num_tables'] * (int)$row['seats_per_table'];
                 $db->prepare(
                     "UPDATE event_invites SET approval_status = 'waitlisted'
-                     WHERE event_id = ? AND occurrence_date IS NULL AND sort_order > ?"
+                     WHERE event_id = ? AND occurrence_date IS NULL AND sort_order > ? AND approval_status = 'approved'"
                 )->execute([$event_id, $cap]);
             }
         }
@@ -1187,8 +1190,9 @@ function handle_events_invites_get(): void {
         "SELECT ei.user_id, ei.username, ei.rsvp, ei.approval_status, ei.event_role
            FROM event_invites ei
           WHERE ei.event_id = ? AND ei.occurrence_date IS NULL
+            AND COALESCE(ei.approval_status, 'approved') <> 'held'
           ORDER BY COALESCE(ei.sort_order, 999999), ei.username"
-    );
+    );   // not a guest held for a later wave: whoever reads this may publish it
     $stmt->execute([$event_id]);
 
     $invitees = [];
@@ -1264,8 +1268,9 @@ function handle_events_invites_delete(): void {
     // belongs to someone else, and a missing row collapses to invitee_not_found.
     $chk = $db->prepare(
         "SELECT username FROM event_invites
-          WHERE event_id = ? AND user_id = ? AND occurrence_date IS NULL"
-    );
+          WHERE event_id = ? AND user_id = ? AND occurrence_date IS NULL
+            AND COALESCE(approval_status, 'approved') <> 'held'"
+    );   // (a guest held for a later wave is not part of this API: v1 knows nothing of waves)
     $chk->execute([$event_id, $user_id]);
     $username = (string)($chk->fetchColumn() ?: '');
     $chk->closeCursor();
@@ -1305,6 +1310,8 @@ function handle_events_invites_delete(): void {
         );
         $del->execute([$event_id, $user_id, $today]);
         purge_queue_for_dropped_guests($db, $event_id);
+        // First to say yes: the seat they held goes to the next in line.
+        event_seat_freed($db, $event_id);
 
         $db->commit();
     } catch (Throwable $e) {
@@ -1375,8 +1382,9 @@ function handle_events_invites_patch(): void {
     // Fetch current base-row values to compute the diff. The row is the
     // account's own (event_invites.user_id), never one found by name.
     $invStmt = $db->prepare(
-        "SELECT rsvp, event_role FROM event_invites
-          WHERE event_id = ? AND user_id = ? AND occurrence_date IS NULL"
+        "SELECT id, rsvp, event_role FROM event_invites
+          WHERE event_id = ? AND user_id = ? AND occurrence_date IS NULL
+            AND COALESCE(approval_status, 'approved') <> 'held'"
     );
     $invStmt->execute([$event_id, $user_id]);
     $current = $invStmt->fetch();
@@ -1435,40 +1443,16 @@ function handle_events_invites_patch(): void {
     try {
         $db->exec('BEGIN IMMEDIATE');
 
-        $sets = [];
-        $args = [];
-        foreach ($updates as $col => $val) { $sets[] = "$col = ?"; $args[] = $val; }
-        $args[] = $event_id;
-        $args[] = $user_id;
-        $db->prepare(
-            'UPDATE event_invites SET ' . implode(', ', $sets) .
-            ' WHERE event_id = ? AND user_id = ? AND occurrence_date IS NULL'
-        )->execute($args);
-
-        // RSVP=no may free a poker capacity slot. Snapshot approved-count
-        // before/after so we can report waitlist promotions.
-        if (array_key_exists('rsvp', $updates) && $updates['rsvp'] === 'no') {
-            $beforeStmt = $db->prepare(
-                "SELECT COUNT(*) FROM event_invites
-                  WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'approved'"
-            );
-            $beforeStmt->execute([$event_id]);
-            $approved_before = (int)$beforeStmt->fetchColumn();
-            $beforeStmt->closeCursor();
-
-            maybe_promote_waitlisted($db, $event_id);
-
-            $afterStmt = $db->prepare(
-                "SELECT COUNT(*) FROM event_invites
-                  WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'approved'"
-            );
-            $afterStmt->execute([$event_id]);
-            $approved_after = (int)$afterStmt->fetchColumn();
-            $afterStmt->closeCursor();
-            // Approved goes UP by 1 for each promotion (waitlisted→approved).
-            // The "no" RSVP itself doesn't change approval_status (still approved
-            // but rsvp='no'), so the delta cleanly reflects promotions only.
-            $promoted_from_waitlist = max(0, $approved_after - $approved_before);
+        // event_rsvp_record() is the one place an answer is written: it
+        // stores it, decides the seat and moves the waiting list up. The key
+        // acts for the host, so the answer is never put on the waiting list.
+        if (array_key_exists('rsvp', $updates)) {
+            $rsvpRes = event_rsvp_record($db, (int)$current['id'], $updates['rsvp'], ['host' => true]);
+            $promoted_from_waitlist = count($rsvpRes['promoted']);
+        }
+        if (isset($updates['event_role'])) {
+            $db->prepare('UPDATE event_invites SET event_role = ? WHERE id = ?')
+               ->execute([$updates['event_role'], (int)$current['id']]);
         }
 
         $db->commit();

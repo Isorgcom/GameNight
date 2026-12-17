@@ -91,15 +91,20 @@ function sms_conv_candidate_events(PDO $db, string $digits, ?array $user): array
     $eventIds = [];
     $username = null;
     if ($user) {
-        $q = $db->prepare('SELECT DISTINCT ei.event_id FROM event_invites ei
+        // (Not an event the guest is only held for: they have not been
+        // invited, and a text of theirs is not about a game they have not
+        // heard of.)
+        $q = $db->prepare("SELECT DISTINCT ei.event_id FROM event_invites ei
                            JOIN events e ON e.id = ei.event_id
-                           WHERE ei.user_id = ? AND e.start_date >= ?');
+                           WHERE ei.user_id = ? AND e.start_date >= ?
+                             AND COALESCE(ei.approval_status, 'approved') <> 'held'");
         $q->execute([(int)$user['id'], $today]);
         $eventIds = $q->fetchAll(PDO::FETCH_COLUMN);
     } elseif ($digits !== '') {
         $q = $db->prepare("SELECT ei.event_id, ei.username, ei.phone FROM event_invites ei
                            JOIN events e ON e.id = ei.event_id
-                           WHERE ei.phone IS NOT NULL AND ei.phone != '' AND e.start_date >= ?");
+                           WHERE ei.phone IS NOT NULL AND ei.phone != '' AND e.start_date >= ?
+                             AND COALESCE(ei.approval_status, 'approved') <> 'held'");
         $q->execute([$today]);
         foreach ($q->fetchAll() as $inv) {
             if (sms_conv_digits((string)$inv['phone']) === $digits) {
@@ -333,7 +338,9 @@ function sms_guest_rsvp(PDO $db, string $digits, string $body): ?string {
                        FROM event_invites ei JOIN events e ON e.id = ei.event_id
                        LEFT JOIN users u ON u.id = ei.user_id
                        WHERE COALESCE(NULLIF(ei.phone, ''), u.phone, '') != '' AND e.start_date >= ?
-                         AND ei.approval_status = 'approved' AND ei.occurrence_date IS NULL
+                         AND (ei.approval_status = 'approved'
+                              OR (ei.approval_status = 'waitlisted' AND e.seat_mode = 'first_yes'))
+                         AND ei.occurrence_date IS NULL AND e.cancelled_at IS NULL
                        ORDER BY e.start_date ASC, e.id ASC");
     $q->execute([_sms_conv_today()]);
     $inv = null;
@@ -342,12 +349,12 @@ function sms_guest_rsvp(PDO $db, string $digits, string $body): ?string {
     }
     if (!$inv) return null;
 
-    $db->prepare('UPDATE event_invites SET rsvp = ? WHERE id = ?')->execute([$rsvp, (int)$inv['id']]);
-    if ($rsvp === 'no') maybe_promote_waitlisted($db, (int)$inv['event_id']);
-    require_once __DIR__ . '/_notifications.php';
-    queue_rsvp_reply_notifications($db, (int)$inv['event_id'], null,
-                                   (string)$inv['username'], (string)$inv['username'], $rsvp);
-    return 'Got it! Your RSVP for "' . $inv['title'] . '" on ' . $inv['start_date'] . ' is now: ' . ucfirst($rsvp) . '.';
+    // event_rsvp_record() (through the shared text helper) stores the answer,
+    // decides the seat and tells the hosts; the reply says where it left them.
+    $tr = event_rsvp_by_text($db, ['invite_id' => (int)$inv['id'], 'event_id' => (int)$inv['event_id'],
+                                   'title' => (string)$inv['title'], 'start_date' => (string)$inv['start_date']],
+                             $rsvp, null, (string)$inv['username'], $digits, 'SMS');
+    return $tr['reply'];
 }
 
 /**

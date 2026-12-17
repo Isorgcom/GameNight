@@ -467,7 +467,9 @@ if ($action === 'init_session') {
 
     // Import all invitees with their RSVP status. The account is the invite's
     // own user_id (set by the host at write time), never a name match.
-    $invites = $db->prepare("SELECT ei.username, ei.rsvp, ei.user_id FROM event_invites ei WHERE ei.event_id = ? GROUP BY LOWER(ei.username)");
+    // (Not a guest held for a later wave of invitations: they join the roster
+    // when their wave is sent.)
+    $invites = $db->prepare("SELECT ei.username, ei.rsvp, ei.user_id FROM event_invites ei WHERE ei.event_id = ? AND COALESCE(ei.approval_status, 'approved') <> 'held' GROUP BY LOWER(ei.username)");
     $invites->execute([$event_id]);
     $pIns = $db->prepare('INSERT INTO poker_players (session_id, user_id, display_name, rsvp) VALUES (?, ?, ?, ?)');
     foreach ($invites->fetchAll() as $inv) {
@@ -828,20 +830,26 @@ if ($action === 'toggle_buyin') {
         // (host action = approval intent, same as update_rsvp), and an RSVP of
         // no/none is corrected to yes — previously a "no" RSVP hard-disabled the
         // buy-in checkbox and a real game's pot ran $40 short (July 2026).
-        $inv = $db->prepare("SELECT approval_status, rsvp FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL");
+        // A guest who was waiting for a seat, or held for a later wave of
+        // invitations, is in the same position: the money is a seat.
+        $inv = $db->prepare("SELECT id, approval_status, rsvp FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL ORDER BY id LIMIT 1");
         $inv->execute([$session['event_id'], $pname]);
         $invRow = $inv->fetch();
         $inv->closeCursor();
         if ($invRow) {
-            if (($invRow['approval_status'] ?? 'approved') === 'pending') {
-                $db->prepare("UPDATE event_invites SET approval_status = 'approved' WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL")
-                   ->execute([$session['event_id'], $pname]);
-                pk_log($db, (int)$session['id'], (int)$current['id'], 'approve', $player_id, $pname, null, 'Auto-approved by buy-in');
+            $invStatus = (string)(($invRow['approval_status'] ?? '') ?: 'approved');
+            $opens     = in_array($invStatus, ['pending', 'waitlisted', 'held'], true);
+            $notYes    = ($invRow['rsvp'] ?? '') !== 'yes';
+            if ($opens || $notYes) {
+                // event_rsvp_record() is the one place an answer is written.
+                event_rsvp_record($db, (int)$invRow['id'], 'yes', ['host' => true, 'approve' => $opens]);
+            }
+            if ($opens) {
+                pk_log($db, (int)$session['id'], (int)$current['id'], 'approve', $player_id, $pname, null,
+                       $invStatus === 'pending' ? 'Auto-approved by buy-in' : 'Given a seat by buy-in');
                 league_enrol_if_approved($db, (int)$session['event_id'], $pname);
             }
-            if (($invRow['rsvp'] ?? '') !== 'yes') {
-                $db->prepare("UPDATE event_invites SET rsvp = 'yes' WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL")
-                   ->execute([$session['event_id'], $pname]);
+            if ($notYes) {
                 $db->prepare('UPDATE poker_players SET rsvp = ? WHERE id = ?')->execute(['yes', $player_id]);
             }
         }
@@ -1411,17 +1419,17 @@ if ($action === 'add_walkin') {
     $user_id = $existingUser ? (int)$existingUser['id'] : null;
 
     // Ensure an event_invites row exists (host-added = auto-approved)
-    $eiChk = $db->prepare('SELECT id FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL');
-    $eiChk->execute([$s['event_id'], $name]);
-    if (!db_one($eiChk)) {
+    $eiId = event_invite_id_by_name($db, (int)$s['event_id'], $name);
+    if (!$eiId) {
         // No email or phone copied from the account (v1.35.0): delivery reads the
         // account itself, and a copy here showed the host anyone's address.
-        $db->prepare("INSERT INTO event_invites (event_id, username, user_id, rsvp, approval_status) VALUES (?, ?, ?, 'yes', 'approved')")
+        // A walk-in is at the table: it is a seat whatever the seat count says.
+        $db->prepare("INSERT INTO event_invites (event_id, username, user_id, rsvp, approval_status, responded_at) VALUES (?, ?, ?, 'yes', 'approved', datetime('now'))")
            ->execute([$s['event_id'], $existingUser['username'] ?? trim($name), $user_id]);
     } else {
         // If they were pending/denied, approve them since the host is adding them manually.
-        $db->prepare("UPDATE event_invites SET rsvp = 'yes', approval_status = 'approved' WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL")
-           ->execute([$s['event_id'], $name]);
+        // The same goes for a guest who was waiting for a seat or held for a later wave.
+        event_rsvp_record($db, $eiId, 'yes', ['host' => true, 'approve' => true]);
     }
 
     // Check if player already exists in this session (including removed)
@@ -1490,6 +1498,8 @@ if (in_array($action, ['approve_player', 'deny_player'], true)) {
     if ($newStatus === 'denied') {
         require_once __DIR__ . '/_notifications.php';
         purge_queue_for_dropped_guests($db, (int)$session['event_id']);
+        // First to say yes: a seat the denied guest held goes to the next in line.
+        event_seat_freed($db, (int)$session['event_id']);
     }
 
     if ($newStatus === 'approved') {
@@ -1549,6 +1559,8 @@ if ($action === 'remove_player') {
     if ($player) {
         $db->prepare('DELETE FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?)')
            ->execute([$session['event_id'], $player['display_name']]);
+        // First to say yes: the seat they held goes to the next in line.
+        event_seat_freed($db, (int)$session['event_id']);
     }
 
     db_log_activity((int)$current['id'], "removed player '" . ($player['display_name'] ?? '') . "' (player id=$player_id) from poker session id=" . (int)$session['id']);
@@ -1698,8 +1710,10 @@ if ($action === 'update_rsvp') {
     $pRow = $pl->fetch();
     $pl->closeCursor();
     if ($pRow) {
-        $db->prepare("UPDATE event_invites SET rsvp = ?, approval_status = 'approved' WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL")
-           ->execute([$rsvp, $session['event_id'], $pRow['display_name']]);
+        // event_rsvp_record() stores it; a host's answer is never put on the
+        // waiting list, and a No moves the waiting list up.
+        $eiId = event_invite_id_by_name($db, (int)$session['event_id'], (string)$pRow['display_name']);
+        if ($eiId) event_rsvp_record($db, $eiId, $rsvp, ['host' => true, 'approve' => true]);
         league_enrol_if_approved($db, (int)$session['event_id'], $pRow['display_name']);
     }
 

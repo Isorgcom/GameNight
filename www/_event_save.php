@@ -65,7 +65,27 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
     // occurrence_date: null = manage base (all occurrences), date = manage this date only
     $invite_occ_date = (preg_match('/^\d{4}-\d{2}-\d{2}$/', $in['occurrence_date'] ?? '')) ? $in['occurrence_date'] : null;
 
-    $save_invites = function(int $eid, array &$new_usernames = []) use ($db, $inv_usernames, $inv_phones, $inv_emails, $inv_rsvps, $inv_roles, $inv_sort_orders, $valid_rsvps, $invite_occ_date): void {
+    // Which wave of invitations each posted guest is in (1 = goes out with
+    // Send Invitations). The host decides this, so the posted value stands;
+    // a caller that posts none leaves every guest in the wave they have.
+    $waves_posted = array_key_exists('invite_wave', $in);
+    $inv_waves    = array_map('intval', (array)($in['invite_wave'] ?? []));
+    // Seating: 'list' (the top of the list holds the seats) or 'first_yes'
+    // (a Yes takes a seat). A caller that does not carry the field keeps what
+    // the event has. Waves only make sense where a Yes takes the seat, so a
+    // guest placed in a later wave switches the event to first_yes.
+    $seat_mode = in_array($in['seat_mode'] ?? null, ['list', 'first_yes'], true) ? (string)$in['seat_mode'] : null;
+    if ($seat_mode === null) {
+        $seat_mode = 'list';
+        if ($action === 'edit') {
+            $sm = $db->prepare('SELECT seat_mode FROM events WHERE id = ?');
+            $sm->execute([(int)($in['id'] ?? 0)]);
+            if (db_val($sm) === 'first_yes') $seat_mode = 'first_yes';
+        }
+    }
+    foreach ($inv_waves as $_w) { if ($_w > 1) { $seat_mode = 'first_yes'; break; } }
+
+    $save_invites = function(int $eid, array &$new_usernames = []) use ($db, $inv_usernames, $inv_phones, $inv_emails, $inv_rsvps, $inv_roles, $inv_sort_orders, $valid_rsvps, $invite_occ_date, $inv_waves, $waves_posted, $seat_mode): void {
         // Capture existing rows (token + flip count) keyed by lowercase username BEFORE the
         // delete/re-insert below so we can preserve each invitee's rsvp_token. Regenerating
         // tokens on every save silently broke every previously-emailed RSVP/event link
@@ -80,7 +100,13 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
             $db->prepare('DELETE FROM event_invites WHERE event_id=? AND occurrence_date=?')->execute([$eid, $invite_occ_date]);
         } else {
             // Base (all occurrences): only manage rows where occurrence_date IS NULL
-            $old = $db->prepare('SELECT LOWER(username) as uname, user_id, rsvp, rsvp_token, rsvp_token_flips FROM event_invites WHERE event_id=? AND occurrence_date IS NULL');
+            // approval_status, invite_wave, responded_at, join_source and the
+            // old sort_order ride along too: they are the server's record of
+            // where this guest stands (pending, denied, waiting, held for a
+            // later wave), and the editor never posts them back.
+            $old = $db->prepare('SELECT LOWER(username) as uname, user_id, rsvp, rsvp_token, rsvp_token_flips,
+                                        approval_status, invite_wave, responded_at, join_source, sort_order
+                                 FROM event_invites WHERE event_id=? AND occurrence_date IS NULL');
             $old->execute([$eid]);
             foreach ($old->fetchAll() as $r) $old_tokens[$r['uname']] = $r;
             $old_names = array_keys($old_tokens);
@@ -92,7 +118,26 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         // and co-host authority (see can_manage_event()). It is resolved from the
         // username only when that username IS an existing account; a typed-in name
         // for someone with no account stays NULL and grants nothing.
-        $ins = $db->prepare("INSERT INTO event_invites (event_id, username, user_id, phone, email, rsvp, rsvp_token, rsvp_token_flips, occurrence_date, event_role, approval_status, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?)");
+        $ins = $db->prepare("INSERT INTO event_invites (event_id, username, user_id, phone, email, rsvp, rsvp_token, rsvp_token_flips, occurrence_date, event_role, approval_status, sort_order, invite_wave, responded_at, join_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        // The waves that have gone out. Wave 1 always has: it is the plain
+        // Send Invitations. A guest in any other wave is held until it is sent.
+        $wavesOut = [1 => true];
+        if (!$invite_occ_date) {
+            $wo = $db->prepare('SELECT wave FROM event_invite_waves WHERE event_id = ? AND sent_at IS NOT NULL');
+            $wo->execute([$eid]);
+            foreach ($wo->fetchAll(PDO::FETCH_COLUMN) as $_w) $wavesOut[(int)$_w] = true;
+        }
+        // Guests who have been told something about this event
+        // (event_told_guests()), and the account that made it. Neither can be
+        // held back for a later wave.
+        $toldNames = []; $toldIds = []; $creatorId = 0;
+        if (!$invite_occ_date) {
+            $_told = event_told_guests($db, $eid);
+            $toldNames = $_told['names']; $toldIds = $_told['ids'];
+            $cb = $db->prepare('SELECT created_by FROM events WHERE id = ?');
+            $cb->execute([$eid]);
+            $creatorId = (int)db_val($cb);
+        }
         // Usernames that are accounts, to link the invite by user_id. Only the id:
         // an account's own email and phone are never copied onto the invite row
         // (v1.35.0). Notifications to a linked invite read the account at send
@@ -101,7 +146,8 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         $userLookup = [];
         $userIds = [];
         $uAll = $db->query('SELECT id, username FROM users')->fetchAll();
-        foreach ($uAll as $uRow) { $userLookup[strtolower($uRow['username'])] = $uRow; $userIds[(int)$uRow['id']] = true; }
+        $userNames = [];   // lowercase account name by id
+        foreach ($uAll as $uRow) { $userLookup[strtolower($uRow['username'])] = $uRow; $userIds[(int)$uRow['id']] = true; $userNames[(int)$uRow['id']] = strtolower($uRow['username']); }
 
         // Which posted row already holds each account (lowercase name by user id),
         // from the rows as they stood before this save.
@@ -159,12 +205,139 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
             // keeps no email or phone at all: not a copy of the account's, and not
             // one the editor posted back (the picker hands managers real addresses).
             if ($linked !== null) { $phone_norm = ''; $email_raw = ''; }
-            $ins->execute([$eid, canonical_username($inv_usernames[$i]), $linked, $phone_norm ?: null, $email_raw ?: null, $rsvp, $token, $tokenFlips, $invite_occ_date, $role, $sortOrd]);
+            // Where this guest stands. A row for one date of an old repeating
+            // event is always a plain approved guest, as before.
+            $status = 'approved'; $wave = 1; $respondedAt = null; $joinSource = null;
+            if (!$invite_occ_date) {
+                $priorWave = max(1, (int)($prior['invite_wave'] ?? 1));
+                $wave = $waves_posted ? max(1, min(9, (int)($inv_waves[$i] ?? 1))) : $priorWave;
+                $waveOut = isset($wavesOut[$wave]);
+                // Whoever runs the event is never held back from it.
+                if ($role === 'manager' || ($linked !== null && (int)$linked === $creatorId)) { $waveOut = true; $wave = isset($wavesOut[$wave]) ? $wave : 1; }
+                if ($prior !== null) {
+                    $status      = (string)(($prior['approval_status'] ?? '') !== '' ? $prior['approval_status'] : 'approved');
+                    $respondedAt = $prior['responded_at'] ?? null;
+                    $joinSource  = $prior['join_source'] ?? null;
+                    if ($status === 'held') {
+                        // Moved into a wave that has already gone out: invited
+                        // with the rest of it, by the next Send Invitations.
+                        if ($waveOut) $status = 'approved';
+                    } elseif (!$waveOut) {
+                        // On the list but not told yet (nothing sent or queued,
+                        // no answer, did not sign up by themselves): the host is
+                        // still arranging the list, so the guest is held for the
+                        // later wave. Anyone already told keeps their invitation:
+                        // it cannot be taken back by moving the row.
+                        $told = isset($toldNames[$uKey])
+                             || ($linked !== null && (isset($toldIds[(int)$linked]) || isset($toldNames[$userNames[(int)$linked] ?? ''])));
+                        // (Waiting by list position counts as on the list: in
+                        // list order nobody below the cutoff has been invited.)
+                        if (in_array($status, ['approved', 'waitlisted'], true) && $rsvp === null && empty($joinSource) && !$told) $status = 'held';
+                        else $wave = isset($wavesOut[$priorWave]) ? $priorWave : 1;
+                    }
+                    if ($status === 'waitlisted') {
+                        if ($seat_mode === 'first_yes') {
+                            // A place on the waiting list was earned by a Yes
+                            // and is kept in the order the answers came, never
+                            // the order the editor happened to post. Anyone
+                            // still waiting by list position from before the
+                            // event changed seating is an invited guest now.
+                            if ($rsvp === 'yes') $sortOrd = 100000 + (int)($prior['sort_order'] ?? 0);
+                            else $status = 'approved';
+                        } else {
+                            // List order: the position posted decides, below.
+                            $status = 'approved';
+                        }
+                    }
+                } elseif (!$waveOut) {
+                    $status = 'held';
+                }
+            }
+            $ins->execute([$eid, canonical_username($inv_usernames[$i]), $linked, $phone_norm ?: null, $email_raw ?: null, $rsvp, $token, $tokenFlips, $invite_occ_date, $role, $status, $sortOrd, $wave, $respondedAt, $joinSource]);
             // Only track new invitees for base (all-occurrence) saves so notifications go out
             if (!$invite_occ_date && !in_array(strtolower($inv_usernames[$i]), $old_names, true)) {
                 $new_usernames[] = strtolower($inv_usernames[$i]);
             }
         }
+    };
+
+    // Who has a seat once the guest list is stored. $cap is seats x tables for
+    // poker, max_guests for the rest (0 = no limit).
+    $apply_seating = function (int $eid, int $cap, bool $waitlist_on) use ($db, &$seat_mode): void {
+        // A guest held for a later wave needs first-to-say-yes seating, however
+        // they came to be held (the editor, the API, an earlier save).
+        if ($seat_mode !== 'first_yes') {
+            $h = $db->prepare("SELECT 1 FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'held' LIMIT 1");
+            $h->execute([$eid]);
+            if (db_val($h)) $seat_mode = 'first_yes';
+        }
+        $db->prepare('UPDATE events SET seat_mode = ? WHERE id = ?')->execute([$seat_mode, $eid]);
+
+        if ($seat_mode === 'first_yes') {
+            // Everyone on the list is invited and a Yes takes the seat, so
+            // nobody waits because of where they sit in the list.
+            event_seating_apply_first_yes($db, $eid, $waitlist_on);
+            return;
+        }
+        // List order: guests beyond capacity wait, by their place in the list.
+        if ($waitlist_on && $cap > 0) {
+            $db->prepare(
+                "UPDATE event_invites SET approval_status = 'waitlisted'
+                 WHERE event_id = ? AND occurrence_date IS NULL AND sort_order > ? AND approval_status = 'approved'"
+            )->execute([$eid, $cap]);
+            maybe_promote_waitlisted($db, $eid);
+        } elseif (!$waitlist_on) {
+            // Waitlist disabled: approve everyone
+            $db->prepare("UPDATE event_invites SET approval_status = 'approved' WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'waitlisted'")
+               ->execute([$eid]);
+        }
+    };
+    // The timers of the later waves, as the editor posted them: wave => a
+    // date and time in the host's own timezone, or '' for none. A time that
+    // cannot be used is left out and said so in 'notes'; the save stands.
+    $wave_notes = [];
+    $apply_wave_times = function (int $eid) use ($db, $in, $current, $invite_occ_date, &$wave_notes): void {
+        if ($invite_occ_date || !isset($in['wave_send_at']) || !is_array($in['wave_send_at'])) return;
+        require_once __DIR__ . '/svc/waves.php';
+        $tz = display_timezone((int)$current['id']);
+        $have = [];
+        $cur = $db->prepare('SELECT wave, send_at, sent_at, skipped_at FROM event_invite_waves WHERE event_id = ?');
+        $cur->execute([$eid]);
+        foreach ($cur->fetchAll(PDO::FETCH_ASSOC) as $r) $have[(int)$r['wave']] = $r;
+        $posted = [];
+        foreach ($in['wave_send_at'] as $w => $local) {
+            $w = (int)$w;
+            if ($w < 2 || $w > GN_WAVE_MAX) continue;
+            $posted[$w] = true;
+            if (isset($have[$w]) && $have[$w]['sent_at'] !== null) continue;
+            $local = trim((string)$local);
+            if ($local === '') {
+                // No time: a timer still to come is cleared. One that was
+                // passed over stays as the record of why the wave is unsent.
+                if (isset($have[$w]) && $have[$w]['send_at'] !== null && $have[$w]['skipped_at'] === null) event_wave_schedule($db, $eid, $w, null);
+                continue;
+            }
+            $utc = wave_local_to_utc($local, $tz);
+            if ($utc !== null && isset($have[$w]) && $have[$w]['send_at'] === $utc) continue;   // unchanged
+            $h = $db->prepare("SELECT 1 FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'held' AND invite_wave = ? LIMIT 1");
+            $h->execute([$eid, $w]);
+            if (!db_val($h)) continue;   // nobody is held for it: nothing to time
+            $r = $utc === null ? ['ok' => false, 'message' => 'That is not a date and time.'] : event_wave_schedule($db, $eid, $w, $utc);
+            if (empty($r['ok'])) $wave_notes[] = "Wave $w has no time set: " . lcfirst((string)($r['message'] ?? 'it could not be saved.'));
+        }
+        // A wave whose line the host removed keeps no timer.
+        foreach ($have as $w => $r) {
+            if ($w > 1 && !isset($posted[$w]) && $r['sent_at'] === null) {
+                $db->prepare('DELETE FROM event_invite_waves WHERE event_id = ? AND wave = ? AND sent_at IS NULL')->execute([$eid, $w]);
+            }
+        }
+    };
+
+    // Guests held for a later wave: not told about the event's league yet.
+    $held_names = function (int $eid) use ($db): array {
+        $h = $db->prepare("SELECT LOWER(username) FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'held'");
+        $h->execute([$eid]);
+        return array_flip($h->fetchAll(PDO::FETCH_COLUMN));
     };
 
     $id    = (int)($in['id'] ?? 0);
@@ -355,12 +528,16 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
             }
         }
         $save_invites($notify_eid, $new_invitee_usernames);
+        $apply_wave_times($notify_eid);
         // Auto-add invited people to the creator's personal contacts
         // and, for league events, surface them on the league Members tab.
+        $__held = $held_names($notify_eid);
         for ($__i = 0; $__i < count($inv_usernames); $__i++) {
             if (($inv_usernames[$__i] ?? '') === '') continue;
             auto_add_contact($db, (int)$current['id'], (string)$inv_usernames[$__i], (string)($inv_emails[$__i] ?? ''), (string)($inv_phones[$__i] ?? ''));
-            if (!empty($league_id)) {
+            // The league invitation is an email; a held guest gets it with
+            // their wave (event_wave_send()).
+            if (!empty($league_id) && !isset($__held[strtolower((string)$inv_usernames[$__i])])) {
                 auto_add_pending_to_league(
                     $db, (int)$league_id,
                     (string)$inv_usernames[$__i],
@@ -370,16 +547,8 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
                 );
             }
         }
-        // With waitlist enabled, mark invitees beyond capacity as waitlisted.
         // Capacity is seats × tables for poker, max_guests for everything else.
-        $wl_cap = $is_poker ? ($poker_tables * $poker_seats) : (int)($max_guests ?? 0);
-        if ($waitlist_enabled && $wl_cap > 0) {
-            $db->prepare(
-                "UPDATE event_invites SET approval_status = 'waitlisted'
-                 WHERE event_id = ? AND occurrence_date IS NULL AND sort_order > ?"
-            )->execute([$notify_eid, $wl_cap]);
-            maybe_promote_waitlisted($db, $notify_eid);
-        }
+        $apply_seating($notify_eid, $is_poker ? ($poker_tables * $poker_seats) : (int)($max_guests ?? 0), (bool)$waitlist_enabled);
         // Queue reminders right now (marks reminders_queued=1 so cron doesn't re-queue).
         if ($reminders_enabled) {
             require_once __DIR__ . '/_notifications.php';
@@ -464,16 +633,17 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
             }
         }
         $notify_eid = $id;
-        if (!$keep_invites) $save_invites($id, $new_invitee_usernames);
+        if (!$keep_invites) { $save_invites($id, $new_invitee_usernames); $apply_wave_times($id); }
         // Guests dropped from the list lose their unsent reminders and invitations.
         require_once __DIR__ . '/_notifications.php';
         if (!$keep_invites) purge_queue_for_dropped_guests($db, $id);
         // Auto-add invited people to the creator's personal contacts
         // and, for league events, surface them on the league Members tab.
+        $__held = $keep_invites ? [] : $held_names($id);
         for ($__i = 0; !$keep_invites && $__i < count($inv_usernames); $__i++) {
             if (($inv_usernames[$__i] ?? '') === '') continue;
             auto_add_contact($db, (int)$current['id'], (string)$inv_usernames[$__i], (string)($inv_emails[$__i] ?? ''), (string)($inv_phones[$__i] ?? ''));
-            if (!empty($league_id)) {
+            if (!empty($league_id) && !isset($__held[strtolower((string)$inv_usernames[$__i])])) {
                 auto_add_pending_to_league(
                     $db, (int)$league_id,
                     (string)$inv_usernames[$__i],
@@ -483,19 +653,10 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
                 );
             }
         }
-        // For poker events with waitlist enabled, mark invitees beyond capacity as waitlisted
-        if ($is_poker && $waitlist_enabled) {
-            $cap = $poker_tables * $poker_seats;
-            $db->prepare(
-                "UPDATE event_invites SET approval_status = 'waitlisted'
-                 WHERE event_id = ? AND occurrence_date IS NULL AND sort_order > ? AND approval_status = 'approved'"
-            )->execute([$id, $cap]);
-            maybe_promote_waitlisted($db, $id);
-        } elseif ($is_poker && !$waitlist_enabled) {
-            // Waitlist disabled — approve everyone
-            $db->prepare("UPDATE event_invites SET approval_status = 'approved' WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'waitlisted'")
-               ->execute([$id]);
-        }
+        // The same seating rule as a new event. (It used to run for poker
+        // only, so a non-poker event with a guest limit lost its waiting list
+        // on every save.)
+        $apply_seating($id, $is_poker ? ($poker_tables * $poker_seats) : (int)($max_guests ?? 0), (bool)$waitlist_enabled);
         db_log_activity($current['id'], "edited event id: $id");
     }
 
@@ -529,5 +690,6 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         'event_id'     => (int)$notify_eid,
         'open_date'    => $invite_occ_date ?: $sd,
         'invites_sent' => $invites_sent,
+        'notes'        => $wave_notes,
     ];
 }

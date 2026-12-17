@@ -90,18 +90,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($id > 0 && $target_user !== '') {
             // The row's account link, read before the delete so the notice below
             // is still addressed to that account.
-            $lk = $db->prepare('SELECT user_id FROM event_invites WHERE event_id=? AND LOWER(username)=? AND occurrence_date IS NULL');
+            $lk = $db->prepare('SELECT user_id, approval_status FROM event_invites WHERE event_id=? AND LOWER(username)=? AND occurrence_date IS NULL');
             $lk->execute([$id, $target_user]);
             $lkRow = $lk->fetch();
             $lk->closeCursor();
             $target_uid = ($lkRow && $lkRow['user_id'] !== null) ? (int)$lkRow['user_id'] : null;
+            // A guest held for a later wave was never told about the event,
+            // so is not told they are off it.
+            $target_held = $lkRow && ($lkRow['approval_status'] ?? '') === 'held';
             // Delete base row and future per-occurrence rows
             $db->prepare("DELETE FROM event_invites WHERE event_id=? AND LOWER(username)=? AND (occurrence_date IS NULL OR occurrence_date >= ?)")
                ->execute([$id, $target_user, $today_date]);
             purge_queue_for_dropped_guests($db, $id);
+            // First to say yes: the seat they held goes to the next in line.
+            event_seat_freed($db, $id);
             // Queue removal notification — use event_updated template; user is already removed
             // from the invite list so they just need a heads-up.
-            queue_event_notification($db, $id, $target_user, 'cancel_event', null, null, null, $target_uid);
+            if (!$target_held) queue_event_notification($db, $id, $target_user, 'cancel_event', null, null, null, $target_uid);
             db_log_activity($current['id'], "removed $target_user from all occurrences of event id: $id");
             if (!empty($_SERVER['HTTP_X_REQUESTED_WITH'])) {
                 header('Content-Type: application/json');
@@ -166,11 +171,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // Approval gate: a user can't RSVP for themselves while their invite is pending or denied.
             // My own invite row, by account id: a typed-in row that merely shares
             // the name is someone else's.
-            $statusStmt = $db->prepare('SELECT approval_status FROM event_invites WHERE event_id=? AND user_id=? AND occurrence_date IS NULL');
+            // (A row held for a later wave is not an invitation yet: no row.)
+            $statusStmt = $db->prepare("SELECT id, approval_status FROM event_invites WHERE event_id=? AND user_id=? AND occurrence_date IS NULL AND COALESCE(approval_status, 'approved') <> 'held'");
             $statusStmt->execute([$eid, (int)$current['id']]);
-            $currentApproval = $statusStmt->fetchColumn() ?: 'approved';
+            $myBaseInv = $statusStmt->fetch(PDO::FETCH_ASSOC) ?: null;
             $statusStmt->closeCursor();
-            if ($currentApproval === 'waitlisted') {
+            $currentApproval = ($myBaseInv['approval_status'] ?? '') ?: 'approved';
+            // First to say yes: a waiting guest already said Yes and may change it.
+            $waitMayAnswer = $currentApproval === 'waitlisted' && event_capacity($db, $eid)['mode'] === 'first_yes';
+            if ($currentApproval === 'waitlisted' && !$waitMayAnswer) {
                 $wlMsg = 'You are on the waitlist for this event. You\'ll be notified if a seat opens up.';
                 if (!empty($_SERVER['HTTP_X_REQUESTED_WITH'])) {
                     header('Content-Type: application/json');
@@ -181,7 +190,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 header('Location: /calendar.php');
                 exit;
             }
-            if ($currentApproval !== 'approved') {
+            if ($currentApproval !== 'approved' && !$waitMayAnswer) {
                 if (!empty($_SERVER['HTTP_X_REQUESTED_WITH'])) {
                     header('Content-Type: application/json');
                     echo json_encode(['ok' => false, 'msg' => 'Your spot for this event is waiting for the host to approve.']);
@@ -195,9 +204,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 // Per-occurrence RSVP: update or insert occurrence-specific row
                 $chk = $db->prepare('SELECT id FROM event_invites WHERE event_id=? AND user_id=? AND occurrence_date=?');
                 $chk->execute([$eid, (int)$current['id'], $occ_date]);
-                if (db_one($chk)) {
-                    $db->prepare('UPDATE event_invites SET rsvp=? WHERE event_id=? AND user_id=? AND occurrence_date=?')
-                       ->execute([$rsvp, $eid, (int)$current['id'], $occ_date]);
+                if ($occRow = db_one($chk)) {
+                    event_rsvp_record($db, (int)$occRow['id'], $rsvp, ['host' => true]);
                 } else {
                     // Copy contact info + approval_status from base row so per-occurrence rows inherit gating.
                     $base_stmt2 = $db->prepare('SELECT phone, email, approval_status FROM event_invites WHERE event_id=? AND user_id=? AND occurrence_date IS NULL');
@@ -208,22 +216,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $db->prepare('INSERT INTO event_invites (event_id, username, user_id, phone, email, rsvp, occurrence_date, approval_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
                        ->execute([$eid, $current['username'], (int)$current['id'], $base_row2['phone'] ?? null, $base_row2['email'] ?? null, $rsvp, $occ_date, $base_approval2]);
                 }
-            } else {
-                // Non-recurring: update base row
-                $db->prepare('UPDATE event_invites SET rsvp=? WHERE event_id=? AND user_id=? AND occurrence_date IS NULL')
-                   ->execute([$rsvp, $eid, (int)$current['id']]);
+                // A No on one date of an old repeating event moved the waiting
+                // list up, as it always has.
+                if ($rsvp === 'no') maybe_promote_waitlisted($db, $eid);
+            } elseif ($myBaseInv) {
+                // Base row: event_rsvp_record() stores the answer, decides the
+                // seat and moves the waiting list up when a seat is given back.
+                $rsvpRes = event_rsvp_record($db, (int)$myBaseInv['id'], $rsvp);
+                $seatMsg = event_seat_sentence($rsvpRes);
+                if ($rsvpRes['ok'] && $rsvpRes['seat'] === 'full') {
+                    if (!empty($_SERVER['HTTP_X_REQUESTED_WITH'])) {
+                        header('Content-Type: application/json');
+                        echo json_encode(['ok' => false, 'msg' => $seatMsg, 'seat' => 'full']);
+                        exit;
+                    }
+                    $_SESSION['flash'] = ['type' => 'error', 'msg' => $seatMsg];
+                    header('Location: /calendar.php');
+                    exit;
+                }
             }
             db_log_activity($current['id'], "updated RSVP for event id: $eid" . ($occ_date ? " ($occ_date)" : ''));
-            // If they declined, check if a waitlisted invitee should be promoted
-            if ($rsvp === 'no') {
-                maybe_promote_waitlisted($db, $eid);
-            }
+            $seatMsg = $seatMsg ?? '';
             if (!empty($_SERVER['HTTP_X_REQUESTED_WITH'])) {
                 header('Content-Type: application/json');
-                echo json_encode(['ok' => true]);
+                echo json_encode(['ok' => true] + ($seatMsg !== '' ? ['seat' => $rsvpRes['seat'], 'place' => $rsvpRes['place'], 'seat_msg' => $seatMsg] : []));
                 exit;
             }
-            $_SESSION['flash'] = ['type' => 'success', 'msg' => 'RSVP updated.'];
+            $_SESSION['flash'] = ['type' => 'success', 'msg' => 'RSVP updated.' . ($seatMsg !== '' ? ' ' . $seatMsg : '')];
         }
     }
 
@@ -270,6 +289,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $signup_pending = true;
                     notify_creator_of_pending($eid, $current['username']);
                 }
+            } elseif (($existing_signup['approval_status'] ?? 'approved') === 'held') {
+                // On the host's list for a later wave, and now signing up by
+                // themselves: the row becomes their own sign-up, as in calendar.php.
+                $approval = invite_approval_status($eid, 'self');
+                $db->prepare("UPDATE event_invites SET approval_status = ?, join_source = 'self' WHERE id = ? AND approval_status = 'held'")
+                   ->execute([$approval, (int)$existing_signup['id']]);
+                recompact_sort_order($db, $eid);
+                db_log_activity($current['id'], "signed up for event id: $eid" . ($approval === 'pending' ? ' (pending approval)' : ''));
+                if ($approval === 'pending') {
+                    $signup_pending = true;
+                    notify_creator_of_pending($eid, $current['username']);
+                }
             } elseif (($existing_signup['approval_status'] ?? 'approved') === 'pending') {
                 $signup_pending = true;
             }
@@ -289,9 +320,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'remove_self' && $current) {
         $eid = (int)($_POST['event_id'] ?? 0);
         if ($eid > 0) {
-            $db->prepare('DELETE FROM event_invites WHERE event_id=? AND user_id=?')
+            // (Not a row held for a later wave: that is the host's list, and
+            // the guest has not been told they are on it.)
+            $db->prepare("DELETE FROM event_invites WHERE event_id=? AND user_id=? AND COALESCE(approval_status, 'approved') <> 'held'")
                ->execute([$eid, (int)$current['id']]);
             purge_queue_for_dropped_guests($db, $eid);
+            // First to say yes: the seat they held goes to the next in line.
+            event_seat_freed($db, $eid);
             db_log_activity($current['id'], "removed self from event id: $eid");
         }
         if (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && $_SERVER['HTTP_X_REQUESTED_WITH'] === 'XMLHttpRequest') {

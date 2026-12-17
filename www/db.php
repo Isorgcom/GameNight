@@ -2417,6 +2417,76 @@ JSON;
     // How a guest got on the list when they put themselves there: 'share'
     // (invite link) or 'walkin' (door QR); NULL = added by a host or the API.
     try { $pdo->exec("ALTER TABLE event_invites ADD COLUMN join_source TEXT"); } catch (Exception $e) {}
+
+    // ── Seating, waves and groups ────────────────────────────────────────
+    // seat_mode: who gets a seat when the list is longer than the seat count.
+    //   'list'      the top of the list holds the seats; the rest wait their
+    //               turn (the only behaviour before this column existed).
+    //   'first_yes' everyone on the list is invited; a Yes takes a seat, and a
+    //               Yes after the last seat waits in the order it arrived.
+    // Read through event_capacity(), written by event_save().
+    try { $pdo->exec("ALTER TABLE events ADD COLUMN seat_mode TEXT NOT NULL DEFAULT 'list'"); } catch (Exception $e) {}
+    // invite_wave: which round of invitations this guest belongs to. Wave 1
+    // goes out with Send Invitations. A guest in a later wave has
+    // approval_status = 'held' until that wave is sent (event_wave_send()),
+    // and a held guest is not 'approved', so every query that asks for
+    // approved guests leaves them out: no invitation, no reminder, no host
+    // message, no chat, no place on a guest list or in the console.
+    try { $pdo->exec("ALTER TABLE event_invites ADD COLUMN invite_wave INTEGER NOT NULL DEFAULT 1"); } catch (Exception $e) {}
+    // A roster row taken off the console because its guest is held for a later
+    // wave, so sync_invitees() puts it back when the wave is sent (a row the
+    // host removed stays removed).
+    try { $pdo->exec("ALTER TABLE poker_players ADD COLUMN held_out INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
+    // When the stored answer last changed. Written only by event_rsvp_record().
+    try { $pdo->exec("ALTER TABLE event_invites ADD COLUMN responded_at DATETIME"); } catch (Exception $e) {}
+    // One row per wave after the first that the host has touched: its timer
+    // (send_at, UTC, NULL = by hand only), when and by whom it went out, and
+    // when a timer was passed over (skipped_at, with the reason) because the
+    // game was full or the first invitations had not gone out.
+    try { $pdo->exec("CREATE TABLE IF NOT EXISTS event_invite_waves (
+        event_id    INTEGER NOT NULL,
+        wave        INTEGER NOT NULL,
+        send_at     DATETIME,
+        sent_at     DATETIME,
+        sent_by     INTEGER,
+        skipped_at  DATETIME,
+        skip_reason TEXT,
+        PRIMARY KEY (event_id, wave),
+        FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE CASCADE
+    )"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_invite_waves_due ON event_invite_waves(send_at) WHERE sent_at IS NULL AND skipped_at IS NULL AND send_at IS NOT NULL"); } catch (Exception $e) {}
+    // A named set of people. It belongs to one host (owner_user_id; its people
+    // come from that host's user_contacts) or to one league (league_id; its
+    // people are league_members rows, account or not). Exactly one of the two
+    // is set. Read and written only through svc/groups.php. A group's name is
+    // the host's own label ("Tier 2") and is never shown to a guest.
+    try { $pdo->exec("CREATE TABLE IF NOT EXISTS people_groups (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_user_id INTEGER,
+        league_id     INTEGER,
+        name          TEXT    NOT NULL,
+        sort_order    INTEGER NOT NULL DEFAULT 0,
+        created_at    DATETIME DEFAULT CURRENT_TIMESTAMP,
+        CHECK ((owner_user_id IS NULL) <> (league_id IS NULL)),
+        FOREIGN KEY (owner_user_id) REFERENCES users(id)   ON DELETE CASCADE,
+        FOREIGN KEY (league_id)     REFERENCES leagues(id) ON DELETE CASCADE
+    )"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_people_groups_owner  ON people_groups(owner_user_id)"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_people_groups_league ON people_groups(league_id)"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE TABLE IF NOT EXISTS people_group_members (
+        group_id         INTEGER NOT NULL,
+        contact_id       INTEGER,
+        league_member_id INTEGER,
+        CHECK ((contact_id IS NULL) <> (league_member_id IS NULL)),
+        FOREIGN KEY (group_id)         REFERENCES people_groups(id)  ON DELETE CASCADE,
+        FOREIGN KEY (contact_id)       REFERENCES user_contacts(id)  ON DELETE CASCADE,
+        FOREIGN KEY (league_member_id) REFERENCES league_members(id) ON DELETE CASCADE
+    )"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_pgm_contact ON people_group_members(group_id, contact_id) WHERE contact_id IS NOT NULL"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_pgm_member  ON people_group_members(group_id, league_member_id) WHERE league_member_id IS NOT NULL"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_pgm_contact_rev ON people_group_members(contact_id)"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_pgm_member_rev  ON people_group_members(league_member_id)"); } catch (Exception $e) {}
+
     try { $pdo->exec("CREATE TABLE IF NOT EXISTS share_attempts (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
         event_id   INTEGER NOT NULL,
@@ -4442,8 +4512,11 @@ function event_visibility_sql(string $alias = 'e', ?int $user_id = null): array 
         OR EXISTS (
                SELECT 1 FROM event_invites ei
                WHERE ei.event_id = {$alias}.id AND ei.user_id = ?
+                 AND COALESCE(ei.approval_status, 'approved') <> 'held'
            )
     )";
+    // (A guest held for a later wave of invitations has not been invited yet:
+    // their row shows them nothing until the wave is sent.)
     return ['sql' => $sql, 'params' => [$user_id, $user_id, $user_id]];
 }
 
@@ -4505,18 +4578,26 @@ function user_leagues(int $user_id): array {
  *           by their place in the list, and maybe_promote_waitlisted() moves
  *           one up only when a held seat is given back, so an unanswered
  *           invite keeps its seat there.
+ * Which of the two decides a seat is the event's seating (mode):
+ *   'list'       list order: `held`. The top of the list holds the seats.
+ *   'first_yes'  first to say yes: `filled`. An invitation holds nothing.
+ * taken is the count that mode goes by, and open the seats left by it (null
+ * when the event has no limit). A guest held for a later wave is not
+ * 'approved', so is in neither count.
  */
 function event_capacity(PDO $db, int $event_id): array {
-    $ev = $db->prepare('SELECT e.id, e.is_poker, e.waitlist_enabled, e.max_guests, ps.seats_per_table, ps.num_tables
+    $ev = $db->prepare('SELECT e.id, e.is_poker, e.waitlist_enabled, e.max_guests, e.seat_mode, ps.seats_per_table, ps.num_tables
                         FROM events e
                         LEFT JOIN poker_sessions ps ON ps.event_id = e.id
                         WHERE e.id = ?');
     $ev->execute([$event_id]);
     $row = $ev->fetch();
     $ev->closeCursor();
-    $out = ['capacity' => 0, 'filled' => 0, 'held' => 0, 'waitlist' => false, 'found' => (bool)$row];
+    $out = ['capacity' => 0, 'filled' => 0, 'held' => 0, 'waitlist' => false, 'found' => (bool)$row,
+            'mode' => 'list', 'taken' => 0, 'open' => null];
     if (!$row) return $out;
     $out['waitlist'] = (bool)(int)($row['waitlist_enabled'] ?? 1);
+    $out['mode']     = ($row['seat_mode'] ?? 'list') === 'first_yes' ? 'first_yes' : 'list';
     if ((int)$row['is_poker'] === 1) {
         $out['capacity'] = $row['seats_per_table'] ? (int)$row['seats_per_table'] * (int)$row['num_tables'] : 0;
     } else {
@@ -4534,6 +4615,8 @@ function event_capacity(PDO $db, int $event_id): array {
     $counts->closeCursor();
     $out['filled'] = (int)($c['filled'] ?? 0);
     $out['held']   = (int)($c['held'] ?? 0);
+    $out['taken']  = $out['mode'] === 'first_yes' ? $out['filled'] : $out['held'];
+    $out['open']   = $out['capacity'] > 0 ? max(0, $out['capacity'] - $out['taken']) : null;
     return $out;
 }
 
@@ -4549,8 +4632,15 @@ function event_seats_label(array $cap, bool $is_poker): ?array {
     $capacity = (int)($cap['capacity'] ?? 0);
     if ($capacity <= 0) return null;
     $left = max(0, $capacity - (int)($cap['filled'] ?? 0));
-    if ($left === 0) return ['text' => 'Full', 'full' => true, 'left' => 0];
-    return ['text' => $left . ' of ' . $capacity . ($is_poker ? ' seats' : ' spots') . ' left', 'full' => false, 'left' => $left];
+    // 'hint' is a second line for first-to-say-yes seating (empty in list
+    // order, where being invited is what holds the seat).
+    $firstYes = ($cap['mode'] ?? 'list') === 'first_yes';
+    if ($left === 0) {
+        return ['text' => 'Full', 'full' => true, 'left' => 0, 'first_yes' => $firstYes,
+                'hint' => $firstYes && !empty($cap['waitlist']) ? 'Say yes to go on the waiting list.' : ''];
+    }
+    return ['text' => $left . ' of ' . $capacity . ($is_poker ? ' seats' : ' spots') . ' left', 'full' => false, 'left' => $left,
+            'first_yes' => $firstYes, 'hint' => $firstYes ? ($is_poker ? 'Seats' : 'Spots') . ' go to the first to say yes.' : ''];
 }
 
 /**
@@ -4577,28 +4667,32 @@ function guest_list_view_for_link(PDO $db, array $ev, int $event_id, ?array $vie
     return (int)($ev['guest_list_public'] ?? 0) === 1 ? 'short' : 'count';
 }
 
-function maybe_promote_waitlisted(PDO $db, int $event_id): void {
+/**
+ * Give open seats to the guests at the head of the waiting list, in order,
+ * and tell each of them. Seats are open by the event's own rule
+ * (event_capacity()['open']). In first-to-say-yes seating the guest already
+ * said Yes, so they are seated there and then, and the hosts are told who
+ * got the seat. Returns the names that moved up. Runs inside the caller's
+ * transaction when there is one.
+ */
+function maybe_promote_waitlisted(PDO $db, int $event_id): array {
     $cap = event_capacity($db, $event_id);
-    if (!$cap['found'] || !$cap['waitlist']) return; // waitlist disabled for this event
-    $capacity = $cap['capacity'];
-    if ($capacity <= 0) return;
-    $currentFilled = $cap['held']; // an unanswered invite keeps its seat on the host's list
-
-    if ($currentFilled >= $capacity) return; // no open seats
-
-    $openSeats = $capacity - $currentFilled;
+    if (!$cap['found'] || !$cap['waitlist']) return []; // waitlist disabled for this event
+    if ($cap['capacity'] <= 0) return [];
+    $openSeats = (int)$cap['open'];
+    if ($openSeats <= 0) return []; // no open seats
 
     // Promote the top N waitlisted invitees
     $waitlist = $db->prepare(
         "SELECT id, username, email, phone FROM event_invites
          WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'waitlisted'
-         ORDER BY sort_order ASC
+         ORDER BY COALESCE(sort_order, 999999) ASC, id ASC
          LIMIT ?"
     );
     $waitlist->execute([$event_id, $openSeats]);
     $promoted = $waitlist->fetchAll();
 
-    if (empty($promoted)) return;
+    if (empty($promoted)) return [];
 
     $upd = $db->prepare("UPDATE event_invites SET approval_status = 'approved' WHERE id = ?");
     $has_notifications = function_exists('queue_event_notification');
@@ -4606,22 +4700,370 @@ function maybe_promote_waitlisted(PDO $db, int $event_id): void {
         @require_once __DIR__ . '/_notifications.php';
         $has_notifications = function_exists('queue_event_notification');
     }
+    $names = [];
     foreach ($promoted as $p) {
         $upd->execute([(int)$p['id']]);
+        $names[] = (string)$p['username'];
         if ($has_notifications) {
             queue_event_notification($db, $event_id, $p['username'], 'waitlist_promoted');
+            // First to say yes: this guest is now coming, which the hosts
+            // would otherwise only find out by opening the list.
+            if ($cap['mode'] === 'first_yes' && function_exists('queue_rsvp_reply_notifications')) {
+                queue_rsvp_reply_notifications($db, $event_id, null, (string)$p['username'], (string)$p['username'], 'yes', 'seat');
+            }
         }
     }
 
     // Re-compact sort_order so the edit view stays consistent
     recompact_sort_order($db, $event_id);
+    return $names;
+}
+
+/**
+ * Who has been told something about an event: anything sent to them, and
+ * anything queued to go out now. A reminder waiting for its hour tells nobody
+ * yet (and is removed when its guest is held for a later wave). Returns
+ * ['names' => [lowercase name => true], 'ids' => [account id => true]]: a
+ * sent marker carries only a name, a queue row both.
+ *
+ * A guest who has been told cannot be held back for a later wave of
+ * invitations: the save and the editor both ask here.
+ */
+function event_told_guests(PDO $db, int $event_id): array {
+    $out = ['names' => [], 'ids' => []];
+    $tn = $db->prepare("SELECT user_identifier AS n, NULL AS uid FROM event_notifications_sent WHERE event_id = ?
+                        UNION SELECT LOWER(username), user_id FROM pending_notifications
+                              WHERE event_id = ? AND notify_type <> 'reminder'");
+    $tn->execute([$event_id, $event_id]);
+    foreach ($tn->fetchAll(PDO::FETCH_ASSOC) as $t) {
+        $out['names'][(string)$t['n']] = true;
+        if ($t['uid'] !== null) $out['ids'][(int)$t['uid']] = true;
+    }
+    return $out;
+}
+
+/**
+ * The guests on an event's list who can be in a wave that has not gone out:
+ * [invite id => lowercase name on the list]. One already held, and one who
+ * is on the list but has been reached by nothing: told nothing
+ * (event_told_guests()), no answer, did not sign up by themselves, and is
+ * neither a co-host nor the account that made the event. Anyone else keeps
+ * the invitation they have; it cannot be taken back by moving them.
+ *
+ * The editor and the API ask here. The save (_event_save.php) applies the
+ * same rule to the rows as posted, which can differ from the stored ones (a
+ * role changed in the same save, a name that now matches an account).
+ */
+function event_holdable_invites(PDO $db, int $event_id): array {
+    $told = event_told_guests($db, $event_id);
+    $cb = $db->prepare('SELECT created_by FROM events WHERE id = ?');
+    $cb->execute([$event_id]);
+    $creator = (int)db_val($cb);
+    $q = $db->prepare("SELECT ei.id, LOWER(ei.username) AS n, ei.user_id, ei.rsvp, ei.event_role, ei.approval_status, ei.join_source,
+                              LOWER(COALESCE(u.username, '')) AS acct
+                       FROM event_invites ei LEFT JOIN users u ON u.id = ei.user_id
+                       WHERE ei.event_id = ? AND ei.occurrence_date IS NULL");
+    $q->execute([$event_id]);
+    $out = [];
+    foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $st  = (string)(($r['approval_status'] ?? '') !== '' ? $r['approval_status'] : 'approved');
+        $uid = $r['user_id'] !== null ? (int)$r['user_id'] : 0;
+        $free = in_array($st, ['approved', 'waitlisted'], true)
+             && (string)($r['rsvp'] ?? '') === ''
+             && (string)($r['event_role'] ?? 'invitee') !== 'manager'
+             && empty($r['join_source'])
+             && !($uid > 0 && $uid === $creator)
+             && !isset($told['names'][$r['n']])
+             && !($uid > 0 && isset($told['ids'][$uid]))
+             && !($r['acct'] !== '' && isset($told['names'][$r['acct']]));
+        if ($st === 'held' || $free) $out[(int)$r['id']] = (string)$r['n'];
+    }
+    return $out;
+}
+
+/**
+ * Make an event first to say yes, and put its list in the state that means:
+ * everyone on it is invited and a Yes takes the seat, so nobody waits because
+ * of where they sit in the list. A guest who said Yes and is waiting stays on
+ * the waiting list (unless the waitlist is off), and a seat that is open goes
+ * to the head of it. Called inside the caller's transaction.
+ */
+function event_seating_apply_first_yes(PDO $db, int $event_id, bool $waitlist_on): void {
+    $db->prepare("UPDATE events SET seat_mode = 'first_yes' WHERE id = ?")->execute([$event_id]);
+    $db->prepare("UPDATE event_invites SET approval_status = 'approved'
+                  WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'waitlisted'
+                    AND (rsvp IS NULL OR rsvp <> 'yes')")->execute([$event_id]);
+    if (!$waitlist_on) {
+        $db->prepare("UPDATE event_invites SET approval_status = 'approved'
+                      WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'waitlisted'")->execute([$event_id]);
+    }
+    recompact_sort_order($db, $event_id);
+    maybe_promote_waitlisted($db, $event_id);
+}
+
+/**
+ * A guest's place on the waiting list, 1 for the next to be seated, or null
+ * when they are not on it. Counted in list order, the order
+ * maybe_promote_waitlisted() works through.
+ */
+function event_seat_place(PDO $db, int $invite_id): ?int {
+    $st = $db->prepare(
+        "SELECT COUNT(*) FROM event_invites me
+         JOIN event_invites w ON w.event_id = me.event_id AND w.occurrence_date IS NULL
+                             AND w.approval_status = 'waitlisted'
+         WHERE me.id = ? AND me.approval_status = 'waitlisted' AND me.occurrence_date IS NULL
+           AND (COALESCE(w.sort_order, 999999) < COALESCE(me.sort_order, 999999)
+                OR (COALESCE(w.sort_order, 999999) = COALESCE(me.sort_order, 999999) AND w.id <= me.id))"
+    );
+    $st->execute([$invite_id]);
+    $n = (int)db_val($st);
+    return $n > 0 ? $n : null;
+}
+
+/**
+ * The one place a guest's answer is written. Every path that records an RSVP
+ * calls this (the link, the event page, a text, the console, both APIs), so
+ * the seat rule cannot be met by one of them and missed by another.
+ *
+ * $rsvp is 'yes', 'no', 'maybe' or null (answer cleared). $opt:
+ *   'host'    => true  a host is answering for the guest. Skips the check that
+ *                      the row is open to answer, and in first-to-say-yes
+ *                      seating a host's Yes is never put on the waiting list
+ *                      and takes a waiting guest off it: that is how a host
+ *                      gives a seat by hand.
+ *   'approve' => true  also set the row to approved, as the host's RSVP control
+ *                      on the event page, the console and a walk-in always have.
+ *
+ * List order: the answer is stored and, on a No, the next guest on the waiting
+ * list moves up. Nothing else changes, as before this function existed.
+ *
+ * First to say yes: a Yes takes a seat while one is open. After the last seat
+ * it is kept as a Yes on the waiting list, behind those already waiting; with
+ * the waitlist off it is refused and nothing is stored ('full'). A seated
+ * guest who stops saying Yes frees the seat for the head of the waiting list.
+ * A waiting guest who says No or Maybe leaves the list and is an ordinary
+ * invited guest again.
+ *
+ * Returns ok, changed (the stored answer differs from before), rsvp (stored
+ * now), old, seat ('seated' | 'waitlisted' | 'full' | 'none'), place (on the
+ * waiting list), promoted (names seated because of this answer), mode,
+ * event_id, username. ok is false, with error, when the row is missing
+ * ('not_found') or not open to a guest's answer ('not_open': pending, denied,
+ * held for a later wave, or waiting in list order).
+ *
+ * The whole decision is made inside one BEGIN IMMEDIATE (its own unless the
+ * caller already holds one), so two answers for the last seat cannot both win.
+ */
+function event_rsvp_record(PDO $db, int $invite_id, ?string $rsvp, array $opt = []): array {
+    $rsvp    = in_array($rsvp, ['yes', 'no', 'maybe'], true) ? $rsvp : null;
+    $isHost  = !empty($opt['host']);
+    $approve = !empty($opt['approve']);
+    $out = ['ok' => false, 'error' => '', 'changed' => false, 'rsvp' => null, 'old' => null, 'seat' => 'none',
+            'place' => null, 'promoted' => [], 'mode' => 'list', 'event_id' => 0, 'username' => '', 'status' => ''];
+
+    $own = !$db->inTransaction();
+    if ($own) $db->exec('BEGIN IMMEDIATE');
+    try {
+        $st = $db->prepare('SELECT id, event_id, username, rsvp, approval_status, occurrence_date FROM event_invites WHERE id = ?');
+        $st->execute([$invite_id]);
+        $inv = $st->fetch(PDO::FETCH_ASSOC);
+        $st->closeCursor();
+        if (!$inv) {
+            if ($own) $db->rollBack();
+            $out['error'] = 'not_found';
+            return $out;
+        }
+        $eid    = (int)$inv['event_id'];
+        $old    = ($inv['rsvp'] ?? '') !== '' ? (string)$inv['rsvp'] : null;
+        $status = (string)(($inv['approval_status'] ?? '') !== '' ? $inv['approval_status'] : 'approved');
+        $base   = $inv['occurrence_date'] === null;
+        // A row for one date of an old repeating event has no seats to count.
+        $cap    = $base ? event_capacity($db, $eid) : ['capacity' => 0, 'filled' => 0, 'waitlist' => false, 'mode' => 'list'];
+        $firstYes = $base && $cap['mode'] === 'first_yes';
+
+        $out['event_id'] = $eid;
+        $out['username'] = (string)$inv['username'];
+        $out['old']      = $old;
+        $out['rsvp']     = $old;
+        $out['mode']     = $firstYes ? 'first_yes' : 'list';
+        $out['status']   = $status;
+
+        if (!$isHost && $status !== 'approved' && !($firstYes && $status === 'waitlisted')) {
+            if ($own) $db->rollBack();
+            $out['error'] = 'not_open';
+            return $out;
+        }
+
+        $newStatus = $approve ? 'approved' : $status;
+        $sort      = null;
+        if ($firstYes) {
+            if ($rsvp === 'yes') {
+                if ($isHost) {
+                    // A seat by the host's hand: a waiting guest is seated. A
+                    // pending, denied or held row is only opened by 'approve'.
+                    if ($status === 'waitlisted') $newStatus = 'approved';
+                } elseif ($status === 'approved' && $old !== 'yes'
+                          && $cap['capacity'] > 0 && $cap['filled'] >= $cap['capacity']) {
+                    if (!$cap['waitlist']) {                      // full, and nowhere to wait
+                        if ($own) $db->rollBack();
+                        $out['ok']   = true;
+                        $out['seat'] = 'full';
+                        return $out;
+                    }
+                    $newStatus = 'waitlisted';
+                    $mx = $db->prepare('SELECT COALESCE(MAX(sort_order), 0) + 1 FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL');
+                    $mx->execute([$eid]);
+                    $sort = (int)db_val($mx);
+                }
+                // Already seated, or already waiting: nothing moves.
+            } elseif ($status === 'waitlisted') {
+                $newStatus = 'approved';                          // leaves the waiting list
+            }
+        }
+
+        $changed = $rsvp !== $old;
+        $set  = ['rsvp = ?', 'approval_status = ?'];
+        $args = [$rsvp, $newStatus];
+        if ($changed)        { $set[] = 'responded_at = ' . ($rsvp === null ? 'NULL' : "datetime('now')"); }
+        if ($sort !== null)  { $set[] = 'sort_order = ?'; $args[] = $sort; }
+        $args[] = $invite_id;
+        $db->prepare('UPDATE event_invites SET ' . implode(', ', $set) . ' WHERE id = ?')->execute($args);
+
+        // Did this answer give a seat back?
+        $freed = $firstYes
+               ? ($status === 'approved' && $old === 'yes' && $rsvp !== 'yes')
+               : ($base && $rsvp === 'no');
+        if ($freed) $out['promoted'] = maybe_promote_waitlisted($db, $eid);
+        if ($newStatus === 'waitlisted' && $status !== 'waitlisted') recompact_sort_order($db, $eid);
+
+        $out['ok']      = true;
+        $out['changed'] = $changed;
+        $out['rsvp']    = $rsvp;
+        $out['status']  = $newStatus;
+        if ($rsvp === 'yes') {
+            $out['seat'] = $newStatus === 'waitlisted' ? 'waitlisted' : 'seated';
+            if ($out['seat'] === 'waitlisted') $out['place'] = event_seat_place($db, $invite_id);
+        }
+        if ($own) $db->commit();
+        return $out;
+    } catch (Throwable $e) {
+        if ($own && $db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+}
+
+/**
+ * A host gives a guest a seat by hand, whatever the seat count says: the row
+ * is approved and marked Yes. A guest who was waiting is told a seat opened
+ * up, as when the waiting list moves by itself. Returns event_rsvp_record()'s
+ * answer plus was_waiting.
+ */
+function event_give_seat(PDO $db, int $invite_id): array {
+    $st = $db->prepare('SELECT event_id, username, approval_status FROM event_invites WHERE id = ? AND occurrence_date IS NULL');
+    $st->execute([$invite_id]);
+    $row = $st->fetch(PDO::FETCH_ASSOC);
+    $st->closeCursor();
+    if (!$row) return ['ok' => false, 'error' => 'not_found', 'was_waiting' => false];
+    // Held for a later wave: they have not been told there is an event, so a
+    // seat would be given to somebody who does not know to come. The host
+    // sends their wave, or moves them up, first.
+    if (($row['approval_status'] ?? '') === 'held') return ['ok' => false, 'error' => 'held', 'was_waiting' => false];
+    $waiting = ($row['approval_status'] ?? '') === 'waitlisted';
+    $res = event_rsvp_record($db, $invite_id, 'yes', ['host' => true, 'approve' => true]);
+    if ($res['ok'] && $waiting) {
+        require_once __DIR__ . '/_notifications.php';
+        queue_event_notification($db, (int)$row['event_id'], (string)$row['username'], 'waitlist_promoted');
+    }
+    return $res + ['was_waiting' => $waiting];
+}
+
+/** The id of a guest's own row on an event (not a row for one date of an old
+ *  repeating event), found by the name on the list. Null when there is none. */
+function event_invite_id_by_name(PDO $db, int $event_id, string $name): ?int {
+    $st = $db->prepare('SELECT id FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL ORDER BY id LIMIT 1');
+    $st->execute([$event_id, $name]);
+    $id = db_val($st);
+    return $id ? (int)$id : null;
+}
+
+/**
+ * A guest left the list or lost their place by something other than an answer
+ * (removed, denied, took themselves off). First to say yes: the seat goes to
+ * the head of the waiting list at once, and the hosts are told. List order:
+ * nothing, as before; the waiting list there moves on a No and on a save.
+ * Returns the names seated.
+ */
+function event_seat_freed(PDO $db, int $event_id): array {
+    if ($event_id <= 0) return [];
+    $cap = event_capacity($db, $event_id);
+    if (($cap['mode'] ?? 'list') !== 'first_yes') return [];
+    return maybe_promote_waitlisted($db, $event_id);
+}
+
+/**
+ * Record an answer that arrived as a text (SMS or WhatsApp) and word the
+ * reply. $inv carries invite_id, event_id, title, start_date. $user_id is the
+ * sender's account for the activity log (null when the sender was matched by
+ * the phone number typed on the invite and has no account). $from is the
+ * sending number, $channel 'SMS' or 'WhatsApp'.
+ *
+ * Returns ok (the answer was stored), reply (the line to send back), note
+ * (only when the answer did not simply take effect: the waiting list, or
+ * full; used when several events are answered at once) and res
+ * (event_rsvp_record()'s answer). The hosts are told when the answer changed.
+ */
+function event_rsvp_by_text(PDO $db, array $inv, string $rsvp, ?int $user_id, string $username, string $from, string $channel): array {
+    $title = (string)($inv['title'] ?? '');
+    $when  = (string)($inv['start_date'] ?? '');
+    $res   = event_rsvp_record($db, (int)$inv['invite_id'], $rsvp);
+    if (!$res['ok']) {
+        return ['ok' => false, 'reply' => "That event is not open for your RSVP right now.", 'note' => '', 'res' => $res];
+    }
+    if ($res['seat'] === 'full') {
+        $line = 'Sorry, "' . $title . '" on ' . $when . ' is full.';
+        return ['ok' => false, 'reply' => $line, 'note' => '"' . $title . '" is full.', 'res' => $res];
+    }
+    if ($user_id !== null) {
+        db_append('INSERT INTO activity_log (user_id, action, ip) VALUES (?, ?, ?)',
+                  [$user_id, "$channel RSVP $rsvp for event id: " . (int)$inv['event_id'], $from]);
+    }
+    if ($res['changed']) {
+        require_once __DIR__ . '/_notifications.php';
+        queue_rsvp_reply_notifications($db, (int)$inv['event_id'], null, $username, $username, $rsvp,
+            $res['seat'] === 'waitlisted' ? 'waitlist' : null, ['place' => $res['place']]);
+    }
+    $seat  = event_seat_sentence($res);
+    $reply = 'Got it! Your RSVP for "' . $title . '" on ' . $when . ' is now: ' . ucfirst($rsvp) . '.'
+           . ($seat !== '' ? ' ' . $seat : '');
+    $note  = $res['seat'] === 'waitlisted'
+           ? '"' . $title . '" is full, so you are on the waiting list' . ($res['place'] ? ' (number ' . (int)$res['place'] . ')' : '') . '.'
+           : '';
+    return ['ok' => true, 'reply' => $reply, 'note' => $note, 'res' => $res];
+}
+
+/**
+ * One sentence telling a guest where their answer left them, for a page, a
+ * text reply or an email: the waiting list and their place on it, a refusal
+ * because it is full, or (first to say yes only) that they have a seat. Empty
+ * when there is nothing to add, which is every answer in list order.
+ */
+function event_seat_sentence(array $res): string {
+    $seat = (string)($res['seat'] ?? '');
+    if ($seat === 'waitlisted') {
+        $n = (int)($res['place'] ?? 0);
+        return "It's full, so you're on the waiting list" . ($n > 0 ? ' (number ' . $n . ')' : '') . ". We'll tell you if a seat opens up.";
+    }
+    if ($seat === 'full') return "Sorry, it's full.";
+    if ($seat === 'seated' && ($res['mode'] ?? '') === 'first_yes') return 'You have a seat.';
+    return '';
 }
 
 /**
  * Re-number sort_order for all invites on an event so that:
  *   1. Approved non-declined come first (by their current sort_order)
  *   2. Waitlisted come next
- *   3. Declined (rsvp='no') come last
+ *   3. Guests held for a later wave, wave by wave
+ *   4. Declined (rsvp='no') come last
  * This keeps the edit view's divider line and declined section consistent
  * after promotions or RSVP changes.
  */
@@ -4630,10 +5072,12 @@ function recompact_sort_order(PDO $db, int $event_id): void {
         "SELECT id FROM event_invites
          WHERE event_id = ? AND occurrence_date IS NULL
          ORDER BY
-            CASE WHEN rsvp = 'no' THEN 2
+            CASE WHEN rsvp = 'no' THEN 3
+                 WHEN approval_status = 'held' THEN 2
                  WHEN approval_status = 'waitlisted' THEN 1
                  ELSE 0 END,
-            COALESCE(sort_order, 999999)"
+            CASE WHEN approval_status = 'held' THEN invite_wave ELSE 0 END,
+            COALESCE(sort_order, 999999), id"
     );
     $rows->execute([$event_id]);
     $upd = $db->prepare('UPDATE event_invites SET sort_order = ? WHERE id = ?');

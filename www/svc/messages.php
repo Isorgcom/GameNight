@@ -51,11 +51,16 @@ function gn_invitations_send(PDO $db, array $actor, int $event_id): array {
 function gn_invite_resend(PDO $db, array $actor, int $event_id, string $username): array {
     $ev = gn_event_guard($db, $actor, $event_id);
     if (isset($ev['ok'])) return $ev;
-    $chk = $db->prepare('SELECT username, user_id FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL');
+    $chk = $db->prepare('SELECT username, user_id, approval_status FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL');
     $chk->execute([$event_id, $username]);
     $row = $chk->fetch(PDO::FETCH_ASSOC);
     $chk->closeCursor();
     if (!$row) return gn_err('invite_not_found', 'Invitee not found on this event.', 404);
+    // Held for a later wave: there is no invitation to send again. (The sender
+    // would drop it, and this would answer "sent".)
+    if (($row['approval_status'] ?? '') === 'held') {
+        return gn_err('guest_held', $row['username'] . ' is in a later wave and has not been invited yet. Send their wave, or move them to the first wave.', 409);
+    }
     if ($off = gn_notifications_off()) return $off;
     // A brake on repeats (v1.36.0): a connected app may resend one guest's
     // invitation once a day, the site three times (a host fixing a typo).

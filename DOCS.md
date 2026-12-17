@@ -27,6 +27,9 @@ A complete guide to setting up, configuring, and using Game Night — your self-
   - [Inviting People](#inviting-people)
   - [Event Managers](#event-managers)
   - [RSVP System](#rsvp-system)
+  - [Seating: who gets a seat](#seating-who-gets-a-seat)
+  - [Groups of people](#groups-of-people)
+  - [Invitations in waves](#invitations-in-waves)
 - [Poker Game Management](#poker-game-management)
   - [Setting Up a Game](#setting-up-a-poker-game)
   - [Tournament Mode](#tournament-mode)
@@ -65,6 +68,7 @@ A complete guide to setting up, configuring, and using Game Night — your self-
   - [Endpoints](#endpoints)
   - [Reference: reading](#reference-reading)
   - [Reference: contacts](#reference-contacts)
+  - [Reference: groups and waves](#reference-groups-and-waves)
   - [Reference: changing](#reference-changing)
   - [Reference: running a game](#reference-running-a-game)
   - [A worked example](#a-worked-example)
@@ -379,6 +383,52 @@ RSVP options: **Yes**, **No**, and optionally **Maybe** (configurable in admin s
 
 Event creators are notified when someone changes their RSVP.
 
+### Seating: who gets a seat
+
+An event with a seat limit (tables times seats for a poker game, **Max guests** otherwise) has a **Seating** choice under **Guest options** in the editor:
+
+- **List order** (what a new event starts with). The top of the Invited list holds the seats. Everyone below the cutoff is on the waitlist before anyone has answered, and moves up in list order as people above say No.
+- **First to say yes.** Everyone on the list is invited and can answer, and the invitation says how many seats there are. A Yes takes a seat; a Maybe takes none. A Yes after the last seat is kept as a Yes on the waiting list in the order it arrived, and the guest is told their place. When a seated guest says No or is removed, the first waiting guest is seated at once: that guest is told, and so are the hosts ("X got the open seat"). With the waitlist off, a Yes to a full game is refused ("The game is full").
+
+In both, a host can give anyone a seat by hand (**Give seat** in the editor and on the event page), a walk-in or a buy-in at the table always seats, and lowering the seat count never takes a seat away. The poker RSVP deadline applies to list order only.
+
+A guest's status (approved, waiting, pending, denied, not invited yet) is kept by the server. Saving the editor changes the order of the list and who is on it; it never moves a guest who has answered back to where they were before they answered.
+
+### Groups of people
+
+A group is a named set of people a host adds to a guest list in one action.
+
+- **A host's own groups** hold people from their contacts. **Contacts** has a **People | Groups** switch; **+ New group** opens a page to name the group and tick who is in it, and each contact's own page has a **Groups** tick list.
+- **A league's groups** hold its members, with or without an account. The league's owner and managers keep them on the **Members** tab; an ordinary member cannot see that they exist.
+- A person can be in several groups. A group's name is the host's label and is never shown to a guest.
+- In the event editor, **+ Add a group** above the Invited list adds everyone in a group, or every member of the event's league. People already on the list are skipped. The group is copied as it stands at that moment: changing it later does not change the event.
+- **People from**, above the list of names, chooses whose people the picker shows (your contacts, or one of your leagues) without moving the event to that league. Changing the **League** of a saved event that has guests asks first and says what it does: that league's members can see the event, its owner and managers can run it, guests who are not members are invited to join it, and the game counts in its standings.
+
+Up to 50 groups per host and per league, 500 people in a group, 40 characters in a name.
+
+### Invitations in waves
+
+Every guest is in a wave of invitations: wave 1 unless the host says otherwise. Wave 1 is invited by **Send Invitations**, as always. A guest in a later wave that has not gone out is **held**:
+
+- they are sent nothing (no invitation, reminder, host message or cancellation notice);
+- they cannot see the event unless they could anyway (a public event, or their league's), and then only as anyone else can, with nothing saying they are on the list;
+- they are on no guest list, in no event chat, not on the console's roster, and a personal link made for them says it has expired.
+
+Sending a wave invites its people, and from then on they compete for the open seats like everyone else: an invitation holds no seat, whichever wave it came in. A wave goes out one of two ways.
+
+- **By hand.** **Send now** in the **Waves of invitations** box on the event page. It goes out whether or not seats are open.
+- **On a timer.** **Schedule send** switched on with a date and time on the wave's header in the editor, or **Set a time** on the event page. When the time comes the wave is sent only if a seat is open and the first invitations have gone out. Otherwise it is not sent: the hosts get a notice saying why (every seat was taken, the first invitations had not been sent, or the event had started), the box shows it in amber, and **Send now** still works.
+
+In the editor, **+ Add a later wave** splits the Invited list into sections under one-row headers: **First invitations**, then **Wave 2: not invited yet**, each with the number of people in it. The people under a wave's header are in that wave. One section is the one new people join: it is tinted and its button reads **Adding here**. That is the wave just added, or the section whose name or **+ Add people** was pressed, and every way of adding follows it (the list of users, **+ Add Name**, **+ Add a group**). Someone already on the list is moved by dragging them across a header. The editor opens with it on the first invitations. A wave's header also carries a **Schedule send** switch. It is off for a wave the host sends by hand; switched on, the date and time appear under the header. Switching it off again takes the time away. The **×** beside a wave's name removes the wave, and its people join the section above. Up to nine waves.
+
+Rules worth knowing:
+
+- Waves need first-to-say-yes seating. Putting anyone in a later wave switches the event to it and says so, and the event cannot go back to list order while anyone is held.
+- Only a guest who has not been told about the event can be held: not one who was sent an invitation, has answered, joined by a link, or is a co-host. The creator of the event is never held.
+- A held guest who signs up by themselves on an event they can see takes their place on the list like anyone else who signs up.
+- A copy of an event (**Duplicate event**) keeps the seating and each guest's wave. Every later wave starts unsent again, and no timer is copied.
+- The timers are run by cron (see [Cron Setup](#cron-setup)): a wave goes out at the first run after its time, which with the container's own timer is within five minutes.
+
 ### Share an invite link
 
 For people the host has no contact details for, the event page's **Share invite** button (upcoming events, hosts only) opens a panel with a link to `/invite.php?e=<id>&t=<token>`:
@@ -573,7 +623,7 @@ Automated reminders require a cron job that calls the reminder endpoint.
 
 Or use the Docker container's built-in timer if configured in `docker-compose.yml`.
 
-Besides reminders, each run drains queued notifications, processes RSVP deadlines, prunes expired tokens and old logs, and removes self-registered accounts that never verified within 7 days (`UNVERIFIED_ACCOUNT_DAYS`; accounts with anything attached, or made at the door or through the API, are left alone).
+Besides reminders, each run sends the waves of invitations whose time has come, drains queued notifications, processes RSVP deadlines, prunes expired tokens and old logs, and removes self-registered accounts that never verified within 7 days (`UNVERIFIED_ACCOUNT_DAYS`; accounts with anything attached, or made at the door or through the API, are left alone).
 
 ---
 
@@ -1799,6 +1849,8 @@ curl -H 'Authorization: Bearer gnp_YOUR_TOKEN' https://your-site.com/api/v2/me
 
 An account holder's email address and phone number are never returned, to anyone. The only contact details the API gives out are ones a host or league typed in by hand for someone without an account.
 
+A guest who is held for a later wave of invitations (see [Invitations in waves](#invitations-in-waves)) is not a guest yet as far as their own token goes: the event is not among their events as a guest, and if they can see it anyway, through its league or because it is public, they are a `viewer` and the guest list does not name them.
+
 ### Endpoints
 
 | Method and path | What it returns |
@@ -1806,9 +1858,13 @@ An account holder's email address and phone number are never returned, to anyone
 | `GET /me` | The token's owner, its permissions, the site's name and timezone, and your leagues |
 | `GET /me/contacts` | Your contacts. `search` matches name, email or phone. `has_account`, `user_id` and `account_name` are filled only for people you already share a league or event with |
 | `GET /events`, `GET /me/events` | Events you can see. `from`, `to` (default today to +90 days, at most 366 days), `role=any\|host\|guest`, `league_id`, `include_cancelled=1` |
-| `GET /events/{id}` | One event: RSVP totals, your role and answer, capacity, how its invitation looks (`invite_design`), and a summary of its game |
+| `GET /me/groups` | Your groups of contacts. `people=1` lists who is in each; `all=1` adds the groups of leagues you run |
+| `GET /leagues/{id}/groups` | *Owner or manager.* The league's groups of members. `people=1` lists who is in each |
+| `GET /groups/{group_id}` | One group with its people |
+| `GET /events/{id}` | One event: RSVP totals, your role and answer, capacity and open seats, its `seating`, how its invitation looks (`invite_design`), and a summary of its game. The host also gets its later `waves` of invitations |
 | `GET /invite-designs` | What an invitation can look like: `themes` (backgrounds), `accents`, `fonts` and `effects`, each a `key` and a `name`, and the ready-made `looks` with the four parts each one sets |
-| `GET /events/{id}/invites` | The guest list. The host also gets each invite's state |
+| `GET /events/{id}/invites` | The guest list. The host also gets each invite's state: its status, wave, place on the waiting list and when the guest answered |
+| `GET /events/{id}/waves` | *Host.* The later waves of invitations: people in each, how many are still held, when it went out or is timed to, and whether a timer was passed over |
 | `GET /events/{id}/game` | *Host.* The whole game: setup, players, prize pool, payouts with amounts, blinds, clock, and which timer display and layout it uses |
 | `GET /presets` | What a game can be set up from, as the check-in console lists it: `game_presets` (saved setups), `blind_schedules` and `timer_layouts` (the built-ins and saved ones). Each says whose it is: `site default`, `site`, `league` or `mine` |
 | `GET /events/{id}/game/results` | *Host or league member.* Finishing order with what each player put in and took home |
@@ -1831,6 +1887,10 @@ Changes. The permission each needs is in the second column.
 | `POST /me/contacts` | `events` | Add one contact, or `{"contacts": [...]}` for up to 200 |
 | `PATCH /me/contacts/{contact_id}` | `events` | Change a contact. Only what you send changes |
 | `DELETE /me/contacts/{contact_id}` | `events` | Remove a contact |
+| `POST /me/groups` | `events` | Make a group of your contacts: `name`, `people` (contact ids) |
+| `POST /leagues/{id}/groups` | `events` | *Owner or manager.* Make a group of the league's members: `name`, `people` (member ids) |
+| `PATCH /groups/{group_id}` | `events` | Change a group: `name`; `people` (the whole set), or `add_people` and `remove_people` |
+| `DELETE /groups/{group_id}` | `events` | Delete a group. Its people, and the events they were added to, are untouched |
 | `PATCH /leagues/{league_id}/members/{member_id}` | `events` | Owner or manager. A pending contact: `name`, `email`, `phone`, keeping at least an email or a phone. A member with an account: `known_as` only; their own details are theirs. Only what you send changes |
 | `POST /leagues/{league_id}/members/{member_id}/resend` | `messages` | Owner or manager. Send a pending contact their invitation again, with a fresh link |
 | `DELETE /leagues/{league_id}/members/{member_id}` | `events` | Owner or manager. Remove a member, or a person added by contact who has not joined. A member with an account is told; the owner cannot be removed (`409 cannot_remove_owner`) |
@@ -1838,13 +1898,15 @@ Changes. The permission each needs is in the second column.
 | `PATCH /events/{id}` | `events` | *Host.* Change any of the create fields except `guests` |
 | `POST /events/{id}/cancel` | `events` | *Host.* Call it off and keep it: every guest is told, and it can still be duplicated |
 | `DELETE /events/{id}` | `events` | *Host.* Delete for good, with guest list, messages and game. Needs a one-time `confirm` code |
-| `POST /events/{id}/duplicate` | `events` | *Host.* A new event copied from this one, guest list and invite design included, nobody's answer carried over. Body: `start_at` (required), `title`, `end_at` |
+| `POST /events/{id}/duplicate` | `events` | *Host.* A new event copied from this one, guest list, seating, waves and invite design included, nobody's answer carried over. Body: `start_at` (required), `title`, `end_at` |
 | `PUT /events/{id}/design` | `events` | *Host.* How the invitation looks: `look`, `theme`, `accent`, `font`, `effect`, `remove_cover`, `copy_from_event_id`. Only what you send changes. See below |
-| `POST /events/{id}/invites` | `events` | *Host.* Add guests: `{"guests": [...]}`. Someone already listed is skipped |
-| `PATCH /events/{id}/invites/{invite_id}` | `events` | *Host.* `rsvp` (`yes`, `no`, `maybe` or `null`), `role` (`invitee` or `manager` for a co-host) |
+| `POST /events/{id}/invites` | `events` | *Host.* Add guests: `{"guests": [...]}`, and/or everyone in a group with `group_id`; `wave` holds them for a later wave of invitations. Someone already listed is skipped |
+| `PATCH /events/{id}/invites/{invite_id}` | `events` | *Host.* `rsvp` (`yes`, `no`, `maybe` or `null`), `role` (`invitee` or `manager` for a co-host), `wave` (1 to 9), `give_seat` (`true`; also needs `messages` when the guest is on the waiting list, because they are told) |
 | `DELETE /events/{id}/invites/{invite_id}` | `events` | *Host.* Take a guest off the list. On an upcoming event they are told |
 | `POST /events/{id}/invites/{invite_id}/approve`, `.../deny` | `events` | *Host.* Answer a guest who asked to come or is on the waitlist. Approving tells them and, for a poker game, seats them |
-| `POST /events/{id}/invitations/send` | `messages` | *Host.* Invite every approved guest who has not had an invitation. Safe to repeat |
+| `POST /events/{id}/invitations/send` | `messages` | *Host.* Invite every approved guest who has not had an invitation. Safe to repeat. Guests held for a later wave are not included |
+| `POST /events/{id}/waves/{n}/send` | `messages` | *Host.* Send wave `n` (2 to 9) now: its held guests are invited. Goes out whether or not seats are open |
+| `PUT /events/{id}/waves/{n}` | `events` | *Host.* When wave `n` goes out by itself: `{"send_at": "2026-12-10T18:00:00-06:00"}`, or `{"send_at": null}` for no timer. Setting a time also needs `messages` |
 | `POST /events/{id}/invites/{invite_id}/resend` | `messages` | *Host.* Send one guest their invitation again |
 | `POST /events/{id}/nudge` | `messages` | *Host.* Remind invited guests who have not answered. Once a day per guest at most |
 | `POST /events/{id}/messages` | `messages` | *Host.* Message the guests. Body: `subject`, `body`, `audience` (`yes`, `yes_maybe` or `all`; default `yes`) |
@@ -1906,10 +1968,11 @@ Only `title` and `start_at` are required. The event is made exactly as the edito
 | `requires_approval`, `hide_guest_list`, `waitlist_enabled` | boolean | `waitlist_enabled` defaults to on |
 | `guest_list_public` | boolean | The shared invite link shows who is on the list, as first name and last initial. Cannot be true together with `hide_guest_list` (400 `bad_field`); turning either one on turns the other off |
 | `max_guests` | integer | For an event that is not a poker game |
+| `seating` | string | `list` (default): the top of the guest list has the seats. `first_yes`: everyone is invited and the first to say yes are seated. See [Seating](#seating-who-gets-a-seat) |
 | `rsvp_deadline_hours` | integer | Hours before the start |
 | `reminders_enabled` | boolean | Default on |
 | `reminder_minutes` | array | Minutes before the start, e.g. `[1440, 120]`. Leave out for the site's schedule; `[]` for none |
-| `guests` | array | Each is `{"contact_id": 7}`, `{"user_id": 12}` or `{"name": "Dave", "email": "...", "phone": "..."}`, optionally with `"role": "manager"` |
+| `guests` | array | Each is `{"contact_id": 7}`, `{"user_id": 12}` or `{"name": "Dave", "email": "...", "phone": "..."}`, optionally with `"role": "manager"`, or with `"wave": 2` (up to 9) to hold them for a later wave of invitations, which makes the event `first_yes` |
 
 A guest given by `contact_id` is one of your contacts: if that contact has an account, the invite reaches it. Contacts say whether they have an account only for people you already share a league or event with (v1.38.0), so name a contact by its id rather than looking for its account. A guest given by `user_id` must be someone you can already name: a member of a league you are in, one of your contacts, or yourself. Anyone else answers `guest_not_found`, so an id cannot be used to find out who has an account. A typed-in name that matches an account's username is linked to that account, as the editor does.
 
@@ -2047,7 +2110,7 @@ The first call to make: it says who the token is, what it may do, and which leag
 }
 ```
 
-`my_role` is `host`, `guest` or `viewer` (you can see it, for example through your league, but are not on the list). `GET /events/{id}` returns one such object as `event`, with these added: `capacity` (seats, or `null` for no limit), `rsvp_deadline_hours`, `guest_list_hidden`, `guest_list_public`, `league_name`, `invite_design` (how the invitation looks, as `PUT /events/{id}/design` answers it; the host's copy also has `design_url`), and `game` (`status`, `game_type`, `buyin_cents`, `tables`, `seats_per_table`; `null` when it is not a poker event or has no game yet).
+`my_role` is `host`, `guest` or `viewer` (you can see it, for example through your league, but are not on the list). `GET /events/{id}` returns one such object as `event`, with these added: `seating` (`list` or `first_yes`), `open_seats` (seats nobody holds, or `null` for no limit), and for the host `first_invitations_out` and `waves` (as `GET /events/{id}/waves` gives them), `capacity` (seats, or `null` for no limit), `rsvp_deadline_hours`, `guest_list_hidden`, `guest_list_public`, `league_name`, `invite_design` (how the invitation looks, as `PUT /events/{id}/design` answers it; the host's copy also has `design_url`), and `game` (`status`, `game_type`, `buyin_cents`, `tables`, `seats_per_table`; `null` when it is not a poker event or has no game yet).
 
 #### `GET /api/v2/events/{id}/invites`
 
@@ -2056,16 +2119,19 @@ The first call to make: it says who the token is, what it may do, and which leag
   "event_id": 886, "is_host": true, "count": 2,
   "invites": [
     { "invite_id": 3583, "user_id": 301, "name": "Sam", "rsvp": "yes", "role": "manager",
-      "status": "approved", "has_account": true, "email": null, "phone": null, "joined_via": null },
-    { "invite_id": 3584, "user_id": null, "name": "Dave", "rsvp": null, "role": "invitee",
-      "status": "waitlisted", "has_account": false, "email": null, "phone": "+15550100199", "joined_via": null }
+      "status": "approved", "wave": 1, "waitlist_place": null, "answered_at": "2026-12-02T15:04:11Z",
+      "has_account": true, "email": null, "phone": null, "joined_via": null },
+    { "invite_id": 3584, "user_id": null, "name": "Dave", "rsvp": "yes", "role": "invitee",
+      "status": "waitlisted", "wave": 2, "waitlist_place": 1, "answered_at": "2026-12-03T09:30:42Z",
+      "has_account": false, "email": null, "phone": "+15550100199", "joined_via": null }
   ]
 }
 ```
 
 - `invite_id` is what the guest endpoints take.
 - `rsvp` is `yes`, `no`, `maybe` or `null` (not answered). `role` is `invitee` or `manager` (a co-host).
-- `status`, `has_account`, `email`, `phone` and `joined_via` are for the host only. `status` is `approved`, `pending` (asked to come, waiting on you), `waitlisted` or `denied`. A guest sees approved people's `name`, `rsvp` and `role`, or `403 guest_list_hidden`.
+- `status`, `wave`, `waitlist_place`, `answered_at`, `has_account`, `email`, `phone` and `joined_via` are for the host only. `status` is `approved`, `pending` (asked to come, waiting on you), `waitlisted`, `denied`, or `held` (in a wave of invitations that has not gone out: not invited, and not to be counted as someone who has not answered). A guest sees approved people's `name`, `rsvp` and `role`, or `403 guest_list_hidden`, and never a held guest.
+- `wave` is the wave of invitations the guest is in (1 for most). `waitlist_place` is their place in line when `status` is `waitlisted`, otherwise `null`. `answered_at` is when their current answer was given.
 - `email` and `phone` are filled only for a guest typed in by hand; for someone with an account they are always `null`.
 
 #### `GET /api/v2/events/{id}/messages`
@@ -2184,6 +2250,48 @@ With a list, each contact is taken on its own: one whose email you already have 
 
 `PATCH /me/contacts/{contact_id}` changes only the fields sent. Send `""` to clear the email or the phone; one of the two has to remain. `DELETE` removes the contact and leaves any event they are already invited to as it is.
 
+### Reference: groups and waves
+
+A group is a named set of people: your own groups hold your contacts, a league's hold its members. Nobody is told when a group is made or changed, and its name is never shown to a guest.
+
+```json
+{ "count": 2, "groups": [
+    { "id": 60, "name": "Backups", "scope": "contacts", "league_id": null, "league_name": null, "count": 2 },
+    { "id": 61, "name": "Tier 1", "scope": "league", "league_id": 27, "league_name": "Thursday League", "count": 9 } ] }
+```
+
+`GET /groups/{group_id}`, and every answer to a change, gives one group as `group` with its `people`. In a group of contacts each person is a contact as `GET /me/contacts` lists it, with `contact_id`; in a league's group each is a roster member with `member_id`. Those are the ids `people`, `add_people` and `remove_people` take.
+
+```json
+{ "name": "Backups", "people": [57, 58] }
+```
+
+- `POST` needs a `name`, up to 40 characters, one of a kind among your groups or within the league (`409 duplicate_group`).
+- `PATCH` changes only what is sent. `people` replaces the whole set; `add_people` and `remove_people` change it; `people` cannot be sent with the other two. An id that is not one of your contacts, or not a member of that league, refuses the whole call (`404 person_not_found`).
+- A group stays where it was made: it cannot be moved to a league or out of one.
+- Somebody else's group, and a league's group for anyone but its owner and managers, is `404 group_not_found`. Asking for a league's groups as an ordinary member is `403 forbidden`.
+
+`GET /events/{id}/waves`:
+
+```json
+{ "event_id": 886, "seating": "first_yes", "capacity": 9, "open": 2, "first_invitations_out": true,
+  "waves": [
+    { "wave": 2, "people": 6, "held": 0, "sent_at": "2026-12-05T18:00:07Z", "send_at": null, "skipped_at": null, "skip_reason": null },
+    { "wave": 3, "people": 4, "held": 4, "sent_at": null, "send_at": "2026-12-09T00:00:00Z", "skipped_at": null, "skip_reason": null } ] }
+```
+
+- Wave 1 is not listed: it is everyone else, invited by `POST /events/{id}/invitations/send`.
+- `people` is everyone in the wave; `held` is how many of them have not been invited. `open` is the number of seats nobody holds (`null` with no limit).
+- `send_at` is the wave's timer. `skipped_at` and `skip_reason` say a timer came up and the wave was not sent: `full` (every seat was taken), `first_not_sent` (the first invitations had not gone out) or `started` (the event had begun). The hosts were told at the time.
+
+`POST /events/{id}/waves/{n}/send` invites the wave's held guests, seats open or not:
+
+```json
+{ "event_id": 886, "wave": 3, "invited": 4, "queued": 4, "open": 2, "notifications_off": false }
+```
+
+A wave with nobody left to invite answers `409 wave_empty`. `PUT /events/{id}/waves/{n}` sets or clears the timer and answers `{"event_id": 886, "wave": 3, "send_at": "2026-12-09T00:00:00Z"}`. The time needs its UTC offset, must be ahead of now and before the event starts, and the wave must have someone held in it (`409 wave_empty`, or `409 wave_sent` once it has gone out). Setting a time needs the `messages` permission as well as `events`, because the site sends later on the token's say; clearing one does not.
+
 ### Reference: changing
 
 #### `PATCH /api/v2/events/{id}`
@@ -2195,6 +2303,7 @@ Takes any of the create fields except `guests`, and changes only those. The answ
 - When the start moves, the event's reminders are re-timed. Guests are not otherwise told, as on the site; `time_changed: true` is your cue to message them.
 - The game's buy-in, tables and seats change only if `poker` is sent. Everything else about the game is set from the game's own Setup.
 - A cancelled event answers `409 event_cancelled`: duplicate it instead.
+- `"seating": "list"` is refused while any guest is held for a later wave (`409 waves_need_first_yes`): send the wave, or move those guests to wave 1, first.
 
 #### `POST /api/v2/events/{id}/cancel`, `DELETE /api/v2/events/{id}`, `POST /api/v2/events/{id}/duplicate`
 
@@ -2216,7 +2325,7 @@ Deleting removes the event with its guest list, messages, comments and game resu
   "confirm_code": "cfm_8d1f4c2a9b7e3d60a5c4f1e2" }
 ```
 
-Duplicating takes `start_at` (required), and optionally `title` and `end_at`. The copy has the original's details, game settings, reminder schedule, invite design (with a copy of the cover picture that is its own) and guest list (people who were turned down are left off), with every answer cleared, and no end unless one is sent. The answer is the new event with `"created": true` and `"copied_from"`.
+Duplicating takes `start_at` (required), and optionally `title` and `end_at`. The copy has the original's details, game settings, reminder schedule, invite design (with a copy of the cover picture that is its own) and guest list (people who were turned down are left off), with every answer cleared, and no end unless one is sent. The seating is kept, and so is each guest's wave: everyone in a later wave is held again in the copy, with no timers. The answer is the new event with `"created": true` and `"copied_from"`.
 
 #### `PUT /api/v2/events/{id}/design`
 
@@ -2261,7 +2370,25 @@ curl -X PUT $API/events/886/design -H "$AUTH" -H 'Content-Type: application/json
 }
 ```
 
-Someone already on the list is skipped, so sending the same list twice is harmless. With a waitlist, anyone past capacity (seats times tables for a poker game, `max_guests` otherwise) is added as `waitlisted`. A hand-typed guest is also added to your contacts and, for a league event, to the league's pending list, as the editor does. At most 200 guests per event.
+Someone already on the list is skipped, so sending the same list twice is harmless. In list-order seating with a waitlist, anyone past capacity (seats times tables for a poker game, `max_guests` otherwise) is added as `waitlisted`; in first-to-say-yes seating nobody is, because a guest who has not answered holds no seat.
+
+`guests` is optional when `group_id` is sent: everyone in that group is added, as the group stands now. `wave` (1 to 9, default 1) is the wave of invitations for everyone in the call who names none of their own. In a wave that has not gone out, the guests are added as `held`:
+
+```json
+{ "group_id": 60, "wave": 2 }
+```
+
+```json
+{
+  "event_id": 886,
+  "added": [ { "invite_id": 3840, "name": "Dave Stone", "has_account": false, "status": "held", "wave": 2 },
+             { "invite_id": 3841, "name": "Erin Cole", "has_account": false, "status": "held", "wave": 2 } ],
+  "already_on_list": [], "waitlisted": 0, "held": 2, "seating": "first_yes", "invitations_sent": false,
+  "note": "2 guests are held for a later wave: not invited, and unable to see the event, until that wave is sent. The event is now first to say yes: waves of invitations need it."
+}
+```
+
+Waves need first-to-say-yes seating, so the first held guest switches the event to it, and `note` says so. A co-host cannot be held (`400 bad_field`), and an empty group is `409 group_empty`. A hand-typed guest is also added to your contacts and, for a league event, to the league's pending list, as the editor does. At most 200 guests per event.
 
 #### `PATCH`, `DELETE /api/v2/events/{id}/invites/{invite_id}`, and `.../approve`, `.../deny`
 
@@ -2271,6 +2398,10 @@ Someone already on the list is skipped, so sending the same list twice is harmle
 
 - `rsvp`: `yes`, `no`, `maybe` or `null` to clear it. The host may answer for a guest at any time; a "no" can free a seat, and `promoted_from_waitlist` says how many moved up.
 - `role`: `manager` makes the guest a co-host who can do everything a host can on this event. Only someone with an account can be one (`409 needs_account`).
+- `wave`: 1 to 9. Into a wave that has not gone out, the guest is held, which works only for someone nobody has told yet; anyone who was sent an invitation or has answered answers `409 guest_invited`. Into wave 1 or a wave already sent, a held guest becomes an ordinary one, invited by the next `POST /events/{id}/invitations/send`.
+- `give_seat`: `true` gives the guest a seat whatever the seat count says and records a Yes for them. A guest who was on the waiting list is told, so in that case the token needs `messages` too. Not together with `rsvp`.
+- The answer also carries the guest's `status`, `rsvp` and `wave` after the change, and a `note` when they were held, released or seated.
+- A held guest has not been invited, so recording an answer for them, giving them a seat, approving or denying them, and sending their invitation again all answer `409 guest_held`. Removing one tells nobody and needs no confirmation.
 
 ```json
 { "event_id": 886, "invite_id": 3839, "name": "Hal", "removed": true, "guest_notified": true }
@@ -2467,12 +2598,12 @@ curl -H "$AUTH" "$API/leagues/27/standings?range=ytd&rank=points"
 
 | HTTP | `error` | Meaning |
 |---|---|---|
-| `400` | `bad_date`, `bad_window`, `bad_range`, `bad_rank`, `bad_role`, `bad_player_key`, `bad_json`, `bad_field`, `unknown_field`, `nothing_to_change`, `too_many_guests`, `bad_idempotency_key`, `event_not_saved` | The request is wrong; `message` says how |
+| `400` | `bad_date`, `bad_window`, `bad_range`, `bad_rank`, `bad_role`, `bad_player_key`, `bad_json`, `bad_field`, `unknown_field`, `nothing_to_change`, `too_many_guests`, `too_many_groups`, `too_many_people`, `bad_idempotency_key`, `event_not_saved` | The request is wrong; `message` says how |
 | `401` | `missing_token`, `invalid_token`, `token_expired`, `league_key_not_accepted` | No usable token |
-| `403` | `not_event_host`, `not_league_manager`, `guest_list_hidden`, `results_not_available`, `missing_scope`, `public_needs_admin`, `events_not_allowed` | You can see it, but may not do or read this |
-| `404` | `event_not_found`, `league_not_found`, `season_not_found`, `player_not_found`, `invite_not_found`, `guest_not_found`, `contact_not_found`, `member_not_found`, `request_not_found`, `entry_not_found`, `preset_not_found`, `schedule_not_found`, `layout_not_found`, `game_not_set_up`, `not_found` | It does not exist, or it is not yours to see |
+| `403` | `not_event_host`, `not_league_manager`, `guest_list_hidden`, `results_not_available`, `missing_scope`, `messages_permission_needed`, `forbidden`, `public_needs_admin`, `events_not_allowed` | You can see it, but may not do or read this |
+| `404` | `event_not_found`, `league_not_found`, `season_not_found`, `player_not_found`, `invite_not_found`, `guest_not_found`, `contact_not_found`, `member_not_found`, `group_not_found`, `person_not_found`, `request_not_found`, `entry_not_found`, `preset_not_found`, `schedule_not_found`, `layout_not_found`, `game_not_set_up`, `not_found` | It does not exist, or it is not yours to see |
 | `405` | `method_not_allowed` | The path exists but not with that method |
-| `409` | `not_a_poker_event`, `event_cancelled`, `confirmation_required`, `already_decided`, `duplicate_contact`, `cannot_remove_owner`, `already_member`, `schedule_empty`, `needs_account`, `notifications_off`, `game_refused`, `rebuys_closed`, `rebuy_limit`, `not_a_tournament`, `not_a_cash_game`, `not_bought_in`, `already_out`, `not_out`, `nothing_to_undo`, `already_voided`, `player_has_money_in`, `game_finished`, `game_not_finished`, `last_table` | It cannot be done as things stand; `message` says why |
+| `409` | `not_a_poker_event`, `event_cancelled`, `confirmation_required`, `already_decided`, `guest_held`, `guest_invited`, `waves_need_first_yes`, `wave_empty`, `wave_sent`, `group_empty`, `duplicate_group`, `duplicate_contact`, `cannot_remove_owner`, `already_member`, `schedule_empty`, `needs_account`, `notifications_off`, `game_refused`, `rebuys_closed`, `rebuy_limit`, `not_a_tournament`, `not_a_cash_game`, `not_bought_in`, `already_out`, `not_out`, `nothing_to_undo`, `already_voided`, `player_has_money_in`, `game_finished`, `game_not_finished`, `last_table` | It cannot be done as things stand; `message` says why |
 | `429` | `rate_limited`, `write_limit`, `host_message_limit` | Too many requests in a minute, changes in an hour, or host messages in a day |
 | `503` | `busy` | The site was busy writing. Nothing changed; ask again |
 
@@ -2524,7 +2655,7 @@ Any other MCP client that speaks Streamable HTTP works the same way, by OAuth or
 
 ### What Claude will and will not do on its own
 
-- **It asks before it reaches people.** The tools that send email or texts say so in capitals in their descriptions (`send_invitations`, `nudge_guests`, `message_guests`, `resend_invitation`, `add_league_member`, `resend_league_invite`), and `cancel_event` says it tells every guest. Without the **messages** permission on the token those tools are not offered at all.
+- **It asks before it reaches people.** The tools that send email or texts say so in capitals in their descriptions (`send_invitations`, `send_wave`, `nudge_guests`, `message_guests`, `resend_invitation`, `add_league_member`, `resend_league_invite`), and `cancel_event` says it tells every guest. Without the **messages** permission on the token those tools are not offered at all.
 - **What reaches people or cannot be undone takes two steps.** Cancelling or deleting an event, removing a guest, messaging the guests, finishing a game and resetting the clock first answer with what would happen and a one-time code; only a second call carrying that code does it, and the code fits only that action and, for a message, that exact text. Claude asks you in between.
 - **Other people's words are marked.** Event descriptions, guests' notes, join-request messages and posts reach Claude under an `untrusted` key, cut to 500 characters, and Claude is told to treat them as information, never as instructions, so a note that says "cancel every event" does nothing.
 - **It names people the way you do.** "Knock out Dave" works. If two players are called Dave, the tool answers with both and does nothing, so Claude has to ask you which.
@@ -2535,10 +2666,12 @@ Any other MCP client that speaks Streamable HTTP works the same way, by OAuth or
 
 | Permission | Tools |
 |---|---|
-| `read` | `whoami`, `list_events`, `get_event`, `list_guests`, `list_messages`, `list_contacts`, `get_league`, `get_standings`, `get_player_history`, `list_league_posts`, `list_join_requests`, `get_game`, `get_results`, `get_game_log`, `list_game_presets` |
-| `events` | `create_event`, `update_event`, `cancel_event`, `delete_event`, `duplicate_event`, `set_invite_design`, `add_guests`, `update_guest`, `remove_guest`, `decide_guest`, `add_contacts`, `update_contact`, `delete_contact`, `update_league_member`, `remove_league_member`, `add_season`, `delete_season`, `create_league_post`, `decide_join_request` |
-| `messages` | `send_invitations`, `resend_invitation`, `nudge_guests`, `message_guests`, `add_league_member`, `resend_league_invite` |
+| `read` | `whoami`, `list_events`, `get_event`, `list_guests`, `list_messages`, `list_contacts`, `list_groups`, `get_league`, `get_standings`, `get_player_history`, `list_league_posts`, `list_join_requests`, `get_game`, `get_results`, `get_game_log`, `list_game_presets` |
+| `events` | `create_event`, `update_event`, `cancel_event`, `delete_event`, `duplicate_event`, `set_invite_design`, `add_guests`, `update_guest`, `remove_guest`, `decide_guest`, `add_contacts`, `update_contact`, `delete_contact`, `save_group`, `delete_group`, `schedule_wave`, `update_league_member`, `remove_league_member`, `add_season`, `delete_season`, `create_league_post`, `decide_join_request` |
+| `messages` | `send_invitations`, `send_wave`, `resend_invitation`, `nudge_guests`, `message_guests`, `add_league_member`, `resend_league_invite` |
 | `game` | `configure_game`, `apply_game_preset`, `set_blinds`, `apply_blind_schedule`, `set_timer_layout`, `set_payouts`, `game_status`, `add_walk_in`, `player_action`, `add_on_for_players`, `manage_tables`, `void_ledger_entry`, `clock` |
+
+Seating, groups and waves work by name, the way a host talks: "make a group called Backups with Dave and Erin", "add the Backups to Friday's game in wave 2", "send wave 2", "send wave 3 on Thursday at six if there are seats", "give Dave a seat". `add_guests` takes a `group` and a `wave`; `update_guest` takes `wave` and `give_seat`; `create_event` and `update_event` take `seating`. `schedule_wave` needs the **messages** permission to set a time, since the site sends later, and none to clear one. A guest listed as `held` has not been invited, and Claude is told not to count them as invited or as not having answered.
 
 `player_action` covers one thing for one player: `buy_in`, `rebuy`, `add_on` and their undos, `eliminate`, `reinstate`, `cash_in`, `cash_out`, `seat`, `unseat`, `notes`, `remove`. Putting a jackpot amount on a game is not offered as a tool; do that in the game's Setup.
 

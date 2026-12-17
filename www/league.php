@@ -318,6 +318,15 @@ if ($canManageMembers) {
 $csrf = csrf_token();
 $member_count = count($members);
 
+// Groups: named sets of this league's members, for its owner and managers
+// (svc/groups.php). A plain member never sees them or their names.
+$lgGroups = []; $lgChips = [];
+if ($canManageMembers && $tab === 'members') {
+    require_once __DIR__ . '/svc/groups.php';
+    $lgGroups = gn_groups_list($db, gn_web_actor($current), ['league_id' => $league_id, 'people' => true])['groups'] ?? [];
+    foreach ($lgGroups as $_g) foreach ($_g['people'] as $_p) $lgChips[(int)$_p['member_id']][] = $_g['name'];
+}
+
 // ── Stats data (only when the Stats tab is active) ────────────────────
 $leaderboard = [];
 $myStats     = null;
@@ -435,6 +444,22 @@ function ordinal($n) {
         .lg-form input[type=text], .lg-form textarea, .lg-form select { width: 100%; padding: .5rem; border: 1.5px solid var(--bd-cbd5e1, #cbd5e1); border-radius: 6px; font: inherit; margin-top: .3rem; }
         .lg-form textarea { min-height: 80px; resize: vertical; }
         .lg-hint { font-size: .75rem; font-weight: normal; color: var(--fg-64748b, #64748b); }
+
+        /* ── Groups of members (owner and managers) ── */
+        .lg-group-list { list-style: none; margin: 0; padding: 0; border: 1.5px solid var(--bd-e2e8f0, #e2e8f0); border-radius: 8px; overflow: hidden; background: var(--bg-ffffff, #ffffff); }
+        .lg-group-list li + li { border-top: 1px solid var(--bd-e2e8f0, #e2e8f0); }
+        .lg-group-list a { display: flex; align-items: baseline; gap: .75rem; padding: .55rem .75rem; text-decoration: none; color: var(--fg-1e293b, #1e293b); }
+        .lg-group-list a:hover { background: var(--bg-f8fafc, #f8fafc); text-decoration: none; }
+        .lg-group-name { font-weight: 700; color: var(--fg-2563eb, #2563eb); white-space: nowrap; }
+        .lg-group-count { font-size: .8rem; font-weight: 600; color: var(--fg-475569, #475569); white-space: nowrap; }
+        .lg-group-names { flex: 1; min-width: 0; font-size: .8rem; color: var(--fg-64748b, #64748b); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .lg-chip { display: inline-block; font-size: .72rem; font-weight: 600; padding: .1rem .5rem; margin: .08rem .2rem .08rem 0; border-radius: 999px;
+                   background: var(--bg-eff6ff, #eff6ff); color: var(--fg-1e40af, #1e40af); border: 1px solid var(--bd-bfdbfe, #bfdbfe); white-space: nowrap; }
+        .mg-groups-col { min-width: 110px; }
+        @media (max-width: 720px) {
+            .lg-group-list a { flex-wrap: wrap; row-gap: .15rem; }
+            .lg-group-names { flex-basis: 100%; }
+        }
 
         /* ── Members spreadsheet-style grid ── */
         #membersGrid { border-collapse: collapse; width: 100%; font-size: .85rem; }
@@ -691,6 +716,30 @@ function ordinal($n) {
                 </div>
             <?php endif; ?>
         </div>
+
+        <div class="lg-card" style="display:block" id="lgGroupsCard">
+            <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin-bottom:.4rem">
+                <h3 style="margin:0;font-size:1rem;flex:1">Groups</h3>
+                <a class="lg-btn" href="/group_edit.php?league_id=<?= (int)$league_id ?>" style="text-decoration:none">+ New group</a>
+            </div>
+            <p style="font-size:.8rem;color:var(--fg-64748b, #64748b);margin:0 0 .6rem">
+                Sets of members you can add to an event's guest list in one go: your regulars, your backups.
+                Only the owner and managers see groups and their names.
+            </p>
+            <?php if (!$lgGroups): ?>
+                <p style="font-size:.85rem;color:var(--fg-64748b, #64748b);margin:0">No groups yet.</p>
+            <?php else: ?>
+                <ul class="lg-group-list">
+                <?php foreach ($lgGroups as $_g): ?>
+                    <li><a href="/group_edit.php?id=<?= (int)$_g['id'] ?>">
+                        <span class="lg-group-name"><?= htmlspecialchars($_g['name']) ?></span>
+                        <span class="lg-group-count"><?= (int)$_g['count'] ?> <?= (int)$_g['count'] === 1 ? 'member' : 'members' ?></span>
+                        <span class="lg-group-names"><?= htmlspecialchars(implode(', ', array_map(fn($_p) => (string)$_p['name'], $_g['people']))) ?></span>
+                    </a></li>
+                <?php endforeach; ?>
+                </ul>
+            <?php endif; ?>
+        </div>
         <?php endif; ?>
 
         <div style="background:var(--bg-ffffff, #ffffff);border:1.5px solid var(--bd-e2e8f0, #e2e8f0);border-radius:10px;overflow-x:auto">
@@ -700,6 +749,7 @@ function ordinal($n) {
                     <th class="mg-status-col">Status</th>
                     <th class="mg-name-col">Name</th>
                     <th class="mg-known-col" title="The name this league knows the member by, beside their screen name">Known as</th>
+                    <?php if ($lgGroups): ?><th class="mg-groups-col" title="Groups this member is in. Only the owner and managers see them.">Groups</th><?php endif; ?>
                     <?php if ($canManageMembers): ?><th>Email</th>
                     <th class="mg-phone-col">Phone</th><?php endif; ?>
                     <th class="mg-role-col">Role</th>
@@ -744,6 +794,7 @@ function ordinal($n) {
                             <div class="mg-cell-ro"><?= htmlspecialchars($knownAs) ?></div>
                         <?php endif; ?>
                     </td>
+                    <?php if ($lgGroups): ?><td class="mg-groups-col"><div class="mg-cell-ro"><?php foreach ($lgChips[$memId] ?? [] as $_gn): ?><span class="lg-chip"><?= htmlspecialchars($_gn) ?></span><?php endforeach; ?></div></td><?php endif; ?>
                     <?php if ($canManageMembers): ?>
                     <td>
                         <?php if ($editPending): ?>
@@ -790,7 +841,7 @@ function ordinal($n) {
                 </tr>
             <?php endforeach; ?>
             <?php if (empty($members)):
-                $colCount = 4 + ($canManageMembers ? 3 : 0); // status+name+role+date + (email+phone+actions)
+                $colCount = 5 + ($canManageMembers ? 3 : 0) + ($lgGroups ? 1 : 0); // status+name+known as+role+date + (email+phone+actions) + groups
             ?>
                 <tr><td colspan="<?= $colCount ?>" style="padding:1.5rem;text-align:center;color:var(--fg-64748b, #64748b)">No members yet.</td></tr>
             <?php endif; ?>

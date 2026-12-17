@@ -36,19 +36,25 @@ function dm_can_initiate(PDO $db, array $sender, array $recipient): bool {
     $q->execute([$rid, $sid]);
     if (db_val($q)) return true;
 
-    // Shared event (base invite rows, matched by the account id the host linked)
-    $q = $db->prepare('SELECT 1 FROM event_invites a
+    // Shared event (base invite rows, matched by the account id the host linked).
+    // A guest held for a later wave of invitations has not been invited: the
+    // event gives them no reach to its guests, and its guests none to them.
+    $q = $db->prepare("SELECT 1 FROM event_invites a
                        JOIN event_invites b ON b.event_id = a.event_id AND b.occurrence_date IS NULL
                        WHERE a.occurrence_date IS NULL
-                         AND a.user_id = ? AND b.user_id = ? LIMIT 1');
+                         AND a.user_id = ? AND b.user_id = ?
+                         AND COALESCE(a.approval_status, 'approved') <> 'held'
+                         AND COALESCE(b.approval_status, 'approved') <> 'held' LIMIT 1");
     $q->execute([$sid, $rid]);
     if (db_val($q)) return true;
 
-    // Host <-> guest: one created an event the other is invited to
-    $q = $db->prepare('SELECT 1 FROM events e
+    // Host <-> guest: one created an event the other is invited to. A host
+    // reaches anyone on their own list; a guest held for a later wave does
+    // not reach the host through a list they do not know they are on.
+    $q = $db->prepare("SELECT 1 FROM events e
                        JOIN event_invites i ON i.event_id = e.id AND i.occurrence_date IS NULL
                        WHERE (e.created_by = ? AND i.user_id = ?)
-                          OR (e.created_by = ? AND i.user_id = ?) LIMIT 1');
+                          OR (e.created_by = ? AND i.user_id = ? AND COALESCE(i.approval_status, 'approved') <> 'held') LIMIT 1");
     $q->execute([$sid, $rid, $rid, $sid]);
     if (db_val($q)) return true;
 
@@ -182,14 +188,16 @@ function dm_eligible_recipients(PDO $db, array $user): array {
                 OR id IN (
                     SELECT b.user_id FROM event_invites a
                     JOIN event_invites b ON b.event_id = a.event_id AND b.occurrence_date IS NULL
-                    WHERE a.occurrence_date IS NULL AND a.user_id = :me AND b.user_id IS NOT NULL)
+                    WHERE a.occurrence_date IS NULL AND a.user_id = :me AND b.user_id IS NOT NULL
+                      AND COALESCE(a.approval_status, 'approved') <> 'held'
+                      AND COALESCE(b.approval_status, 'approved') <> 'held')
                 OR id IN (
                     SELECT i.user_id FROM events e
                     JOIN event_invites i ON i.event_id = e.id AND i.occurrence_date IS NULL
                     WHERE e.created_by = :me AND i.user_id IS NOT NULL)
                 OR id IN (SELECT e.created_by FROM events e
                           JOIN event_invites i ON i.event_id = e.id AND i.occurrence_date IS NULL
-                          WHERE i.user_id = :me)
+                          WHERE i.user_id = :me AND COALESCE(i.approval_status, 'approved') <> 'held')
                 OR id IN (SELECT linked_user_id FROM user_contacts
                           WHERE owner_user_id = :me AND linked_user_id IS NOT NULL)
             ) ORDER BY LOWER(username)");

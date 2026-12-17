@@ -35,7 +35,7 @@ if (!can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
 }
 
 $stmt = $db->prepare(
-    "SELECT event_invites.username, event_invites.phone, event_invites.email, rsvp, occurrence_date, approval_status, sort_order, event_role, join_source,
+    "SELECT event_invites.id AS invite_id, event_invites.username, event_invites.phone, event_invites.email, rsvp, occurrence_date, approval_status, sort_order, event_role, join_source, invite_wave,
             (u.id IS NOT NULL) AS acct, (COALESCE(u.email, '') <> '') AS acct_email, (COALESCE(u.phone, '') <> '') AS acct_phone,
             (SELECT 1 FROM event_notifications_sent ens
              WHERE ens.event_id = event_invites.event_id AND ens.notification_type = 'invite'
@@ -44,7 +44,7 @@ $stmt = $db->prepare(
      FROM event_invites
      LEFT JOIN users u ON u.id = event_invites.user_id
      WHERE event_id = ?
-     ORDER BY COALESCE(sort_order, 999999), event_invites.username"
+     ORDER BY COALESCE(sort_order, 999999), event_invites.id"
 );
 $stmt->execute([$eid]);
 
@@ -106,6 +106,7 @@ function _invite_delivery(?array $q, ?array $l): array {
 
 $base = [];
 $occ  = [];
+$place = 0;   // the waiting list, in the order the seats will be given
 foreach ($stmt->fetchAll() as $inv) {
     if ($inv['occurrence_date'] === null) {
         $u = strtolower($inv['username']);
@@ -123,6 +124,10 @@ foreach ($stmt->fetchAll() as $inv) {
                 // when the account has an email or a phone, though the row holds neither.
                 'no_contact' => (trim((string)($inv['phone'] ?? '')) === '' && trim((string)($inv['email'] ?? '')) === ''
                                  && !($inv['acct'] && ($inv['acct_email'] || $inv['acct_phone']))), 'delivery' => $delivery['state'], 'delivery_error' => $delivery['error']];
+        // Which wave of invitations the guest is in, and a waiting guest's
+        // place in line (the rows come in list order, the order seats go in).
+        $row['wave']  = max(1, (int)($inv['invite_wave'] ?? 1));
+        $row['place'] = ($inv['approval_status'] ?? '') === 'waitlisted' ? ++$place : null;
         $base[] = $row;
     } else {
         $occ[$inv['occurrence_date']][] = ['username' => $inv['username'], 'rsvp' => $inv['rsvp'], 'approval_status' => $inv['approval_status']];
@@ -150,5 +155,24 @@ $invite_queue = [
     'failed'     => (int)($qr['failed'] ?? 0),
 ];
 
+// Seating and the later waves of invitations: how many people each holds,
+// whether it has gone out, its timer (in the host's own timezone, as a label
+// and as the value a datetime-local field takes).
+require_once __DIR__ . '/svc/waves.php';
+$wstate = event_waves_state($db, $eid);
+$vtz = new DateTimeZone(display_timezone((int)$current['id']));
+$fmt = function (?string $iso) use ($vtz): array {
+    if (!$iso) return ['label' => null, 'input' => null];
+    try {
+        $d = (new DateTime($iso))->setTimezone($vtz);
+        return ['label' => $d->format('D, M j') . ' at ' . $d->format('g:i A'), 'input' => $d->format('Y-m-d\TH:i')];
+    } catch (Throwable $x) { return ['label' => null, 'input' => null]; }
+};
+foreach ($wstate['waves'] as &$w) {
+    $t = $fmt($w['send_at']);    $w['send_at_label'] = $t['label']; $w['send_at_input'] = $t['input'];
+    $t = $fmt($w['skipped_at']); $w['skipped_label'] = $t['label'];
+}
+unset($w);
+
 header('Content-Type: application/json');
-echo json_encode(['ok' => true, 'base' => $base, 'occ' => $occ, 'invite_queue' => $invite_queue]);
+echo json_encode(['ok' => true, 'base' => $base, 'occ' => $occ, 'invite_queue' => $invite_queue, 'seating' => $wstate]);

@@ -400,6 +400,7 @@ if (in_array($keyword, ['events', 'list', 'e', 'status', 's'], true)) {
         WHERE ei.user_id = ?
           AND e.start_date >= ?
           AND e.cancelled_at IS NULL
+          AND COALESCE(ei.approval_status, 'approved') <> 'held'
         ORDER BY e.start_date ASC
         LIMIT 10
     ");
@@ -490,12 +491,29 @@ $invStmt = $db->prepare("
     WHERE ei.user_id = ?
       AND e.start_date >= ?
       AND e.cancelled_at IS NULL
-      AND ei.approval_status = 'approved'
+      AND (ei.approval_status = 'approved'
+           OR (ei.approval_status = 'waitlisted' AND e.seat_mode = 'first_yes'))
     ORDER BY e.start_date ASC
     LIMIT 10
 ");
 $invStmt->execute([(int)$user['id'], $_sms_today]);
 $invites = $invStmt->fetchAll();
+
+// On a waiting list by list position: there is no seat to answer for yet, and
+// "you have no invites" would be untrue.
+$waitStmt = $db->prepare("
+    SELECT e.title FROM event_invites ei
+    JOIN events e ON e.id = ei.event_id
+    WHERE ei.user_id = ? AND e.start_date >= ? AND e.cancelled_at IS NULL
+      AND ei.approval_status = 'waitlisted' AND e.seat_mode <> 'first_yes'
+      AND ei.occurrence_date IS NULL
+    ORDER BY e.start_date ASC LIMIT 1
+");
+$waitStmt->execute([(int)$user['id'], $_sms_today]);
+$waiting_title = (string)(db_val($waitStmt) ?: '');
+$waiting_msg   = $waiting_title !== ''
+    ? 'You are on the waiting list for "' . $waiting_title . '". We will tell you if a seat opens up.'
+    : '';
 
 // Check whether the user has any pending invites so we can give a helpful reply if they have nothing approved.
 $pendStmt = $db->prepare("
@@ -516,35 +534,27 @@ if ($directNumber !== null || $directAll) {
         http_response_code(200);
         $msg = $has_pending_invites
             ? 'Your invite is waiting for the host to approve. You will be notified when you have been approved.'
-            : 'You don\'t have any upcoming event invites to RSVP for.';
+            : ($waiting_msg !== '' ? $waiting_msg : 'You don\'t have any upcoming event invites to RSVP for.');
         respond_to_provider($provider, $msg);
         exit;
     }
     if ($directAll) {
-        $count = 0;
+        $count = 0; $notes = [];
         foreach ($invites as $inv) {
-            $db->prepare('UPDATE event_invites SET rsvp = ? WHERE id = ?')->execute([$rsvp, $inv['invite_id']]);
-            if ($rsvp === 'no') maybe_promote_waitlisted($db, (int)$inv['event_id']);
-            $db->prepare('INSERT INTO activity_log (user_id, action, ip) VALUES (?, ?, ?)')
-               ->execute([$user['id'], "SMS RSVP $rsvp for event id: " . $inv['event_id'], $from]);
-            $count++;
-            notify_creator_of_rsvp($db, $user, $inv, $rsvp, $from);
+            $tr = event_rsvp_by_text($db, $inv, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS');
+            if ($tr['ok']) $count++;
+            if ($tr['note'] !== '') $notes[] = $tr['note'];
         }
         http_response_code(200);
-        respond_to_provider($provider, "Updated all $count events to: " . ucfirst($rsvp) . ".");
+        respond_to_provider($provider, "Updated all $count events to: " . ucfirst($rsvp) . "." . ($notes ? " " . implode(" ", $notes) : ""));
         exit;
     }
     $idx = $directNumber - 1;
     if ($idx >= 0 && $idx < count($invites)) {
         $invite = $invites[$idx];
-        $db->prepare('UPDATE event_invites SET rsvp = ? WHERE id = ?')->execute([$rsvp, $invite['invite_id']]);
-        if ($rsvp === 'no') maybe_promote_waitlisted($db, (int)$invite['event_id']);
-        $db->prepare('INSERT INTO activity_log (user_id, action, ip) VALUES (?, ?, ?)')
-           ->execute([$user['id'], "SMS RSVP $rsvp for event id: " . $invite['event_id'], $from]);
-        $label = ucfirst($rsvp);
+        $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS');
         http_response_code(200);
-        respond_to_provider($provider, "Got it! Your RSVP for \"{$invite['title']}\" on {$invite['start_date']} is now: $label.");
-        notify_creator_of_rsvp($db, $user, $invite, $rsvp, $from);
+        respond_to_provider($provider, $tr['reply']);
         exit;
     }
     http_response_code(200);
@@ -568,31 +578,23 @@ if ($isNumber || $isAll) {
 
         if ($isAll) {
             // Update all upcoming invites
-            $count = 0;
+            $count = 0; $notes = [];
             foreach ($invites as $inv) {
-                $db->prepare('UPDATE event_invites SET rsvp = ? WHERE id = ?')->execute([$rsvp, $inv['invite_id']]);
-                if ($rsvp === 'no') maybe_promote_waitlisted($db, (int)$inv['event_id']);
-                $db->prepare('INSERT INTO activity_log (user_id, action, ip) VALUES (?, ?, ?)')
-                   ->execute([$user['id'], "SMS RSVP $rsvp for event id: " . $inv['event_id'], $from]);
-                $count++;
-                notify_creator_of_rsvp($db, $user, $inv, $rsvp, $from);
+                $tr = event_rsvp_by_text($db, $inv, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS');
+                if ($tr['ok']) $count++;
+                if ($tr['note'] !== '') $notes[] = $tr['note'];
             }
             http_response_code(200);
-            respond_to_provider($provider, "Updated all $count events to: " . ucfirst($rsvp) . ".");
+            respond_to_provider($provider, "Updated all $count events to: " . ucfirst($rsvp) . "." . ($notes ? " " . implode(" ", $notes) : ""));
             exit;
         }
 
         $idx = (int)$keyword - 1;
         if ($idx >= 0 && $idx < count($invites)) {
             $invite = $invites[$idx];
-            $db->prepare('UPDATE event_invites SET rsvp = ? WHERE id = ?')->execute([$rsvp, $invite['invite_id']]);
-            if ($rsvp === 'no') maybe_promote_waitlisted($db, (int)$invite['event_id']);
-            $db->prepare('INSERT INTO activity_log (user_id, action, ip) VALUES (?, ?, ?)')
-               ->execute([$user['id'], "SMS RSVP $rsvp for event id: " . $invite['event_id'], $from]);
-            $label = ucfirst($rsvp);
+            $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS');
             http_response_code(200);
-            respond_to_provider($provider, "Got it! Your RSVP for \"{$invite['title']}\" on {$invite['start_date']} is now: $label.");
-            notify_creator_of_rsvp($db, $user, $invite, $rsvp, $from);
+            respond_to_provider($provider, $tr['reply']);
             exit;
         }
 
@@ -648,7 +650,7 @@ if (empty($invites)) {
     http_response_code(200);
     $msg = $has_pending_invites
         ? 'Your invite is waiting for the host to approve. You will be notified when you have been approved.'
-        : 'You don\'t have any upcoming event invites to RSVP for.';
+        : ($waiting_msg !== '' ? $waiting_msg : 'You don\'t have any upcoming event invites to RSVP for.');
     respond_to_provider($provider, $msg);
     exit;
 }
@@ -656,14 +658,9 @@ if (empty($invites)) {
 // ── Single invite: update immediately ───────────────────────────────────────
 if (count($invites) === 1) {
     $invite = $invites[0];
-    $db->prepare('UPDATE event_invites SET rsvp = ? WHERE id = ?')->execute([$rsvp, $invite['invite_id']]);
-    if ($rsvp === 'no') maybe_promote_waitlisted($db, (int)$invite['event_id']);
-    $db->prepare('INSERT INTO activity_log (user_id, action, ip) VALUES (?, ?, ?)')
-       ->execute([$user['id'], "SMS RSVP $rsvp for event id: " . $invite['event_id'], $from]);
-    $label = ucfirst($rsvp);
+    $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS');
     http_response_code(200);
-    respond_to_provider($provider, "Got it! Your RSVP for \"{$invite['title']}\" on {$invite['start_date']} is now: $label.");
-    notify_creator_of_rsvp($db, $user, $invite, $rsvp, $from);
+    respond_to_provider($provider, $tr['reply']);
     exit;
 }
 
@@ -684,14 +681,6 @@ http_response_code(200);
 respond_to_provider($provider, $reply);
 
 exit;
-
-// ── Notify event owner + managers of an RSVP change ─────────────────────────
-function notify_creator_of_rsvp($db, $user, $invite, $rsvp, $from): void {
-    $rsvp_changed = ($invite['old_rsvp'] ?? '') !== $rsvp;
-    if (!$rsvp_changed) return;
-    require_once __DIR__ . '/_notifications.php';
-    queue_rsvp_reply_notifications($db, (int)$invite['event_id'], null, $user['username'], $user['username'], $rsvp);
-}
 
 // ── Provider-specific response helpers ───────────────────────────────────────
 // respond_to_provider() now lives in sms.php (required above) so the SMS webhook,

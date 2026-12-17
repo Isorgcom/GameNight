@@ -74,6 +74,7 @@ $allow_reg   = get_setting('allow_registration', '1') === '1';
         <h2><span class="step-num">2</span> Answer Yes, No, or Maybe</h2>
         <p>Tap your answer, then <strong>Confirm</strong> on the page, and you're done. Answering a text? Just reply, and you'll get a text back saying your answer is saved; reply again any time to change it. The host sees your response right away, and you'll get a reminder closer to event day.</p>
         <p>Changed your mind? Click the link again and pick a different answer &mdash; the same link works for updates too.</p>
+        <p><strong>&ldquo;First to say yes&rdquo; games.</strong> Some hosts invite more people than there are seats and seat whoever answers first; the invitation says so and tells you how many seats there are. Say Yes while a seat is open and it is yours. Say Yes after the last one is taken and you go on the waiting list in the order answers came in: your link shows your place, and you are told the moment a seat opens up for you. A Maybe does not hold a seat. If your plans change, open the link and say No, so the next person in line gets the seat.</p>
         <div class="hint">Each invite link can be reused several times. After that, you'll be asked to create a quick account if you want to keep changing your RSVP.</div>
     </div>
 

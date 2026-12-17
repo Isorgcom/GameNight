@@ -284,6 +284,10 @@ function sms_handle_admin_command(PDO $db, array $user, string $body, string $pr
             sms_admin_reply($provider, "{$inv['username']} is already approved.");
             return true;
         }
+        if (($inv['approval_status'] ?? '') === 'held') {
+            sms_admin_reply($provider, "{$inv['username']} is in a later wave of invitations for \"{$ev['title']}\" and has not been invited yet. Send the wave from the event page.");
+            return true;
+        }
         $res = approve_event_invitee($db, (int)$ev['id'], $inv['username'], $actorId);
         sms_admin_reply($provider, "Approved {$inv['username']} for \"{$ev['title']}\".{$res['seat_info']}");
         return true;

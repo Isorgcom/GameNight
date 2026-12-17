@@ -82,12 +82,16 @@ function gn_contact_save(PDO $db, int $owner_id, ?int $id, array $f, bool $log =
  */
 function gn_known_user_ids(PDO $db, int $uid): array {
     $known = [$uid => true];
-    $q = $db->prepare('SELECT DISTINCT b.user_id FROM league_members a JOIN league_members b ON b.league_id = a.league_id
+    // (Sharing an event does not count while either is held for a later wave
+    // of invitations; a host knows everyone on their own list.)
+    $q = $db->prepare("SELECT DISTINCT b.user_id FROM league_members a JOIN league_members b ON b.league_id = a.league_id
                        WHERE a.user_id = ? AND b.user_id IS NOT NULL
                        UNION SELECT DISTINCT b.user_id FROM event_invites a JOIN event_invites b ON b.event_id = a.event_id
                        WHERE a.user_id = ? AND b.user_id IS NOT NULL
+                         AND COALESCE(a.approval_status, 'approved') <> 'held'
+                         AND COALESCE(b.approval_status, 'approved') <> 'held'
                        UNION SELECT DISTINCT i.user_id FROM event_invites i JOIN events e ON e.id = i.event_id
-                       WHERE e.created_by = ? AND i.user_id IS NOT NULL');
+                       WHERE e.created_by = ? AND i.user_id IS NOT NULL");
     $q->execute([$uid, $uid, $uid]);
     foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $id) $known[(int)$id] = true;
     return $known;

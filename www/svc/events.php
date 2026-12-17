@@ -10,13 +10,16 @@
 
 require_once __DIR__ . '/common.php';
 require_once __DIR__ . '/../_invite_design.php';
+require_once __DIR__ . '/waves.php';
+require_once __DIR__ . '/groups.php';
 
 /** The actor's relation to each of some events: [event_id => 'host'|'guest'|'viewer']. */
 function gn_event_roles(PDO $db, array $actor, array $event_ids): array {
     $out = [];
     if (!$event_ids) return $out;
     $ph = implode(',', array_fill(0, count($event_ids), '?'));
-    $st = $db->prepare("SELECT event_id FROM event_invites WHERE user_id = ? AND occurrence_date IS NULL AND event_id IN ($ph)");
+    // (A guest held for a later wave has not been invited: to them it is an event like any other.)
+    $st = $db->prepare("SELECT event_id FROM event_invites WHERE user_id = ? AND occurrence_date IS NULL AND COALESCE(approval_status, 'approved') <> 'held' AND event_id IN ($ph)");
     $st->execute(array_merge([(int)$actor['id']], $event_ids));
     $invited = array_flip(array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN)));
     foreach ($event_ids as $id) {
@@ -41,6 +44,9 @@ function gn_event_shape(array $r, array $counts, string $my_role, ?string $my_rs
         'visibility'  => (string)($r['visibility'] ?? ''),
         'requires_approval' => (int)($r['requires_approval'] ?? 0) === 1,
         'waitlist_enabled'  => (int)($r['waitlist_enabled'] ?? 0) === 1,
+        // Who gets a seat when more are invited than fit: list (the top of the
+        // guest list, in order) or first_yes (the first to say yes).
+        'seating'           => (string)($r['seat_mode'] ?? '') === 'first_yes' ? 'first_yes' : 'list',
         'rsvp' => ['yes' => (int)($counts['yes'] ?? 0), 'no' => (int)($counts['no'] ?? 0), 'maybe' => (int)($counts['maybe'] ?? 0)],
         'my_role'     => $my_role,      // host | guest | viewer
         'my_rsvp'     => $my_rsvp,      // yes | no | maybe | null
@@ -106,7 +112,7 @@ function gn_event_rsvp_counts(PDO $db, array $actor, array $ids): array {
     $cs->execute($ids);
     foreach ($cs->fetchAll(PDO::FETCH_ASSOC) as $c) $counts[(int)$c['event_id']][$c['rsvp']] = (int)$c['n'];
     $ms = $db->prepare("SELECT event_id, rsvp FROM event_invites
-                        WHERE user_id = ? AND occurrence_date IS NULL AND event_id IN ($ph)");
+                        WHERE user_id = ? AND occurrence_date IS NULL AND COALESCE(approval_status, 'approved') <> 'held' AND event_id IN ($ph)");
     $ms->execute(array_merge([(int)$actor['id']], $ids));
     foreach ($ms->fetchAll(PDO::FETCH_ASSOC) as $m) {
         $mine[(int)$m['event_id']] = in_array($m['rsvp'], ['yes', 'no', 'maybe'], true) ? $m['rsvp'] : null;
@@ -124,6 +130,13 @@ function gn_event_get(PDO $db, array $actor, int $event_id): array {
 
     $cap = event_capacity($db, $event_id);
     $out['capacity'] = (int)$cap['capacity'] > 0 ? (int)$cap['capacity'] : null;
+    $out['open_seats'] = (int)$cap['capacity'] > 0 ? (int)$cap['open'] : null;
+    // Later waves of invitations are the host's own arrangement.
+    if ($roles[$event_id] === 'host') {
+        $ws = event_waves_state($db, $event_id);
+        $out['first_invitations_out'] = $ws['first_invitations_out'];
+        $out['waves'] = $ws['waves'];
+    }
     $out['rsvp_deadline_hours'] = $r['rsvp_deadline_hours'] !== null ? (int)$r['rsvp_deadline_hours'] : null;
     $out['guest_list_hidden']   = (int)($r['hide_guest_list'] ?? 0) === 1;
     $out['guest_list_public']   = (int)($r['guest_list_public'] ?? 0) === 1;
@@ -163,7 +176,7 @@ function gn_event_invites(PDO $db, array $actor, int $event_id): array {
     }
     $st = $db->prepare(
         "SELECT ei.id, ei.user_id, ei.username, ei.email, ei.phone, ei.rsvp, ei.approval_status,
-                ei.event_role, ei.sort_order, ei.join_source
+                ei.event_role, ei.sort_order, ei.join_source, ei.invite_wave, ei.responded_at
            FROM event_invites ei
           WHERE ei.event_id = ? AND ei.occurrence_date IS NULL
           ORDER BY COALESCE(ei.sort_order, 999999), LOWER(ei.username)");
@@ -172,7 +185,8 @@ function gn_event_invites(PDO $db, array $actor, int $event_id): array {
     foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $i) {
         $status = (string)($i['approval_status'] ?? 'approved');
         // A guest sees the people who are actually on the list, not requests
-        // the host has yet to decide or has turned down.
+        // the host has yet to decide or has turned down, nor anyone held for
+        // a later wave of invitations.
         if (!$is_host && $status !== 'approved') continue;
         $row = [
             'invite_id' => (int)$i['id'],
@@ -182,7 +196,12 @@ function gn_event_invites(PDO $db, array $actor, int $event_id): array {
             'role'      => (string)($i['event_role'] ?? 'invitee'),   // invitee | manager (co-host)
         ];
         if ($is_host) {
-            $row['status']      = $status;                            // approved | pending | waitlisted | denied
+            $row['status']      = $status;                            // approved | pending | waitlisted | denied | held
+            // The wave of invitations the guest is in. status held = that
+            // wave has not gone out: not invited, sees nothing, holds no seat.
+            $row['wave']           = max(1, (int)($i['invite_wave'] ?? 1));
+            $row['waitlist_place'] = $status === 'waitlisted' ? event_seat_place($db, (int)$i['id']) : null;
+            $row['answered_at']    = gn_iso($i['responded_at'] ?? null);
             $row['has_account'] = $i['user_id'] !== null;
             // Contact details are given only for a guest the host typed in
             // by hand. Someone with an account keeps theirs to themselves:
@@ -209,7 +228,7 @@ const GN_EVENT_COLORS = ['#2563eb', '#16a34a', '#dc2626', '#d97706', '#7c3aed', 
 /** Every field a create or update body may carry. Anything else is refused by name. */
 const GN_EVENT_FIELDS = ['title', 'description', 'location', 'venue_name', 'color', 'start_at', 'end_at',
     'league_id', 'visibility', 'is_poker', 'poker', 'requires_approval', 'hide_guest_list', 'guest_list_public',
-    'waitlist_enabled', 'max_guests', 'rsvp_deadline_hours', 'reminders_enabled', 'reminder_minutes'];
+    'waitlist_enabled', 'max_guests', 'rsvp_deadline_hours', 'reminders_enabled', 'reminder_minutes', 'seating'];
 
 /** The users row event_save() expects for the actor. */
 function gn_actor_user(PDO $db, array $actor): array {
@@ -288,6 +307,10 @@ function gn_event_body_to_input(PDO $db, array $actor, array $body): array {
     }
     if (($in['guest_list_public'] ?? '') === '1') $in['hide_guest_list'] = '';
     if (($in['hide_guest_list'] ?? '') === '1')   $in['guest_list_public'] = '';
+    if (array_key_exists('seating', $body)) {
+        if (!in_array($body['seating'], ['list', 'first_yes'], true)) return gn_err('bad_field', 'seating must be list or first_yes.', 400);
+        $in['seat_mode'] = $body['seating'];
+    }
     if (array_key_exists('max_guests', $body)) {
         $mg = $body['max_guests'] === null ? 0 : $body['max_guests'];
         if (!is_int($mg) || $mg < 0 || $mg > 999) return gn_err('bad_field', 'max_guests must be a whole number from 0 to 999 (0 or null for no limit).', 400);
@@ -337,8 +360,9 @@ function gn_event_body_to_input(PDO $db, array $actor, array $body): array {
  * A guest is {"user_id": 12} (someone you can already name: a member of a
  * league you are in, one of your contacts, yourself) or {"name": "Dave",
  * "email": ..., "phone": ...} for someone typed in by hand; either may carry
- * "role": "manager" to make them a co-host.
- * Returns ['rows' => [[name, email, phone, role], ...]] or a failure.
+ * "role": "manager" to make them a co-host, and "wave": 2 (up to 9) to hold
+ * them for a later wave of invitations.
+ * Returns ['rows' => [[name, email, phone, role, wave or null], ...]] or a failure.
  */
 function gn_guests_resolve(PDO $db, array $actor, $guests): array {
     if (!is_array($guests) || !array_is_list($guests)) return gn_err('bad_field', '"guests" must be a list.', 400);
@@ -346,10 +370,15 @@ function gn_guests_resolve(PDO $db, array $actor, $guests): array {
     $rows = []; $seen = [];
     foreach ($guests as $i => $g) {
         if (!is_array($g)) return gn_err('bad_field', "guests[$i] must be an object.", 400);
-        $bad = array_diff(array_keys($g), ['user_id', 'contact_id', 'name', 'email', 'phone', 'role']);
+        $bad = array_diff(array_keys($g), ['user_id', 'contact_id', 'name', 'email', 'phone', 'role', 'wave']);
         if ($bad) return gn_err('unknown_field', "Unknown field in guests[$i]: " . implode(', ', $bad) . '.', 400);
         $role = $g['role'] ?? 'invitee';
         if (!in_array($role, ['invitee', 'manager'], true)) return gn_err('bad_field', "guests[$i].role must be invitee or manager.", 400);
+        $gwave = null;
+        if (array_key_exists('wave', $g) && $g['wave'] !== null) {
+            if (!is_int($g['wave']) || $g['wave'] < 1 || $g['wave'] > GN_WAVE_MAX) return gn_err('bad_field', "guests[$i].wave must be a whole number from 1 to " . GN_WAVE_MAX . '.', 400);
+            $gwave = $g['wave'];
+        }
         // One of the actor's own contacts (v1.38.0). Contacts no longer say
         // whether they have an account (gn_known_user_ids()), so a contact is
         // named by its own id and the server follows its link: an invite to a
@@ -383,7 +412,7 @@ function gn_guests_resolve(PDO $db, array $actor, $guests): array {
         $key = strtolower($name);
         if (isset($seen[$key])) continue;       // the same person twice is one guest
         $seen[$key] = true;
-        $rows[] = [$name, $email, $phone, $role];
+        $rows[] = [$name, $email, $phone, $role, $gwave];
     }
     return ['rows' => $rows];
 }
@@ -436,9 +465,13 @@ function gn_event_create(PDO $db, array $actor, array $body): array {
 
     $in += ['action' => 'add', 'visibility' => !empty($in['league_id']) ? 'league' : 'invitees_only',
             'reminders_enabled' => '1', 'waitlist_enabled' => '1'];
-    foreach ($g['rows'] as $i => [$name, $email, $phone, $role]) {
+    foreach ($g['rows'] as $i => [$name, $email, $phone, $role, $gwave]) {
+        if (($gwave ?? 1) > 1 && $role === 'manager') return gn_err('bad_field', "guests[$i]: a co-host cannot be held for a later wave.", 400);
         $in['invite_username'][] = $name; $in['invite_email'][] = $email; $in['invite_phone'][] = $phone;
         $in['invite_rsvp'][] = ''; $in['invite_role'][] = $role; $in['invite_sort_order'][] = $i + 1;
+        // A new event has sent no wave, so a guest in wave 2 or later is held
+        // (and the save makes the event first to say yes).
+        $in['invite_wave'][] = $gwave ?? 1;
     }
     // Left out, the reminder schedule is the site's default (stored as NULL).
     $opts = $x['opts'] + ['reminder_offsets_json' => null];
@@ -466,6 +499,7 @@ function gn_event_stored_input(PDO $db, array $actor, array $ev): array {
         'start_date' => $sd, 'start_time' => $st ?? '', 'end_date' => $ed ?? '', 'end_time' => $et ?? '',
         'league_id' => (int)($ev['league_id'] ?? 0), 'visibility' => (string)$ev['visibility'],
         'max_guests' => (int)($ev['max_guests'] ?? 0), 'rsvp_deadline_hours' => (int)($ev['rsvp_deadline_hours'] ?? 0),
+        'seat_mode' => (string)($ev['seat_mode'] ?? '') === 'first_yes' ? 'first_yes' : 'list',
     ];
     foreach (['is_poker', 'requires_approval', 'hide_guest_list', 'guest_list_public', 'waitlist_enabled', 'reminders_enabled'] as $k) {
         $in[$k] = (int)($ev[$k] ?? 0) === 1 ? '1' : '';
@@ -492,6 +526,13 @@ function gn_event_update(PDO $db, array $actor, int $event_id, array $body): arr
     $x = gn_event_body_to_input($db, $actor, $body);
     if (isset($x['ok'])) return $x;
     if (!empty($x['in']['reminders_enabled']) && ($e = gn_needs_messages($actor, 'Turning on reminders'))) return $e;
+    if (($x['in']['seat_mode'] ?? '') === 'list') {
+        $h = $db->prepare("SELECT COUNT(*) FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'held'");
+        $h->execute([$event_id]);
+        if ((int)db_val($h) > 0) {
+            return gn_err('waves_need_first_yes', 'Guests are held for a later wave of invitations, and waves need first-to-say-yes seating. Send those waves, or move the guests to wave 1, before going back to list order.', 409);
+        }
+    }
 
     $stored = gn_event_stored_input($db, $actor, $ev);
     $in     = $x['in'] + $stored;
@@ -629,7 +670,9 @@ function gn_event_duplicate(PDO $db, array $actor, int $event_id, array $body): 
     // host typed (claim_verified_invites(), auth.php). The copy is a new event
     // whose guests are resolved from their names, and such a row holds no
     // address any more, so under its typed name it would reach nobody.
-    $is = $db->prepare("SELECT COALESCE(u.username, ei.username) AS username, ei.phone, ei.email, ei.event_role
+    // Each guest keeps the wave they were in. Nothing has been sent for the
+    // copy, so everyone in wave 2 or later is held again; timers are not copied.
+    $is = $db->prepare("SELECT COALESCE(u.username, ei.username) AS username, ei.phone, ei.email, ei.event_role, ei.invite_wave
                         FROM event_invites ei LEFT JOIN users u ON u.id = ei.user_id
                         WHERE ei.event_id = ? AND ei.occurrence_date IS NULL AND COALESCE(ei.approval_status, 'approved') <> 'denied'
                         ORDER BY COALESCE(ei.sort_order, 999999), ei.username");
@@ -642,6 +685,7 @@ function gn_event_duplicate(PDO $db, array $actor, int $event_id, array $body): 
         $in['invite_username'][] = (string)$r['username']; $in['invite_email'][] = (string)($r['email'] ?? '');
         $in['invite_phone'][] = (string)($r['phone'] ?? ''); $in['invite_rsvp'][] = '';
         $in['invite_role'][] = (string)($r['event_role'] ?: 'invitee'); $in['invite_sort_order'][] = ++$n;
+        $in['invite_wave'][] = max(1, min(GN_WAVE_MAX, (int)($r['invite_wave'] ?? 1)));
     }
     $db->exec('BEGIN IMMEDIATE');
     try {
@@ -764,16 +808,52 @@ function gn_invite_row(PDO $db, int $event_id, int $invite_id): ?array {
  * Add guests to an event you host. Someone already on the list is skipped,
  * so repeating the call is harmless. With a waitlist, anyone past capacity
  * lands on it. Nobody is told: invitations go out with gn_invitations_send().
- * $body: {"guests": [...]} (see gn_guests_resolve).
+ * $body:
+ *   guests    a list (see gn_guests_resolve), each optionally with its own "wave";
+ *   group_id  one of your groups, or of a league you run: everyone in it, as
+ *             the group stands now (later changes to it do not touch the event);
+ *   wave      1 to 9, for everyone in the call who names none. Wave 1 and any
+ *             wave already sent: an ordinary guest, invited by the next Send
+ *             Invitations. A wave not sent yet: HELD until it is sent, which
+ *             also makes the event first to say yes.
  */
 function gn_invites_add(PDO $db, array $actor, int $event_id, array $body): array {
     $ev = gn_event_guard($db, $actor, $event_id);
     if (isset($ev['ok'])) return $ev;
-    $bad = array_diff(array_keys($body), ['guests']);
+    $bad = array_diff(array_keys($body), ['guests', 'group_id', 'wave']);
     if ($bad) return gn_err('unknown_field', 'Unknown field: ' . implode(', ', $bad) . '.', 400);
-    $g = gn_guests_resolve($db, $actor, $body['guests'] ?? null);
-    if (isset($g['ok'])) return $g;
-    if (!$g['rows']) return gn_err('bad_field', 'Give at least one guest.', 400);
+    $wave = 1;
+    if (array_key_exists('wave', $body) && $body['wave'] !== null) {
+        if (!is_int($body['wave']) || $body['wave'] < 1 || $body['wave'] > GN_WAVE_MAX) return gn_err('bad_field', 'wave must be a whole number from 1 to ' . GN_WAVE_MAX . '.', 400);
+        $wave = $body['wave'];
+    }
+    $rows = [];
+    if (isset($body['guests'])) {
+        $g = gn_guests_resolve($db, $actor, $body['guests']);
+        if (isset($g['ok'])) return $g;
+        $rows = $g['rows'];
+    }
+    if (isset($body['group_id'])) {
+        if (!is_int($body['group_id'])) return gn_err('bad_field', 'group_id must be a group id.', 400);
+        $grp = gn_group_guard($db, $actor, $body['group_id']);
+        if (isset($grp['ok'])) return $grp;
+        $from_group = gn_group_guest_rows($db, $grp);
+        if (!$from_group && !$rows) return gn_err('group_empty', 'That group has nobody in it.', 409);
+        $have = [];
+        foreach ($rows as $r) $have[strtolower($r[0])] = true;
+        foreach ($from_group as $r) {
+            if (isset($have[strtolower($r[0])])) continue;
+            $rows[] = [$r[0], $r[1], $r[2], $r[3], null];
+        }
+    }
+    if (!$rows) return gn_err('bad_field', 'Give at least one guest, or a group.', 400);
+
+    // Who is held: anyone put in a wave that has not gone out.
+    $wavesOut = event_waves_out($db, $event_id);
+    foreach ($rows as $i => $r) {
+        $w = $r[4] ?? $wave;
+        if (!isset($wavesOut[$w]) && $r[3] === 'manager') return gn_err('bad_field', $r[0] . ' would be a co-host, and a co-host cannot be held for a later wave.', 400);
+    }
 
     $ex = $db->prepare('SELECT LOWER(username) FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL');
     $ex->execute([$event_id]);
@@ -784,7 +864,7 @@ function gn_invites_add(PDO $db, array $actor, int $event_id, array $body): arra
     $exU = $db->prepare('SELECT user_id FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND user_id IS NOT NULL');
     $exU->execute([$event_id]);
     $alreadyUid = array_flip(array_map('intval', $exU->fetchAll(PDO::FETCH_COLUMN)));
-    if (count($already) + count($g['rows']) > MAX_INVITEES_PER_EVENT) {
+    if (count($already) + count($rows) > MAX_INVITEES_PER_EVENT) {
         return gn_err('too_many_guests', 'That would put more than ' . MAX_INVITEES_PER_EVENT . ' guests on the event.', 400);
     }
     $ms = $db->prepare('SELECT COALESCE(MAX(sort_order), 0) FROM event_invites WHERE event_id = ?');
@@ -793,13 +873,13 @@ function gn_invites_add(PDO $db, array $actor, int $event_id, array $body): arra
     $ms->closeCursor();
     $league_id = (int)($ev['league_id'] ?? 0);
 
-    $added = []; $skipped = [];
+    $added = []; $skipped = []; $held = 0; $seating_changed = false;
     $db->exec('BEGIN IMMEDIATE');
     try {
         $acct = $db->prepare('SELECT id, username FROM users WHERE LOWER(username) = LOWER(?)');
-        $ins  = $db->prepare("INSERT INTO event_invites (event_id, username, user_id, phone, email, rsvp, event_role, approval_status, sort_order, rsvp_token)
-                              VALUES (?, ?, ?, ?, ?, NULL, ?, 'approved', ?, ?)");
-        foreach ($g['rows'] as [$name, $email, $phone, $role]) {
+        $ins  = $db->prepare("INSERT INTO event_invites (event_id, username, user_id, phone, email, rsvp, event_role, approval_status, invite_wave, sort_order, rsvp_token)
+                              VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)");
+        foreach ($rows as [$name, $email, $phone, $role, $gwave]) {
             $canon = canonical_username($name);
             if (isset($already[strtolower($canon)])) { $skipped[] = $canon; continue; }
             // A name that IS an account is linked to it, as the editor does;
@@ -813,17 +893,30 @@ function gn_invites_add(PDO $db, array $actor, int $event_id, array $body): arra
             // or phone (v1.35.0), never a copy of the account's own.
             $phone_raw = $u ? '' : $phone;
             $email_raw = $u ? '' : $email;
+            $w = $gwave ?? $wave;
+            // The account that made the event is never held back from it.
+            $is_held = !isset($wavesOut[$w]) && !($u && (int)$u['id'] === (int)$ev['created_by']);
+            if (!$is_held && !isset($wavesOut[$w])) $w = 1;
             $ins->execute([$event_id, $canon, $u ? (int)$u['id'] : null,
                            ($phone_raw !== '' ? normalize_phone($phone_raw) : '') ?: null, $email_raw ?: null,
-                           $role, ++$sort, bin2hex(random_bytes(16))]);
+                           $role, $is_held ? 'held' : 'approved', $w, ++$sort, bin2hex(random_bytes(16))]);
             $added[(int)$db->lastInsertId()] = $canon;
             $already[strtolower($canon)] = true;
+            if ($is_held) $held++;
             auto_add_contact($db, (int)$actor['id'], $name, $email, $phone);
-            if ($league_id) auto_add_pending_to_league($db, $league_id, $name, $email, $phone, (int)$actor['id']);
+            // A held guest hears nothing yet, the league's invitation included:
+            // sending their wave does this step for them (event_wave_send()).
+            if ($league_id && !$is_held) auto_add_pending_to_league($db, $league_id, $name, $email, $phone, (int)$actor['id']);
         }
-        // Past capacity goes to the waitlist, then anyone a free seat can take comes back off it.
         $cap = event_capacity($db, $event_id);
-        if ($added && $cap['waitlist'] && (int)$cap['capacity'] > 0) {
+        if ($held > 0) {
+            // Waves need first-to-say-yes seating.
+            if ($cap['mode'] !== 'first_yes') { event_seating_apply_first_yes($db, $event_id, (bool)$cap['waitlist']); $seating_changed = true; }
+            else recompact_sort_order($db, $event_id);
+        } elseif ($added && $cap['mode'] === 'list' && $cap['waitlist'] && (int)$cap['capacity'] > 0) {
+            // List order: past capacity goes to the waitlist, then anyone a free
+            // seat can take comes back off it. First to say yes: a guest who has
+            // not answered holds no seat, so there is nothing to cut.
             $db->prepare("UPDATE event_invites SET approval_status = 'waitlisted'
                           WHERE event_id = ? AND occurrence_date IS NULL AND sort_order > ? AND approval_status = 'approved'")
                ->execute([$event_id, (int)$cap['capacity']]);
@@ -835,30 +928,48 @@ function gn_invites_add(PDO $db, array $actor, int $event_id, array $body): arra
     $out = []; $waitlisted = 0;
     if ($added) {
         $ph = implode(',', array_fill(0, count($added), '?'));
-        $st = $db->prepare("SELECT id, username, user_id, approval_status FROM event_invites WHERE id IN ($ph)");
+        $st = $db->prepare("SELECT id, username, user_id, approval_status, invite_wave FROM event_invites WHERE id IN ($ph)");
         $st->execute(array_keys($added));
         foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
             if ($r['approval_status'] === 'waitlisted') $waitlisted++;
-            $out[] = ['invite_id' => (int)$r['id'], 'name' => (string)$r['username'], 'has_account' => $r['user_id'] !== null, 'status' => (string)$r['approval_status']];
+            $out[] = ['invite_id' => (int)$r['id'], 'name' => (string)$r['username'], 'has_account' => $r['user_id'] !== null,
+                      'status' => (string)$r['approval_status'], 'wave' => max(1, (int)$r['invite_wave'])];
         }
-        db_log_activity((int)$actor['id'], 'added ' . count($added) . " guest(s) to event id: $event_id");
+        db_log_activity((int)$actor['id'], 'added ' . count($added) . " guest(s) to event id: $event_id" . ($held ? " ($held held for a later wave)" : ''));
     }
-    return gn_ok(['event_id' => $event_id, 'added' => $out, 'already_on_list' => $skipped, 'waitlisted' => $waitlisted,
-                  'invitations_sent' => false]);
+    $res = ['event_id' => $event_id, 'added' => $out, 'already_on_list' => $skipped, 'waitlisted' => $waitlisted, 'held' => $held,
+            'seating' => (string)event_capacity($db, $event_id)['mode'], 'invitations_sent' => false];
+    $notes = [];
+    if ($held) $notes[] = "$held " . ($held === 1 ? 'guest is' : 'guests are') . ' held for a later wave: not invited, and unable to see the event, until that wave is sent.';
+    if ($seating_changed) $notes[] = 'The event is now first to say yes: waves of invitations need it.';
+    if ($notes) $res['note'] = implode(' ', $notes);
+    return gn_ok($res);
 }
 
 /**
- * Change one guest: their answer ("rsvp": yes | no | maybe | null) and whether
- * they co-host ("role": invitee | manager). A "no" may free a seat for
- * someone on the waitlist.
+ * Change one guest. $body, any of:
+ *   rsvp       yes | no | maybe | null: their answer, recorded for them. A "no"
+ *              may free a seat for someone on the waitlist;
+ *   role       invitee | manager (co-host);
+ *   wave       1 to 9: the wave of invitations they are in. Into a wave that
+ *              has not gone out, a guest is HELD, which only works for one
+ *              nobody has told yet (event_holdable_invites()); into wave 1 or
+ *              a wave already sent, a held guest becomes an ordinary one,
+ *              invited by the next Send Invitations;
+ *   give_seat  true: a seat by hand, whatever the seat count says. The guest
+ *              is marked Yes, and one who was waiting is told.
  */
 function gn_invite_update(PDO $db, array $actor, int $event_id, int $invite_id, array $body): array {
     $ev = gn_event_guard($db, $actor, $event_id);
     if (isset($ev['ok'])) return $ev;
     $inv = gn_invite_row($db, $event_id, $invite_id);
     if (!$inv) return gn_err('invite_not_found', 'No such guest on this event.', 404);
-    $bad = array_diff(array_keys($body), ['rsvp', 'role']);
+    $bad = array_diff(array_keys($body), ['rsvp', 'role', 'wave', 'give_seat']);
     if ($bad) return gn_err('unknown_field', 'Unknown field: ' . implode(', ', $bad) . '.', 400);
+    $name   = (string)$inv['username'];
+    $status = (string)(($inv['approval_status'] ?? '') !== '' ? $inv['approval_status'] : 'approved');
+    $isHeld = $status === 'held';
+    $curWave = max(1, (int)($inv['invite_wave'] ?? 1));
 
     $set = []; $changed = [];
     if (array_key_exists('rsvp', $body)) {
@@ -872,24 +983,112 @@ function gn_invite_update(PDO $db, array $actor, int $event_id, int $invite_id, 
         if ($body['role'] === 'manager' && $inv['user_id'] === null) return gn_err('needs_account', 'Only someone with an account can co-host.', 409);
         if ($body['role'] !== (string)$inv['event_role']) { $set['event_role'] = $body['role']; $changed[] = 'role'; }
     }
-    $promoted = 0;
-    if ($set) {
+    $give = false;
+    if (array_key_exists('give_seat', $body)) {
+        if (!is_bool($body['give_seat'])) return gn_err('bad_field', 'give_seat must be true.', 400);
+        $give = $body['give_seat'];
+        if ($give && array_key_exists('rsvp', $body)) return gn_err('bad_field', 'give_seat records a Yes by itself: leave rsvp out.', 400);
+    }
+    // The wave: 'hold' (into a wave not sent yet), 'release' (a held guest into
+    // wave 1 or a wave already sent), or 'label' (the number alone changes).
+    $waveOp = null; $toWave = $curWave;
+    if (array_key_exists('wave', $body) && $body['wave'] !== null) {
+        if (!is_int($body['wave']) || $body['wave'] < 1 || $body['wave'] > GN_WAVE_MAX) return gn_err('bad_field', 'wave must be a whole number from 1 to ' . GN_WAVE_MAX . '.', 400);
+        $toWave = $body['wave'];
+        $targetOut = isset(event_waves_out($db, $event_id)[$toWave]);
+        if ($targetOut)       $waveOp = $isHeld ? 'release' : ($toWave !== $curWave ? 'label' : null);
+        elseif ($isHeld)      $waveOp = $toWave !== $curWave ? 'label' : null;
+        else {
+            if (($set['event_role'] ?? (string)$inv['event_role']) === 'manager') return gn_err('bad_field', 'A co-host cannot be held for a later wave.', 400);
+            if (!isset(event_holdable_invites($db, $event_id)[$invite_id])) {
+                return gn_err('guest_invited', "$name has already been invited or has answered, so they cannot be held for a later wave.", 409);
+            }
+            $waveOp = 'hold';
+        }
+        if ($waveOp) $changed[] = 'wave';
+    }
+    // A guest held for a later wave has not been invited, so there is no
+    // answer of theirs to record and no seat to give them.
+    $heldAfter = $waveOp === 'hold' || ($isHeld && $waveOp !== 'release');
+    if ($heldAfter && ((array_key_exists('rsvp', $set) && $set['rsvp'] !== null) || $give)) {
+        return gn_err('guest_held', "$name is in a later wave and has not been invited yet. Send their wave or move them to wave 1 before recording an answer or giving a seat.", 409);
+    }
+    // A waiting guest who is given a seat is told so.
+    if ($give && $status === 'waitlisted' && ($e = gn_needs_messages($actor, 'Giving a waiting guest a seat'))) return $e;
+
+    $promoted = 0; $seating_changed = false; $seat = null; $was_waiting = false;
+    if ($set || $waveOp || $give) {
         $db->exec('BEGIN IMMEDIATE');
         try {
-            $cols = implode(', ', array_map(fn($c) => "$c = ?", array_keys($set)));
-            $db->prepare("UPDATE event_invites SET $cols WHERE id = ?")->execute(array_merge(array_values($set), [$invite_id]));
-            if (($set['rsvp'] ?? null) === 'no') {
-                $cnt = $db->prepare("SELECT COUNT(*) FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'approved'");
-                $cnt->execute([$event_id]); $before = (int)db_val($cnt);
-                maybe_promote_waitlisted($db, $event_id);
-                $cnt->execute([$event_id]); $promoted = max(0, (int)db_val($cnt) - $before);
+            if ($waveOp === 'hold') {
+                $db->prepare("UPDATE event_invites SET approval_status = 'held', invite_wave = ? WHERE id = ?")->execute([$toWave, $invite_id]);
+                purge_queue_for_dropped_guests($db, $event_id);     // their reminders: a held guest is sent nothing
+                $cap = event_capacity($db, $event_id);
+                if ($cap['mode'] !== 'first_yes') { event_seating_apply_first_yes($db, $event_id, (bool)$cap['waitlist']); $seating_changed = true; }
+                else recompact_sort_order($db, $event_id);
+            } elseif ($waveOp === 'release') {
+                $db->prepare("UPDATE event_invites SET approval_status = 'approved', invite_wave = ? WHERE id = ? AND approval_status = 'held'")->execute([$toWave, $invite_id]);
+                recompact_sort_order($db, $event_id);
+            } elseif ($waveOp === 'label') {
+                $db->prepare('UPDATE event_invites SET invite_wave = ? WHERE id = ?')->execute([$toWave, $invite_id]);
+                recompact_sort_order($db, $event_id);
+            }
+            if (array_key_exists('rsvp', $set)) {
+                // event_rsvp_record() is the one place an answer is written. A
+                // host's answer: never put on the waiting list, and a Yes for
+                // a waiting guest in first-to-say-yes seating gives the seat.
+                $res = event_rsvp_record($db, $invite_id, $set['rsvp'], ['host' => true]);
+                $promoted = count($res['promoted']);
+            }
+            if (isset($set['event_role'])) {
+                $db->prepare('UPDATE event_invites SET event_role = ? WHERE id = ?')->execute([$set['event_role'], $invite_id]);
+                // Whoever runs the event is never held back from it.
+                if ($set['event_role'] === 'manager' && $heldAfter) {
+                    $db->prepare("UPDATE event_invites SET approval_status = 'approved' WHERE id = ? AND approval_status = 'held'")->execute([$invite_id]);
+                    recompact_sort_order($db, $event_id);
+                    $heldAfter = false;
+                }
+            }
+            if ($give) {
+                $gs = event_give_seat($db, $invite_id);
+                if (empty($gs['ok'])) { $db->rollBack(); return gn_err('invite_not_found', 'That guest is not on the list any more.', 404); }
+                $seat = (string)($gs['seat'] ?? 'seated'); $was_waiting = !empty($gs['was_waiting']);
+                $promoted += count($gs['promoted'] ?? []);
+                $changed[] = 'seat';
             }
             $db->commit();
         } catch (Throwable $e) { if ($db->inTransaction()) $db->rollBack(); throw $e; }
-        db_log_activity((int)$actor['id'], "changed guest {$inv['username']} on event id: $event_id (" . implode(',', $changed) . ')');
+
+        // Out of the held state by hand: the steps a sent wave does for its
+        // guests, except the invitation, which goes with Send Invitations.
+        if ($isHeld && !$heldAfter) {
+            if ((int)($ev['league_id'] ?? 0) > 0) {
+                try { auto_add_pending_to_league($db, (int)$ev['league_id'], $name, (string)($inv['email'] ?? ''), (string)($inv['phone'] ?? ''), (int)$actor['id']); }
+                catch (Throwable $t) { error_log('[GameNight] update_guest on event ' . $event_id . ': league step failed: ' . $t->getMessage()); }
+            }
+            try { queue_reminders_for_event($db, $event_id); }
+            catch (Throwable $t) { error_log('[GameNight] update_guest on event ' . $event_id . ': reminders could not be queued: ' . $t->getMessage()); }
+        }
+        if ($give) {
+            league_enrol_if_approved($db, $event_id, $name);
+            if ($was_waiting) drain_queue_async();
+        }
+        db_log_activity((int)$actor['id'], "changed guest $name on event id: $event_id (" . implode(',', $changed) . ')');
     }
-    return gn_ok(['event_id' => $event_id, 'invite_id' => $invite_id, 'name' => (string)$inv['username'],
-                  'changed' => $changed, 'promoted_from_waitlist' => $promoted]);
+    $now = gn_invite_row($db, $event_id, $invite_id) ?? $inv;
+    $out = ['event_id' => $event_id, 'invite_id' => $invite_id, 'name' => $name,
+            'changed' => $changed, 'promoted_from_waitlist' => $promoted,
+            'status' => (string)(($now['approval_status'] ?? '') !== '' ? $now['approval_status'] : 'approved'),
+            'rsvp' => in_array($now['rsvp'], ['yes', 'no', 'maybe'], true) ? $now['rsvp'] : null,
+            'wave' => max(1, (int)($now['invite_wave'] ?? 1))];
+    $notes = [];
+    if ($waveOp === 'hold')    $notes[] = "$name is held for wave $toWave: not invited, and unable to see the event, until that wave is sent.";
+    if ($waveOp === 'release') $notes[] = "$name is no longer held. Their invitation goes out with the next Send Invitations.";
+    if ($seating_changed)      $notes[] = 'The event is now first to say yes: waves of invitations need it.';
+    if ($give)                 $notes[] = $was_waiting ? "$name has a seat and is being told." : "$name has a seat.";
+    if ($notes) $out['note'] = implode(' ', $notes);
+    if ($seating_changed) $out['seating'] = 'first_yes';
+    return gn_ok($out);
 }
 
 /**
@@ -905,7 +1104,9 @@ function gn_invite_remove(PDO $db, array $actor, int $event_id, int $invite_id, 
 
     $tz = new DateTimeZone(get_setting('timezone', 'UTC'));
     $today = (new DateTime('now', $tz))->format('Y-m-d');
-    $notify = (string)$ev['start_date'] >= $today;
+    // A guest held for a later wave was never told about the event, so is not
+    // told they are off it either (and nothing needs confirming).
+    $notify = (string)$ev['start_date'] >= $today && ($inv['approval_status'] ?? '') !== 'held';
     // On an upcoming event the guest is told (and a waitlisted guest may be
     // promoted and told), so it needs the messages scope (v1.36.0).
     if ($notify && ($e = gn_needs_messages($actor, 'Removing a guest from an upcoming event'))) return $e;
@@ -939,6 +1140,8 @@ function gn_invite_decide(PDO $db, array $actor, int $event_id, int $invite_id, 
     $status = (string)($inv['approval_status'] ?? 'approved');
     $want   = $approve ? 'approved' : 'denied';
     if ($status === $want) return gn_ok(['event_id' => $event_id, 'invite_id' => $invite_id, 'name' => (string)$inv['username'], 'status' => $want, 'changed' => false]);
+    // A guest held for a later wave has asked for nothing: there is no request to decide.
+    if ($status === 'held') return gn_err('guest_held', 'That guest is in a later wave and has not been invited yet. Send their wave, or move them up in the guest list.', 409);
 
     // Approval tells the guest (v1.36.0: needs the messages scope).
     if ($approve && ($e = gn_needs_messages($actor, 'Approving a guest'))) return $e;
@@ -950,6 +1153,8 @@ function gn_invite_decide(PDO $db, array $actor, int $event_id, int $invite_id, 
     } else {
         $db->prepare("UPDATE event_invites SET approval_status = 'denied' WHERE id = ?")->execute([$invite_id]);
         purge_queue_for_dropped_guests($db, $event_id);
+        // First to say yes: the seat they held goes to the next in line.
+        event_seat_freed($db, $event_id);
         db_log_activity((int)$actor['id'], "deny_invite for {$inv['username']} on event id: $event_id");
     }
     return gn_ok(['event_id' => $event_id, 'invite_id' => $invite_id, 'name' => (string)$inv['username'],

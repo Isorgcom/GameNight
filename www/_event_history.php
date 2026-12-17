@@ -17,7 +17,7 @@ require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/_notifications.php'; // _format_offset_label()
 
 const EH_WINDOW = 120; // seconds between a queue row's claim and its log rows
-const EH_HOST_NOTICE_TYPES = ['rsvp_to_creator'];
+const EH_HOST_NOTICE_TYPES = ['rsvp_to_creator', 'wave_notice'];
 
 // ── Loading ─────────────────────────────────────────────────────────────────
 
@@ -132,7 +132,7 @@ function eh_address(array $r): string {
 /** A dedup marker tag ('reminder_2880', 'rsvp_to_creator_2461') as [type, meta]. */
 function eh_split_tag(string $tag): array {
     if (preg_match('/^reminder_(\d+)$/', $tag, $m)) return ['reminder', ['offset' => (int)$m[1]]];
-    if (preg_match('/^(rsvp_to_creator|event_message|event_poll|event_comment|online_table)_\d+$/', $tag, $m)) return [$m[1], []];
+    if (preg_match('/^(rsvp_to_creator|wave_notice|event_message|event_poll|event_comment|online_table)_\d+$/', $tag, $m)) return [$m[1], []];
     if (preg_match('/^rsvp_nudge_\d{4}-\d{2}-\d{2}$/', $tag)) return ['rsvp_nudge', []];
     return [$tag, []];
 }
@@ -145,6 +145,7 @@ function eh_payload_meta(array $qrow): array {
     if (isset($p['rsvp']))           $meta['rsvp'] = strtolower((string)$p['rsvp']);
     if (isset($p['responder_display'])) $meta['responder'] = (string)$p['responder_display'];
     elseif (isset($p['responder_username'])) $meta['responder'] = (string)$p['responder_username'];
+    if (isset($p['wave']))           { $meta['wave'] = (int)$p['wave']; $meta['wave_kind'] = (string)($p['kind'] ?? ''); }
     if (!empty($qrow['occurrence_date'])) $meta['occ'] = (string)$qrow['occurrence_date'];
     return $meta;
 }
@@ -177,8 +178,16 @@ function eh_body_meta(string $type, string $body, array $ctx): array {
         $o = eh_offset_from_text($body);
         if ($o !== null) $meta['offset'] = $o;
     } elseif ($type === 'rsvp_to_creator') {
-        if (preg_match('/^(.+?) replied (YES|NO|MAYBE) to /', $body, $m)) { $meta['responder'] = $m[1]; $meta['rsvp'] = strtolower($m[2]); }
+        if (preg_match('/^(.+?) replied (YES|NO|MAYBE) to /', $body, $m)) {
+            $meta['responder'] = $m[1]; $meta['rsvp'] = strtolower($m[2]);
+            if (strpos($body, '(waiting list)') !== false) $meta['via'] = 'waitlist';
+        }
+        elseif (preg_match('/^(.+?) (?:got the open seat at|was next on the waiting list)/', $body, $m)) { $meta['responder'] = $m[1]; $meta['rsvp'] = 'yes'; $meta['via'] = 'seat'; }
         elseif (preg_match('/^(.+?) joined ".*" from your invite link/s', $body, $m)) { $meta['responder'] = $m[1]; $meta['rsvp'] = 'yes'; $meta['via'] = 'share'; }
+    } elseif ($type === 'wave_notice') {
+        if (preg_match('/^Wave (\d+) of .* (went out to|was not sent|was due to go out)/s', $body, $m)) {
+            $meta['wave'] = (int)$m[1]; $meta['wave_kind'] = $m[2] === 'went out to' ? 'sent' : 'skipped';
+        }
     } elseif ($type === 'event_message') {
         $k = strtolower(trim($body));
         if (isset($ctx['subjects'][$k])) $meta['message_id'] = $ctx['subjects'][$k];
@@ -272,6 +281,7 @@ function eh_heuristic(array $r, array $ctx): array {
     if (preg_match('/You\'ve been invited to "|^You\'re invited: /', $b))              return ['type' => 'invite', 'meta' => []];
     if (preg_match('/^Still deciding\? |Friendly reminder: you haven\'t RSVPed/', $b))   return ['type' => 'rsvp_nudge', 'meta' => []];
     if (preg_match('/^(.+?) replied (YES|NO|MAYBE) to /', $b, $m))                       return ['type' => 'rsvp_to_creator', 'meta' => ['responder' => $m[1], 'rsvp' => strtolower($m[2])]];
+    if (preg_match('/^Wave (\d+) of .* (went out to|was not sent|was due to go out)/s', $b, $m)) return ['type' => 'wave_notice', 'meta' => ['wave' => (int)$m[1], 'wave_kind' => $m[2] === 'went out to' ? 'sent' : 'skipped']];
     if (preg_match('/^Reminder: /', $b)) { $o = eh_offset_from_text($b); return ['type' => 'reminder', 'meta' => $o !== null ? ['offset' => $o] : []]; }
     if (preg_match('/ occurrence of ".+" has been cancelled/', $b))                       return ['type' => 'cancel_occurrence', 'meta' => []];
     if (preg_match('/has been cancelled|^Cancelled: /', $b))                              return ['type' => 'cancel_event', 'meta' => []];
@@ -495,7 +505,12 @@ function eh_label(string $type, array $meta, int $n = 1, string $direction = 'ou
         case 'online_table':  return 'Online table seat';
         case 'rsvp_to_creator':
             if (($meta['via'] ?? '') === 'share' && !empty($meta['responder'])) return 'Notice to hosts: ' . $meta['responder'] . ' joined from the invite link';
+            if (($meta['via'] ?? '') === 'seat' && !empty($meta['responder']))  return 'Notice to hosts: ' . $meta['responder'] . ' got the open seat';
+            if (($meta['via'] ?? '') === 'waitlist' && !empty($meta['responder'])) return 'Notice to hosts: ' . $meta['responder'] . ' replied YES (waiting list)';
             return 'Notice to hosts' . (!empty($meta['responder']) ? ': ' . $meta['responder'] . ' replied ' . strtoupper((string)($meta['rsvp'] ?? '')) : '');
+        case 'wave_notice':
+            if (empty($meta['wave'])) return 'Notice to hosts: a wave of invitations';
+            return 'Notice to hosts: wave ' . (int)$meta['wave'] . (($meta['wave_kind'] ?? '') === 'sent' ? ' went out' : ' was not sent');
         case 'event_message': return 'Message to guests' . (!empty($meta['subject']) ? ': ' . $meta['subject'] : '');
         case 'event_poll':    return 'Poll';
         case 'event_comment': return 'Comment notice';
@@ -524,6 +539,7 @@ function eh_run_key(array $it): ?string {
     // A notice to the hosts is about one person's answer: two answers seconds
     // apart are two entries, not one named after the first.
     $who = $it['type'] === 'rsvp_to_creator' ? strtolower((string)($it['meta']['responder'] ?? '')) . '|' . ($it['meta']['rsvp'] ?? '') : '';
+    if ($it['type'] === 'wave_notice') $who = ($it['meta']['wave'] ?? '') . '|' . ($it['meta']['wave_kind'] ?? '');
     return $it['type'] . '|' . ($it['meta']['message_id'] ?? '') . '|' . ($it['meta']['offset'] ?? '') . '|' . ($it['meta']['occ'] ?? '') . '|' . $who;
 }
 

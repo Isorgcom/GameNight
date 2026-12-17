@@ -22,6 +22,8 @@ require_once __DIR__ . '/../../svc/stats.php';
 require_once __DIR__ . '/../../svc/game.php';
 require_once __DIR__ . '/../../svc/messages.php';
 require_once __DIR__ . '/../../svc/contacts.php';
+require_once __DIR__ . '/../../svc/groups.php';
+require_once __DIR__ . '/../../svc/waves.php';
 
 const API_V2_BASE = '/api/v2';
 
@@ -76,6 +78,21 @@ function v2_routes(): array {
         ['DELETE', '/me/contacts/{cid}', 'events', 'Remove a contact from your address book. Events they are invited to are not touched.',
             fn($a, $p, $q, $b) => gn_contact_delete($db, $a, $p['cid'])],
 
+        ['GET', '/me/groups', 'read', 'Your groups: named sets of your contacts ("Regulars", "Backups") you add to a guest list in one go. Query: people=1 for each group with its people, all=1 to include the groups of leagues you run.',
+            fn($a, $p, $q) => gn_groups_list($db, $a, ['people' => !empty($q['people']), 'all' => !empty($q['all'])])],
+        ['POST', '/me/groups', 'events', 'Make a group of your contacts. Body: name (up to 40 characters), people (contact ids). Nobody is told; a group is only your own label.',
+            fn($a, $p, $q, $b) => array_key_exists('league_id', $b) ? gn_err('bad_field', 'A league\'s group is made at /leagues/{id}/groups.', 400) : gn_group_save($db, $a, null, $b)],
+        ['GET', '/leagues/{id}/groups', 'read', 'Owner or manager. A league\'s groups of members. Query: people=1 for each group with its people.',
+            fn($a, $p, $q) => gn_groups_list($db, $a, ['league_id' => $p['id'], 'people' => !empty($q['people'])])],
+        ['POST', '/leagues/{id}/groups', 'events', 'Owner or manager. Make a group of a league\'s members. Body: name, people (member ids from /leagues/{id}/members).',
+            fn($a, $p, $q, $b) => gn_group_save($db, $a, null, ['league_id' => $p['id']] + array_diff_key($b, ['league_id' => 1]))],
+        ['GET', '/groups/{gid}', 'read', 'One group with its people.',
+            fn($a, $p, $q) => gn_group_get($db, $a, $p['gid'])],
+        ['PATCH', '/groups/{gid}', 'events', 'Change a group. Body, any of: name; people (the whole set, replacing what was there); add_people, remove_people. Ids are contact ids for a group of your own, member ids for a league\'s. Events the group was added to are not touched.',
+            fn($a, $p, $q, $b) => gn_group_save($db, $a, $p['gid'], $b)],
+        ['DELETE', '/groups/{gid}', 'events', 'Delete a group. Its people stay in your contacts or the league, and on any event they were added to.',
+            fn($a, $p, $q, $b) => gn_group_delete($db, $a, $p['gid'])],
+
         ['GET', '/leagues', 'read', 'The leagues you belong to, with your role in each.',
             fn($a, $p, $q) => gn_leagues_list($db, $a)],
         ['GET', '/leagues/{id}', 'read', 'One league, with its seasons.',
@@ -112,12 +129,12 @@ function v2_routes(): array {
 
         ['GET', '/events', 'read', 'Same as /me/events.',
             fn($a, $p, $q) => gn_events_list($db, $a, $q)],
-        ['GET', '/events/{id}', 'read', 'One event, with RSVP totals, capacity, how its invitation looks (invite_design) and a summary of its game.',
+        ['GET', '/events/{id}', 'read', 'One event, with RSVP totals, capacity and open seats, its seating (list or first_yes), how its invitation looks (invite_design) and a summary of its game. The host also gets its later waves of invitations.',
             fn($a, $p, $q) => gn_event_get($db, $a, $p['id'])],
-        ['GET', '/events/{id}/invites', 'read', 'The guest list. The host sees invite state and hand-entered contact details.',
+        ['GET', '/events/{id}/invites', 'read', 'The guest list. The host sees each guest\'s status (approved, pending, waitlisted, denied, or held for a wave of invitations not sent yet), wave, place on the waiting list, when they answered, and hand-entered contact details.',
             fn($a, $p, $q) => gn_event_invites($db, $a, $p['id'])],
 
-        ['POST', '/events', 'events', 'Create an event. Body: title, start_at (required); description, location, venue_name, color, end_at, league_id, visibility, is_poker, poker{game_type,buyin_cents,tables,seats_per_table}, requires_approval, hide_guest_list, guest_list_public, waitlist_enabled, max_guests, rsvp_deadline_hours, reminders_enabled, reminder_minutes[], guests[]. Sends nothing to the guests.',
+        ['POST', '/events', 'events', 'Create an event. Body: title, start_at (required); description, location, venue_name, color, end_at, league_id, visibility, is_poker, poker{game_type,buyin_cents,tables,seats_per_table}, requires_approval, hide_guest_list, guest_list_public, waitlist_enabled, max_guests, seating (list: the top of the guest list has the seats; first_yes: everyone is invited and the first to say yes are seated), rsvp_deadline_hours, reminders_enabled, reminder_minutes[], guests[] (each may carry "wave": 2 to hold them for a later wave of invitations). Sends nothing to the guests.',
             fn($a, $p, $q, $b) => gn_event_create($db, $a, $b)],
         ['PATCH', '/events/{id}', 'events', 'Host. Change an event: any of the create fields except guests. Only what you send changes.',
             fn($a, $p, $q, $b) => gn_event_update($db, $a, $p['id'], $b)],
@@ -125,7 +142,7 @@ function v2_routes(): array {
             fn($a, $p, $q, $b) => gn_event_cancel($db, $a, $p['id'], $b)],
         ['DELETE', '/events/{id}', 'events', 'Host. Delete the event for good, with its guest list, messages and game. Body: {"confirm": "<code>"} with the code a first call without it returns, and "notify": false to delete without telling the guests of an upcoming event; without confirm the answer says what would be lost and who would be told. Telling the guests needs the messages scope too.',
             fn($a, $p, $q, $b) => gn_event_delete($db, $a, $p['id'], $b)],
-        ['POST', '/events/{id}/duplicate', 'events', 'Host. A new event copied from this one, guest list and invite design included, nobody\'s answer carried over. Body: start_at (required), title, end_at.',
+        ['POST', '/events/{id}/duplicate', 'events', 'Host. A new event copied from this one, guest list, seating and invite design included, nobody\'s answer carried over. Each guest keeps their wave, with every later wave unsent again and no timers. Body: start_at (required), title, end_at.',
             fn($a, $p, $q, $b) => gn_event_duplicate($db, $a, $p['id'], $b)],
 
         ['GET', '/invite-designs', 'read', 'What an invitation can look like: the themes (backgrounds), accents, fonts and effects by key and name, and the ready-made looks with the four parts each one sets.',
@@ -133,9 +150,9 @@ function v2_routes(): array {
         ['PUT', '/events/{id}/design', 'events', 'Host. Change how the invitation looks; only what you send changes and nobody is told. Body: look (a ready-made look), theme, accent, font, effect (keys from GET /invite-designs; a part wins over look), remove_cover (true), copy_from_event_id (take the whole design, cover picture included, from another event you host). A cover picture is uploaded on the site: the answer\'s design_url is the page.',
             fn($a, $p, $q, $b) => gn_invite_design_set($db, $a, $p['id'], $b)],
 
-        ['POST', '/events/{id}/invites', 'events', 'Host. Add guests. Body: {"guests": [{"user_id": 12} or {"name": "Dave", "email": "...", "phone": "..."}, each optionally "role": "manager"]}. Someone already on the list is skipped. Sends nothing.',
+        ['POST', '/events/{id}/invites', 'events', 'Host. Add guests. Body: {"guests": [{"contact_id": 7}, {"user_id": 12} or {"name": "Dave", "email": "...", "phone": "..."}, each optionally "role": "manager"]}, and/or "group_id" for everyone in one of your groups as it stands now; "wave" (1 to 9, default 1) puts them in a wave of invitations: in one that has not gone out they are held (not invited, cannot see the event) until it is sent, and the event becomes first to say yes. Someone already on the list is skipped. Sends nothing.',
             fn($a, $p, $q, $b) => gn_invites_add($db, $a, $p['id'], $b)],
-        ['PATCH', '/events/{id}/invites/{iid}', 'events', 'Host. Change one guest. Body: rsvp (yes, no, maybe or null), role (invitee or manager).',
+        ['PATCH', '/events/{id}/invites/{iid}', 'events', 'Host. Change one guest. Body, any of: rsvp (yes, no, maybe or null); role (invitee or manager); wave (1 to 9: into a wave not sent yet they are held, which only works for a guest nobody has told yet; into wave 1 or a sent wave a held guest becomes an ordinary one); give_seat (true: a seat by hand whatever the count says; a guest who was waiting is told, which needs the messages scope too).',
             fn($a, $p, $q, $b) => gn_invite_update($db, $a, $p['id'], $p['iid'], $b)],
         ['DELETE', '/events/{id}/invites/{iid}', 'events', 'Host. Take a guest off the list. On an upcoming event they are told, which needs the messages scope too, and a one-time code from a first call: {"confirm": "<code>"}.',
             fn($a, $p, $q, $b) => gn_invite_remove($db, $a, $p['id'], $p['iid'], $b)],
@@ -144,8 +161,14 @@ function v2_routes(): array {
         ['POST', '/events/{id}/invites/{iid}/deny', 'events', 'Host. Turn down a guest who asked to come.',
             fn($a, $p, $q, $b) => gn_invite_decide($db, $a, $p['id'], $p['iid'], false)],
 
-        ['POST', '/events/{id}/invitations/send', 'messages', 'Host. Send invitations to every approved guest who has not had one. Safe to repeat.',
+        ['POST', '/events/{id}/invitations/send', 'messages', 'Host. Send invitations to every approved guest who has not had one. Safe to repeat. Guests held for a later wave are not included: see /waves.',
             fn($a, $p, $q, $b) => gn_invitations_send($db, $a, $p['id'])],
+        ['GET', '/events/{id}/waves', 'read', 'Host. The later waves of invitations: for each, how many people, how many still held, when it went out or is timed to, and whether a timer was passed over (skip_reason full, first_not_sent or started). Also seating, capacity, open seats and whether the first invitations are out.',
+            fn($a, $p, $q) => gn_waves_get($db, $a, $p['id'])],
+        ['POST', '/events/{id}/waves/{n}/send', 'messages', 'Host. Send wave {n} (2 to 9) now: its held guests are invited and can answer, first yes first seated. Works whether or not seats are open.',
+            fn($a, $p, $q, $b) => gn_wave_send($db, $a, $p['id'], $p['n'])],
+        ['PUT', '/events/{id}/waves/{n}', 'events', 'Host. Set when wave {n} goes out by itself. Body: {"send_at": a time with its UTC offset, before the event starts}, or {"send_at": null} for no timer. At that time the wave is sent only if a seat is open and the first invitations are out; otherwise it is not sent and the hosts are told.',
+            fn($a, $p, $q, $b) => gn_wave_schedule_body($db, $a, $p['id'], $p['n'], $b)],
         ['POST', '/events/{id}/invites/{iid}/resend', 'messages', 'Host. Send one guest their invitation again.',
             fn($a, $p, $q, $b) => v2_invite_resend($db, $a, $p['id'], $p['iid'])],
         ['POST', '/events/{id}/nudge', 'messages', 'Host. Remind invited guests who have not answered. At most once a day per guest.',
@@ -344,7 +367,7 @@ if ($path === '') {
 // Match the path first, so a wrong method on a real path is 405 and not 404.
 $match = null; $path_known = false; $known_pattern = ''; $params = [];
 foreach ($routes as $r) {
-    $re = '#^' . preg_replace(['#\{(id|pid|sid|iid|rid|eid|cid|mid|n)\}#', '#\{(key)\}#'], ['(?P<$1>\d{1,12})', '(?P<$1>[^/]{1,200})'], $r[1]) . '$#';
+    $re = '#^' . preg_replace(['#\{(id|pid|sid|iid|rid|eid|cid|mid|gid|n)\}#', '#\{(key)\}#'], ['(?P<$1>\d{1,12})', '(?P<$1>[^/]{1,200})'], $r[1]) . '$#';
     if (!preg_match($re, $path, $m)) continue;
     $path_known = true; $known_pattern = $r[1];
     if ($r[0] !== $method) continue;
