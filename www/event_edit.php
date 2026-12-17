@@ -357,7 +357,8 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .pk-toggle-sm::after { content:'';position:absolute;top:2px;left:2px;width:12px;height:12px;background:var(--bg-ffffff, #ffffff);border-radius:50%;transition:transform .2s;box-shadow:0 1px 2px rgba(0,0,0,.2); }
         .pk-toggle-input:checked + .pk-toggle-sm { background:#7c3aed;box-shadow:none; }
         .pk-toggle-input:checked + .pk-toggle-sm::after { transform:translateX(12px); }
-        #eInvitedList li[data-iname].inv-dragging { opacity:.4;background:var(--bg-dbeafe, #dbeafe); }
+        #eInvitedList li[data-iname].inv-dragging,
+        #eInvitedList li.custom-row.inv-dragging { opacity:.4;background:var(--bg-dbeafe, #dbeafe); }
         #eInvitedList { counter-reset: inv; }
         /* Hand-typed rows count too. They hold a real place in the list — the
            number IS the priority order that decides who makes capacity — so
@@ -501,6 +502,10 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .custom-row-inner .cr-name    { flex:1.5;min-width:110px; }
         .custom-row-inner .cr-contact { flex:2.5;min-width:160px; }
         .custom-row-inner .cr-remove  { flex-shrink:0;padding:.2rem .4rem;border:1px solid var(--bd-cbd5e1, #cbd5e1);border-radius:5px;background:var(--bg-ffffff, #ffffff);cursor:pointer;color:var(--fg-64748b, #64748b);font-size:.85rem;line-height:1;min-width:24px;min-height:24px; }
+        /* The handle a typed row is dragged by: the rest of the row is its
+           inputs, which have to keep the mouse for selecting text. */
+        .custom-row-inner .cr-grip { flex:0 0 auto;cursor:grab;color:var(--fg-94a3b8, #94a3b8);font-size:.95rem;line-height:1;padding:.1rem .1rem;user-select:none;touch-action:none; }
+        .custom-row-inner .cr-grip:hover { color:var(--fg-475569, #475569); }
         .custom-row-inner .cr-remove:hover { background:var(--bg-fee2e2, #fee2e2);color:var(--fg-dc2626, #dc2626);border-color:var(--bd-fca5a5, #fca5a5); }
         #eInviteData { display:none; }
         .edit-toolbar { display:flex;align-items:center;gap:.6rem;padding:.4rem 1rem;flex-wrap:wrap;flex-shrink:0;border-top:1px solid var(--bd-e2e8f0, #e2e8f0);background:var(--bg-f8fafc, #f8fafc); }
@@ -716,9 +721,10 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
             #eInvitedList li[data-iname] .inv-remove-x { grid-area:x;align-self:center;color:var(--fg-dc2626, #dc2626);font-size:1.3rem; }
             #eInvitedList li.custom-row { padding:.55rem .4rem;border-top:1px solid var(--bd-f1f5f9, #f1f5f9); }
             .custom-row-inner { display:grid;grid-template-columns:1fr auto;gap:.35rem .5rem;align-items:center; }
-            #eInvitedList li.custom-row .custom-row-inner::before { grid-column:1 / -1; }
-            .custom-row-inner .cr-name { grid-column:1;min-width:0;min-height:42px;font-size:.98rem; }
-            .custom-row-inner .cr-contact { grid-column:1;min-width:0;min-height:42px;font-size:.98rem; }
+            #eInvitedList li.custom-row .custom-row-inner::before { grid-column:1;grid-row:1; }
+            .custom-row-inner .cr-grip { grid-column:2;grid-row:1;justify-self:center;font-size:1.2rem;padding:.2rem .4rem; }
+            .custom-row-inner .cr-name { grid-column:1;grid-row:2;min-width:0;min-height:42px;font-size:.98rem; }
+            .custom-row-inner .cr-contact { grid-column:1;grid-row:3;min-width:0;min-height:42px;font-size:.98rem; }
             .custom-row-inner .cr-remove { grid-column:2;grid-row:2 / span 2;align-self:center; }
 
             /* The All Users pane as a sheet. */
@@ -1888,10 +1894,29 @@ function addBlankInviteRow() {
     // which is exactly when it can push someone onto the waitlist. Removing a
     // row has to re-check for the same reason.
     li.innerHTML = '<div class="custom-row-inner">' +
+        '<span class="cr-grip" aria-hidden="true" title="Drag to move (or Alt+Up / Alt+Down in a field)">&#10303;</span>' +
         '<input type="text" class="cr-name"    placeholder="Name *" aria-label="Guest name" data-act-input="updateDividerLine">' +
         '<input type="text" class="cr-contact" placeholder="Email or phone" aria-label="Email or phone" autocomplete="off">' +
         '<button type="button" class="cr-remove" aria-label="Remove this name" data-remove-closest="li\" data-then="customRowRemoved">&times;</button>' +
         '</div>';
+    // Dragged like a named row (issue 152: it could not be until a save had
+    // made it one). Only while the press is outside its inputs and button, so
+    // a press-and-drag inside a field still selects text.
+    li.addEventListener('pointerdown', function(e) {
+        li.draggable = !(e.target.closest && e.target.closest('input, button'));
+    });
+    li.addEventListener('dragstart', function(e) {
+        if (e.target !== li) return;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', '');
+        li.classList.add('inv-dragging');
+    });
+    li.addEventListener('dragend', function() {
+        li.classList.remove('inv-dragging');
+        li.draggable = false;
+        updateDividerLine();
+        updateDirty();
+    });
     waveInsert(li, ADD_TARGET);
     // Divider first, focus last — anything that reshuffles the list would steal
     // the caret straight back out of the field we just opened.
@@ -1924,6 +1949,18 @@ document.addEventListener('keydown', function(e) {
         // certainly should not save the event.
         e.preventDefault();
     }
+});
+
+// Alt+Up / Alt+Down inside a typed row moves the row, as it does on a named
+// one (listKeydown leaves a typed row's fields their own keys).
+document.addEventListener('keydown', function(e) {
+    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    var el = e.target;
+    if (!el || !el.closest || !el.closest('#eInvitedList')) return;
+    var row = el.closest('li.custom-row');
+    if (!row) return;
+    e.preventDefault();
+    moveRow(row, e.key === 'ArrowUp' ? -1 : +1);
 });
 
 function syncInviteState() {
@@ -2068,11 +2105,15 @@ function moveRow(li, dir) {
     var ul = li.parentNode;
     // A wave line is a stop on the way: Alt+Down from the last row above it
     // lands the row just below the line.
-    var named = Array.from(ul.querySelectorAll('li[data-iname], li.inv-wave-divider'));
+    var named = Array.from(ul.querySelectorAll('li[data-iname], li.custom-row, li.inv-wave-divider'));
     var i = named.indexOf(li), j = i + dir;
     if (i < 0 || j < 0 || j >= named.length) return;
+    // A typed row is moved from inside one of its fields; moving the node
+    // takes the caret out of it, so it is put back.
+    var field = li.classList.contains('custom-row') ? document.activeElement : null;
     if (dir < 0) ul.insertBefore(li, named[j]); else ul.insertBefore(li, named[j].nextSibling);
     updateDividerLine(); updateDirty();
+    if (field && li.contains(field)) { field.focus(); return; }
     setRoving(ul, li); li.focus();
 }
 function listKeydown(e) {
@@ -2175,7 +2216,7 @@ function moveAllLeft() {
         else ul.appendChild(dragging);
     });
     function getDragAfterElement(container, y) {
-        var items = Array.from(container.querySelectorAll('li[data-iname]:not(.inv-dragging), li.inv-wave-divider'));
+        var items = Array.from(container.querySelectorAll('li[data-iname]:not(.inv-dragging), li.custom-row:not(.inv-dragging), li.inv-wave-divider'));
         var closest = null, closestOffset = Number.NEGATIVE_INFINITY;
         items.forEach(function(child) {
             var box = child.getBoundingClientRect();
