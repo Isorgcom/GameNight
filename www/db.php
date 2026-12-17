@@ -1969,6 +1969,15 @@ JSON;
         try { $pdo->exec("ROLLBACK"); } catch (Exception $e2) {}
     }
 
+    // When a pending contact was last sent a reminder of their invitation
+    // (v1.52.0, UTC). With invited_at it keeps a bulk resend from reaching
+    // anyone twice in a day (gn_league_invite_route() in svc/leagues.php).
+    // Added after the rebuild above, which would not carry it.
+    try { $pdo->exec("ALTER TABLE league_members ADD COLUMN last_resent_at DATETIME"); } catch (Exception $e) {}
+    // How that reminder went: email | text | both | whatsapp, or failed (the
+    // provider refused it). Shown on the pending row.
+    try { $pdo->exec("ALTER TABLE league_members ADD COLUMN last_resent_via TEXT"); } catch (Exception $e) {}
+
     // (Re-)create indexes. The prior non-unique user/league indexes are fine.
     try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_league_members_user   ON league_members(user_id)"); } catch (Exception $e) {}
     try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_league_members_league ON league_members(league_id)"); } catch (Exception $e) {}

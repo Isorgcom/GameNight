@@ -249,6 +249,20 @@ $mStmt = $db->prepare(
 );
 $mStmt->execute([$league_id]);
 $members = $mStmt->fetchAll();
+// Pending contacts on the roster, for the bulk resend bar.
+$pendingCount = count(array_filter($members, fn($m) => empty($m['user_id'])));
+// "2 hours ago" for a UTC time from the database (the Members tab's
+// reminder line and the resend button's question).
+const LG_VIA = ['email' => ' by email', 'text' => ' by text', 'both' => ' by email and text', 'whatsapp' => ' by WhatsApp'];
+function lg_ago(?string $utc): string {
+    $t = $utc ? strtotime($utc . ' UTC') : false;
+    if (!$t) return '';
+    $d = max(0, time() - $t);
+    if ($d < 90)     return 'just now';
+    if ($d < 5400)   return round($d / 60) . ' minutes ago';
+    if ($d < 129600) { $h = (int)round($d / 3600); return $h . ($h === 1 ? ' hour ago' : ' hours ago'); }
+    $dd = (int)round($d / 86400); return $dd . ($dd === 1 ? ' day ago' : ' days ago');
+}
 // The league's known-as names by account id (v1.13.0): post and comment
 // authors are shown as "screen name (known as)" like everywhere else here.
 $knownById = [];
@@ -478,6 +492,19 @@ function ordinal($n) {
         #membersGrid td:last-child, #membersGrid th:last-child { border-right: none; }
         #membersGrid tr:hover td { background: var(--bg-f8fafc, #f8fafc); }
         #membersGrid tr.mg-pending td { background: #fffbeb33; }
+        /* Bulk resend (v1.52.0): the buttons in the Bulk card and the tick boxes on pending rows. */
+        #mgResendSel[hidden] { display:none; }   /* .lg-btn's inline-block would beat the attribute */
+        .mg-resend-status { flex-basis:100%; font-size:.8rem; color:var(--fg-475569, #475569); }
+        .mg-resend-status:empty { display:none; }
+        .mg-pick-wrap { display:inline-flex; align-items:center; gap:.35rem; cursor:pointer; }
+        .mg-pick { width:16px; height:16px; margin:0; cursor:pointer; }
+        /* A pending row's reminder status: how the last one went, or how this run is going. */
+        .mg-sent { display:block; width:max-content; max-width:9.5rem; margin-top:.3rem; font-size:.72rem; font-weight:600; line-height:1.3; padding:.15rem .5rem; border-radius:8px; white-space:normal; }
+        .mg-sent:empty { display:none; }
+        .mg-sent.is-sent    { background:var(--bg-dcfce7, #dcfce7); color:var(--fg-166534, #166534); }
+        .mg-sent.is-failed  { background:var(--bg-fee2e2, #fee2e2); color:var(--fg-b91c1c, #b91c1c); }
+        .mg-sent.is-skipped { background:var(--bg-fef3c7, #fef3c7); color:var(--fg-92400e, #92400e); white-space:normal; }
+        .mg-sent.is-sending { background:var(--bg-e2e8f0, #e2e8f0); color:var(--fg-475569, #475569); }
         #membersGrid tr.mg-pending:hover td { background: var(--bg-fef3c7, #fef3c7); }
 
         .mg-status-col { width: 90px;  text-align: center; }
@@ -635,7 +662,13 @@ function ordinal($n) {
                     data-act="toggleLgWrap" data-a1="lgContactsWrap" data-a2="block">
                 &#128101; Import from Contacts
             </button>
-            <span style="color:var(--fg-64748b, #64748b);font-size:.78rem;margin-left:auto">CSV columns: <code>name, email, phone</code></span>
+            <?php if ($pendingCount > 0): ?>
+            <button type="button" class="lg-btn" id="mgResendAll" data-act="bulkResend" data-a1="all"
+                    title="Send the invitation again to everyone who has not joined yet">&#9993; Resend invites (<?= (int)$pendingCount ?> pending)</button>
+            <button type="button" class="lg-btn lg-btn-ghost" id="mgResendSel" data-act="bulkResend" data-a1="selected" hidden>&#9993; Resend to selected (<span id="mgSelCount">0</span>)</button>
+            <?php endif; ?>
+            <span style="color:var(--fg-64748b, #64748b);font-size:.78rem">CSV columns: <code>name, email, phone</code></span>
+            <span class="mg-resend-status" id="mgResendStatus" role="status"></span>
         </div>
         <div id="lgImportWrap" class="lg-card" style="display:none;gap:.75rem;flex-wrap:wrap;align-items:center;background:var(--bg-fffbeb, #fffbeb);border-color:var(--bd-fde68a, #fde68a)">
             <form method="post" action="/league.php?id=<?= $league_id ?>" enctype="multipart/form-data"
@@ -774,7 +807,16 @@ function ordinal($n) {
             ?>
                 <tr data-member-id="<?= $memId ?>"<?= $isPending ? ' class="mg-pending"' : '' ?>>
                     <td class="mg-status-col">
-                        <?php if ($isPending): ?>
+                        <?php if ($isPending && $canManageMembers): ?>
+                            <label class="mg-pick-wrap"><input type="checkbox" class="mg-pick" value="<?= $memId ?>" aria-label="Select <?= htmlspecialchars($dispName, ENT_QUOTES | ENT_SUBSTITUTE) ?> to resend their invite"><span class="lg-role" style="background:var(--bg-fef3c7, #fef3c7);color:var(--fg-92400e, #92400e)">Pending</span></label>
+                            <?php
+                                // How the last reminder went (and, during a resend, how this one is going).
+                                $_via = (string)($m['last_resent_via'] ?? '');
+                                $_sentCls = empty($m['last_resent_at']) ? '' : ($_via === 'failed' ? 'is-failed' : 'is-sent');
+                                $_sentTxt = empty($m['last_resent_at']) ? '' : ($_via === 'failed' ? '✗ Not sent' : '✓ Sent' . (LG_VIA[$_via] ?? '')) . ' · ' . lg_ago($m['last_resent_at']);
+                            ?>
+                            <span class="mg-sent <?= $_sentCls ?>" id="mgSent<?= $memId ?>" role="status"><?= htmlspecialchars($_sentTxt) ?></span>
+                        <?php elseif ($isPending): ?>
                             <span class="lg-role" style="background:var(--bg-fef3c7, #fef3c7);color:var(--fg-92400e, #92400e)">Pending</span>
                         <?php else: ?>
                             <span class="lg-role lg-role-member" style="background:var(--bg-dcfce7, #dcfce7);color:var(--fg-166534, #166534)">Member</span>
@@ -829,7 +871,13 @@ function ordinal($n) {
                         <?php else: ?>
                             <div class="mg-act-wrap">
                                 <?php if ($isPending): ?>
-                                    <button aria-label="Resend invite" class="mg-iconbtn" title="Resend invite" data-act="resendInvite" data-a1="<?= $memId ?>">&#9993;</button>
+                                    <?php
+                                        // Invited or reminded under a day ago: the button asks before sending another.
+                                        $_lastSent = max((string)($m['invited_at'] ?? ''), (string)($m['last_resent_at'] ?? ''));
+                                        $_recent = $_lastSent !== '' && strtotime($_lastSent . ' UTC') > time() - 86400;
+                                        $_ask = $_recent ? (($m['last_resent_at'] ?? '') === $_lastSent ? 'Sent a reminder ' : 'Invited ') . lg_ago($_lastSent) . '. Send another reminder now?' : '';
+                                    ?>
+                                    <button aria-label="Resend invite" class="mg-iconbtn" title="Resend invite" data-act="resendInvite" data-a1="<?= $memId ?>" data-a2="<?= htmlspecialchars($_ask, ENT_QUOTES | ENT_SUBSTITUTE) ?>">&#9993;</button>
                                 <?php elseif ($isOwner): ?>
                                     <button aria-label="Transfer ownership" class="mg-iconbtn" title="Transfer ownership" data-act="act" data-a1="transfer_ownership" data-a2="<?= (int)$targetUid ?>" data-a3="Transfer ownership to this member? You will be demoted to member.">&#9812;</button>
                                 <?php endif; ?>
@@ -1843,10 +1891,108 @@ async function removeMember(memberId, confirmMsg) {
         if (j.ok) location.reload(); else pkAlert(j.error || 'Failed');
     });
 }
-function resendInvite(memberId) {
+async function resendInvite(memberId, ask) {
+    if (ask && !(await pkConfirm(escH(ask), { okLabel: 'Send' }))) return;
     post({ action: 'resend_contact_invite', league_id: LEAGUE_ID, member_id: memberId }).then(function(j) {
-        if (j.ok) pkAlert('Invite sent again.'); else pkAlert(j.error || 'Failed');
+        if (!j.ok) { pkAlert(escH(j.error || 'Failed')); return; }
+        if (j.delivery_error) { mgMark(memberId, 'failed', '✗ Not sent · just now'); pkAlert('The reminder could not be sent: ' + escH(j.delivery_error)); return; }
+        mgMark(memberId, 'sent', '✓ Sent' + (VIA_WORDS[j.channel] || '') + ' · just now');
+        // The next press is a second reminder within the day: ask then.
+        var b = document.querySelector('#membersGrid tr[data-member-id="' + memberId + '"] [data-act="resendInvite"]');
+        if (b) b.setAttribute('data-a2', 'Sent a reminder just now. Send another reminder now?');
+        pkAnnounce('Reminder sent to ' + (j.name || 'them') + '.');
     });
+}
+
+// ── Bulk resend (v1.52.0) ────────────────────────────────────────────────
+// The page asks the server who would get it (resend_plan), asks the host,
+// then sends one person at a time so a long list shows its progress and
+// never runs into a time limit. Each step passes due_only, so anyone sent a
+// reminder in the meantime (another screen) is skipped, not sent twice.
+function escH(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+var VIA_WORDS = { email: ' by email', text: ' by text', both: ' by email and text', whatsapp: ' by WhatsApp' };
+// The row's short reason; the summary carries the full one.
+var SHORT_WHY = { recent: 'sent in last 24h', stopped: 'replied STOP', no_contact: 'no email or phone' };
+// Set a pending row's reminder status (sent | failed | skipped | sending).
+function mgMark(memberId, kind, text) {
+    var el = document.getElementById('mgSent' + memberId);
+    if (!el) return;
+    el.className = 'mg-sent is-' + kind;
+    el.textContent = text;
+}
+function mgPicked() { return Array.from(document.querySelectorAll('#membersGrid .mg-pick:checked')).map(function (c) { return c.value; }); }
+function mgSyncPicked() {
+    var n = mgPicked().length, b = document.getElementById('mgResendSel');
+    if (!b) return;
+    b.hidden = n === 0;
+    document.getElementById('mgSelCount').textContent = n;
+}
+document.addEventListener('change', function (e) { if (e.target && e.target.classList && e.target.classList.contains('mg-pick')) mgSyncPicked(); });
+function resendCountsText(c) {
+    var parts = [];
+    [['text', 'by text'], ['email', 'by email'], ['both', 'by email and text'], ['whatsapp', 'by WhatsApp']].forEach(function (p) { if (c[p[0]]) parts.push(c[p[0]] + ' ' + p[1]); });
+    return parts.join(', ');
+}
+function resendSkippedHtml(list) {
+    if (!list.length) return '';
+    return '<p style="margin:.6rem 0 .2rem;font-weight:600">Left out (' + list.length + '):</p><ul style="margin:0;padding-left:1.1rem">'
+         + list.map(function (k) { return '<li>' + escH(k.name || 'someone no longer pending') + ': ' + escH(k.why) + '</li>'; }).join('') + '</ul>';
+}
+async function bulkResend(which) {
+    var ids = which === 'selected' ? mgPicked() : null;
+    if (which === 'selected' && !ids.length) return;
+    var fd = new FormData();
+    fd.append('csrf_token', CSRF); fd.append('action', 'resend_plan'); fd.append('league_id', LEAGUE_ID);
+    if (ids) ids.forEach(function (id) { fd.append('member_ids[]', id); });
+    var plan;
+    try { plan = await (await fetch('/leagues_dl.php', { method: 'POST', body: fd, credentials: 'same-origin' })).json(); }
+    catch (e) { pkAlert('Could not reach the server. Nothing was sent.'); return; }
+    if (!plan.ok) { pkAlert(escH(plan.error || 'Failed')); return; }
+    if (!plan.send.length) { pkAlert('<p style="margin:0">Nobody to send to.</p>' + resendSkippedHtml(plan.skipped), { title: 'Resend invites' }); return; }
+    var n = plan.send.length;
+    var ok = await pkConfirm('<p style="margin:0">Send the invitation again to <strong>' + n + '</strong> ' + (n === 1 ? 'person' : 'people')
+        + ' (' + escH(resendCountsText(plan.counts)) + '). Each gets a fresh link.</p>' + resendSkippedHtml(plan.skipped),
+        { title: 'Resend invites', okLabel: 'Send ' + n });
+    if (!ok) return;
+    var status = document.getElementById('mgResendStatus');
+    var btns = [document.getElementById('mgResendAll'), document.getElementById('mgResendSel')];
+    btns.forEach(function (b) { if (b) b.disabled = true; });
+    var sent = 0, skipped = plan.skipped.slice(), failed = [];
+    for (var i = 0; i < plan.send.length; i++) {
+        var p = plan.send[i];
+        status.textContent = 'Sending ' + (i + 1) + ' of ' + n + ': ' + p.name;
+        mgMark(p.member_id, 'sending', 'Sending…');
+        var j = null;
+        try {
+            j = await post({ action: 'resend_contact_invite', league_id: LEAGUE_ID, member_id: p.member_id, due_only: 1 });
+            if (j.ok && j.skipped) { skipped.push({ name: j.name, why: j.why }); mgMark(p.member_id, 'skipped', 'Left out: ' + (SHORT_WHY[j.reason] || j.why)); }
+            else if (j.ok && j.delivery_error) { failed.push({ name: p.name, why: j.delivery_error }); mgMark(p.member_id, 'failed', '✗ Not sent · just now'); }
+            else if (j.ok) { sent++; mgMark(p.member_id, 'sent', '✓ Sent' + (VIA_WORDS[j.channel] || '') + ' · just now'); }
+            else { failed.push({ name: p.name, why: j.error || 'failed' }); mgMark(p.member_id, 'failed', '✗ Not sent: ' + (j.error || 'failed')); }
+        } catch (e) { failed.push({ name: p.name, why: 'no answer from the server' }); mgMark(p.member_id, 'failed', '✗ Not sent: no answer from the server'); }
+        var picked = document.querySelector('#membersGrid .mg-pick[value="' + p.member_id + '"]');
+        if (picked) picked.checked = false;
+        var b1 = document.querySelector('#membersGrid tr[data-member-id="' + p.member_id + '"] [data-act="resendInvite"]');
+        if (b1 && j && j.ok && !j.skipped) b1.setAttribute('data-a2', 'Sent a reminder just now. Send another reminder now?');
+    }
+    // Rows left out before the run started say so too.
+    // A row that already shows its last reminder keeps it (that is the reason it was left out).
+    plan.skipped.forEach(function (k) {
+        if (!k.member_id || k.reason === 'not_pending') return;
+        var el = document.getElementById('mgSent' + k.member_id);
+        if (k.reason === 'recent' && el && el.textContent.trim() !== '') return;
+        mgMark(k.member_id, 'skipped', 'Left out: ' + (SHORT_WHY[k.reason] || k.why));
+    });
+    mgSyncPicked();
+    btns.forEach(function (b) { if (b) b.disabled = false; });
+    var summary = 'Sent ' + sent + (sent === 1 ? ' reminder.' : ' reminders.')
+                + (skipped.length ? ' Left out ' + skipped.length + '.' : '') + (failed.length ? ' Could not send ' + failed.length + '.' : '');
+    status.textContent = summary;
+    pkAnnounce(summary);
+    var html = '<p style="margin:0">' + escH(summary) + '</p>' + resendSkippedHtml(skipped)
+             + (failed.length ? '<p style="margin:.6rem 0 .2rem;font-weight:600">Not sent (' + failed.length + '):</p><ul style="margin:0;padding-left:1.1rem">'
+                + failed.map(function (k) { return '<li>' + escH(k.name) + ': ' + escH(k.why) + '</li>'; }).join('') + '</ul>' : '');
+    await pkAlert(html, { title: 'Resend invites' });
 }
 function addContact() {
     var name  = document.getElementById('acName').value.trim();

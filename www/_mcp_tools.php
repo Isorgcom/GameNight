@@ -486,6 +486,25 @@ function gn_mcp_tools(): array {
                 return isset($m['ok']) ? $m : gn_league_invite_resend($db, $a, (int)$x['league_id'], $m['id']);
             }],
 
+        'resend_league_invites' => ['title' => 'Resend league invitations to everyone pending', 'scope' => 'messages', 'hints' => $wr + ['openWorldHint' => true], 'required' => ['league_id'],
+            'description' => 'League owner or manager. SENDS the invitation to join again, each with a fresh sign-up link, to every pending contact (people added to the league who have not joined), or only to the members named. Leaves out anyone invited or reminded in the last 24 hours, a number that replied STOP with no email, and anyone with no email or phone. Two steps: the first call sends nothing and returns who would get it, by text or email, who is left out, and a one-time confirm code; tell the person, and only if they agree call again with confirm set to that code.',
+            'args' => ['league_id' => mcp_i('The league\'s id.'),
+                       'members' => ['type' => 'array', 'items' => ['type' => ['string', 'integer']], 'description' => 'Only these pending contacts (names, emails, or member_ids from get_league). Leave out for everyone pending.'],
+                       'confirm' => mcp_s('The one-time code from the first call\'s answer (cfm_...), sent only after the user has agreed to what that answer described.')],
+            'run' => function ($db, $a, $x) {
+                $ids = null;
+                if (isset($x['members'])) {
+                    if (!is_array($x['members']) || !$x['members']) return gn_err('bad_field', 'members must be a list of names or member ids, or left out for everyone pending.', 400);
+                    $ids = [];
+                    foreach ($x['members'] as $ref) {
+                        $m = mcp_league_member($db, $a, (int)$x['league_id'], $ref);
+                        if (isset($m['ok'])) return $m;
+                        $ids[] = $m['id'];
+                    }
+                }
+                return gn_league_invite_resend_many($db, $a, (int)$x['league_id'], ['member_ids' => $ids, 'confirm' => $x['confirm'] ?? null]);
+            }],
+
         // ── Running a game (permission: game) ────────────────────────────────
         'configure_game' => ['title' => 'Set up the game', 'scope' => 'game', 'hints' => $wr + ['idempotentHint' => true], 'required' => ['event_id'],
             'description' => 'Host only. Change a poker game\'s setup. Only what you give changes. All money is in cents (2000 is $20). Changing tables or seats may reseat players.',

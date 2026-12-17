@@ -80,7 +80,7 @@ function gn_league_members(PDO $db, array $actor, int $league_id): array {
     $manages = in_array($l['_standing'], ['owner', 'manager', 'admin'], true);
     $st = $db->prepare(
         "SELECT lm.id AS member_id, lm.role, lm.joined_at, lm.user_id, lm.invited_at, lm.known_as,
-                lm.contact_name, lm.contact_email, lm.contact_phone, u.username
+                lm.contact_name, lm.contact_email, lm.contact_phone, lm.last_resent_at, lm.last_resent_via, u.username
            FROM league_members lm LEFT JOIN users u ON u.id = lm.user_id
           WHERE lm.league_id = ?
           ORDER BY CASE lm.role WHEN 'owner' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END,
@@ -104,6 +104,8 @@ function gn_league_members(PDO $db, array $actor, int $league_id): array {
         ];
         if ($pending) {
             $row['invited_at'] = gn_iso($r['invited_at']);
+            $row['last_resent_at'] = gn_iso($r['last_resent_at'] ?? null);
+            $row['last_resent_via'] = $r['last_resent_via'] ?? null;   // email | text | both | whatsapp | failed
             $row['email'] = $r['contact_email'] ?: null;
             $row['phone'] = $r['contact_phone'] ?: null;
         }
@@ -345,10 +347,63 @@ function gn_league_member_update(PDO $db, array $actor, int $league_id, int $mem
 }
 
 /**
- * Send a pending contact their invitation to join the league again, with a
- * fresh link (owner or manager). Shared with the Members grid's Resend.
+ * Who a pending row's invitation goes to, and by what preference: the
+ * account's own details for an invitation to an account, else what the
+ * inviter typed (email if there is one, else a text).
  */
-function gn_league_invite_resend(PDO $db, array $actor, int $league_id, int $member_id): array {
+function gn_league_invite_recipient(PDO $db, array $row): array {
+    $to = ['name' => (string)$row['contact_name'], 'email' => (string)($row['contact_email'] ?? ''), 'phone' => (string)($row['contact_phone'] ?? ''), 'pref' => !empty($row['contact_email']) ? 'email' : 'sms'];
+    if (!empty($row['invited_user_id'])) {
+        $au = $db->prepare('SELECT username, email, phone, preferred_contact FROM users WHERE id = ?');
+        $au->execute([(int)$row['invited_user_id']]);
+        if ($a = db_one($au, PDO::FETCH_ASSOC)) $to = ['name' => (string)$a['username'], 'email' => (string)($a['email'] ?? ''), 'phone' => (string)($a['phone'] ?? ''), 'pref' => (string)($a['preferred_contact'] ?? 'email')];
+    }
+    return $to;
+}
+
+/** Why a resend to this pending row would be skipped by a bulk resend, as [code, words]. */
+const GN_LEAGUE_RESEND_SKIPS = [
+    'recent'     => 'invited or sent a reminder in the last 24 hours',
+    'stopped'    => 'replied STOP to texts and has no email',
+    'no_contact' => 'no email or phone to reach them by',
+];
+
+/**
+ * How a resend to this pending row would travel, by send_notification()'s
+ * own rules (a number that replied STOP gets the email instead):
+ * ['channel' => 'email'|'text'|'both'|'whatsapp'|null, 'skip' => null|code].
+ * 'recent': invited or reminded less than 24 hours ago (invited_at,
+ * last_resent_at; both UTC).
+ */
+function gn_league_invite_route(PDO $db, array $row): array {
+    $last = max((string)($row['invited_at'] ?? ''), (string)($row['last_resent_at'] ?? ''));
+    $to = gn_league_invite_recipient($db, $row);
+    $email = $to['email']; $phone = $to['phone']; $pref = $to['pref'];
+    $e = in_array($pref, ['email', 'both'], true) && $email !== '';
+    $t = in_array($pref, ['sms', 'both'], true) && $phone !== '';
+    $w = $pref === 'whatsapp' && $phone !== '';
+    if ($t) {
+        require_once __DIR__ . '/../sms.php';
+        if (sms_optout_is_stopped($phone)) {
+            if ($email === '') return ['to' => $to, 'channel' => null, 'skip' => 'stopped', 'last_sent' => $last !== '' ? $last : null];
+            $t = false; $e = true;
+        }
+    }
+    $channel = $w ? 'whatsapp' : ($e && $t ? 'both' : ($e ? 'email' : ($t ? 'text' : null)));
+    $skip = $channel === null ? 'no_contact' : null;
+    if ($skip === null && $last !== '' && strtotime($last . ' UTC') > time() - 86400) $skip = 'recent';
+    return ['to' => $to, 'channel' => $channel, 'skip' => $skip, 'last_sent' => $last !== '' ? $last : null];
+}
+
+/**
+ * Send a pending contact their invitation to join the league again, with a
+ * fresh link (owner or manager). Shared with the Members grid's Resend, the
+ * bulk resend and the API. $opts['due_only']: refuse (409 not_due) a row a
+ * bulk resend would skip, so two screens resending at once cannot send
+ * anyone two reminders. A single resend is not held back: the page asks
+ * first when the last one was under a day ago.
+ */
+function gn_league_invite_resend(PDO $db, array $actor, int $league_id, int $member_id, array $opts = []): array {
     $l = gn_league_guard($db, $actor, $league_id, ['owner', 'manager']);
     if (isset($l['ok'])) return $l;
     $rs = $db->prepare('SELECT * FROM league_members WHERE id = ? AND league_id = ?');
@@ -358,20 +413,18 @@ function gn_league_invite_resend(PDO $db, array $actor, int $league_id, int $mem
     if (!$row) return gn_err('member_not_found', 'No such person on this league\'s roster.', 404);
     if (!empty($row['user_id'])) return gn_err('already_member', 'They have already joined the league; there is no invitation to resend.', 409);
 
+    $route = gn_league_invite_route($db, $row);
+    if (!empty($opts['due_only']) && $route['skip'] !== null) {
+        return gn_err('not_due', 'Not sent: ' . GN_LEAGUE_RESEND_SKIPS[$route['skip']] . '.', 409) + ['reason' => $route['skip'], 'name' => $route['to']['name']];
+    }
+
     $token = bin2hex(random_bytes(16));
-    $db->prepare('UPDATE league_members SET invite_token = ? WHERE id = ?')->execute([$token, (int)$row['id']]);
+    $db->prepare('UPDATE league_members SET invite_token = ?, last_resent_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([$token, (int)$row['id']]);
 
     $lname = (string)$l['name'];
     $inviteUrl = get_site_url() . '/league_invite.php?token=' . $token;
     if (get_setting('url_shortener_enabled') === '1') { $inviteUrl = shorten_url($inviteUrl); }
-    // An invitation addressed to an account goes to that account's own details,
-    // not to whatever the inviter typed.
-    $to = ['name' => (string)$row['contact_name'], 'email' => (string)($row['contact_email'] ?? ''), 'phone' => (string)($row['contact_phone'] ?? ''), 'pref' => !empty($row['contact_email']) ? 'email' : 'sms'];
-    if (!empty($row['invited_user_id'])) {
-        $au = $db->prepare('SELECT username, email, phone, preferred_contact FROM users WHERE id = ?');
-        $au->execute([(int)$row['invited_user_id']]);
-        if ($a = db_one($au, PDO::FETCH_ASSOC)) $to = ['name' => (string)$a['username'], 'email' => (string)($a['email'] ?? ''), 'phone' => (string)($a['phone'] ?? ''), 'pref' => (string)($a['preferred_contact'] ?? 'email')];
-    }
+    $to = $route['to'];
     send_notification(
         $to['name'], $to['email'], $to['phone'], $to['pref'],
         'Reminder: invitation to join ' . $lname,
@@ -379,9 +432,89 @@ function gn_league_invite_resend(PDO $db, array $actor, int $league_id, int $mem
         '<p>Reminder: you have been invited to join the league <strong>' . htmlspecialchars($lname, ENT_QUOTES | ENT_SUBSTITUTE) . '</strong>.</p>'
         . '<p><a href="' . htmlspecialchars($inviteUrl, ENT_QUOTES | ENT_SUBSTITUTE) . '">Accept invite &amp; sign up</a></p>'
     );
+    $deliveryErr = $GLOBALS['_last_notification_error'] ?? null;
+    $db->prepare('UPDATE league_members SET last_resent_via = ? WHERE id = ?')->execute([$deliveryErr ? 'failed' : $route['channel'], (int)$row['id']]);
 
     db_log_activity((int)$actor['id'], "resent league invite (member id=$member_id, league id=$league_id)");
-    return gn_ok(['league_id' => $league_id, 'member_id' => $member_id, 'name' => $to['name'], 'sent' => true]);
+    return gn_ok(['league_id' => $league_id, 'member_id' => $member_id, 'name' => $to['name'], 'channel' => $route['channel'], 'sent' => true]
+        + ($deliveryErr ? ['delivery_error' => (string)$deliveryErr] : []));
+}
+
+/**
+ * Who a bulk resend would reach (owner or manager): every pending contact, or
+ * only $member_ids. Sends nothing. 'send' lists each person and how it would
+ * travel; 'skipped' each person left out and why (GN_LEAGUE_RESEND_SKIPS, or
+ * not_pending for an id that is not a pending contact of this league).
+ */
+function gn_league_invite_resend_plan(PDO $db, array $actor, int $league_id, ?array $member_ids = null): array {
+    $l = gn_league_guard($db, $actor, $league_id, ['owner', 'manager']);
+    if (isset($l['ok'])) return $l;
+    $st = $db->prepare('SELECT * FROM league_members WHERE league_id = ? AND user_id IS NULL ORDER BY LOWER(contact_name), id');
+    $st->execute([$league_id]);
+    $rows = [];
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) $rows[(int)$r['id']] = $r;
+    $want = $member_ids === null ? array_keys($rows) : array_values(array_unique(array_map('intval', $member_ids)));
+    $send = []; $skipped = []; $counts = ['text' => 0, 'email' => 0, 'both' => 0, 'whatsapp' => 0];
+    foreach ($want as $id) {
+        if (!isset($rows[$id])) { $skipped[] = ['member_id' => $id, 'name' => null, 'reason' => 'not_pending', 'why' => 'not someone waiting to join this league']; continue; }
+        $route = gn_league_invite_route($db, $rows[$id]);
+        $name = $route['to']['name'];
+        if ($route['skip'] !== null) {
+            $skipped[] = ['member_id' => $id, 'name' => $name, 'reason' => $route['skip'], 'why' => GN_LEAGUE_RESEND_SKIPS[$route['skip']]]
+                       + ($route['skip'] === 'recent' ? ['last_sent' => gn_iso($route['last_sent'])] : []);
+            continue;
+        }
+        $send[] = ['member_id' => $id, 'name' => $name, 'channel' => $route['channel']];
+        $counts[$route['channel']]++;
+    }
+    return gn_ok(['league_id' => $league_id, 'league' => (string)$l['name'], 'send' => $send, 'skipped' => $skipped, 'counts' => $counts]);
+}
+
+/** "9 by text, 3 by email" from a plan's counts. */
+function gn_league_resend_counts_text(array $c): string {
+    $parts = [];
+    foreach (['text' => 'by text', 'email' => 'by email', 'both' => 'by email and text', 'whatsapp' => 'by WhatsApp'] as $k => $w) if (!empty($c[$k])) $parts[] = $c[$k] . ' ' . $w;
+    return implode(', ', $parts);
+}
+
+/**
+ * Resend the invitation to every pending contact, or to $args['member_ids'],
+ * leaving out anyone gn_league_invite_resend_plan() skips (API and connector).
+ * Needs a one-time confirm code (gn_confirm()): the first call sends nothing
+ * and says who would get it. Each send is gn_league_invite_resend(), so each
+ * person gets a fresh link and the activity log a row.
+ */
+function gn_league_invite_resend_many(PDO $db, array $actor, int $league_id, array $args = []): array {
+    $ids = null;
+    if (array_key_exists('member_ids', $args) && $args['member_ids'] !== null) {
+        if (!is_array($args['member_ids']) || !$args['member_ids']) return gn_err('bad_field', 'member_ids must be a list of member ids, or left out for everyone pending.', 400);
+        $ids = array_map('intval', $args['member_ids']);
+    }
+    $plan = gn_league_invite_resend_plan($db, $actor, $league_id, $ids);
+    if (empty($plan['ok'])) return $plan;
+    if (!$plan['send']) {
+        return gn_ok(['league_id' => $league_id, 'sent' => [], 'skipped' => $plan['skipped'], 'failed' => [],
+                      'message' => 'Nobody to send to' . ($plan['skipped'] ? ': everyone was skipped.' : ': nobody is waiting to join.')]);
+    }
+    $sendIds = array_column($plan['send'], 'member_id');
+    sort($sendIds);
+    $names = array_column($plan['send'], 'name');
+    $preview = 'This sends the invitation to join "' . $plan['league'] . '" again to ' . count($names) . (count($names) === 1 ? ' person' : ' people')
+             . ' (' . gn_league_resend_counts_text($plan['counts']) . '): ' . implode(', ', $names) . '.'
+             . ($plan['skipped'] ? ' Skipped: ' . implode('; ', array_map(fn($k) => ($k['name'] ?? ('member ' . $k['member_id'])) . ' (' . $k['why'] . ')', $plan['skipped'])) . '.' : '');
+    if ($e = gn_confirm($db, $actor, 'resend_league_invites', 'league:' . $league_id . ':' . hash('sha256', implode(',', $sendIds)), $args['confirm'] ?? null, $preview)) {
+        return $e + ['would_send' => $plan['send'], 'skipped' => $plan['skipped']];
+    }
+    @set_time_limit(300);
+    $sent = []; $skipped = $plan['skipped']; $failed = [];
+    foreach ($plan['send'] as $p) {
+        $r = gn_league_invite_resend($db, $actor, $league_id, (int)$p['member_id'], ['due_only' => true]);
+        if (!empty($r['ok']) && empty($r['delivery_error'])) $sent[] = ['member_id' => $p['member_id'], 'name' => $r['name'], 'channel' => $r['channel']];
+        elseif (!empty($r['ok'])) $failed[] = ['member_id' => $p['member_id'], 'name' => $r['name'], 'error' => $r['delivery_error']];
+        elseif (($r['code'] ?? '') === 'not_due') $skipped[] = ['member_id' => $p['member_id'], 'name' => $p['name'], 'reason' => $r['reason'], 'why' => GN_LEAGUE_RESEND_SKIPS[$r['reason']]];
+        else $failed[] = ['member_id' => $p['member_id'], 'name' => $p['name'], 'error' => (string)($r['message'] ?? 'failed')];
+    }
+    return gn_ok(['league_id' => $league_id, 'sent' => $sent, 'skipped' => $skipped, 'failed' => $failed]);
 }
 
 /** Add a season: a named date window for standings (owner or manager). */

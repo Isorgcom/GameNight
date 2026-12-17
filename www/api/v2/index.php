@@ -110,6 +110,8 @@ function v2_routes(): array {
             fn($a, $p, $q, $b) => gn_league_member_update($db, $a, $p['id'], $p['mid'], $b)],
         ['POST', '/leagues/{id}/members/{mid}/resend', 'messages', 'Owner or manager. Send a pending contact their invitation to join again, with a fresh link.',
             fn($a, $p, $q, $b) => gn_league_invite_resend($db, $a, $p['id'], $p['mid'])],
+        ['POST', '/leagues/{id}/members/resend', 'messages', 'Owner or manager. Send the invitation again, each with a fresh link, to every pending contact, or to member_ids (body). Leaves out anyone invited or reminded in the last 24 hours, a number that replied STOP with no email, and anyone with no email or phone. Two steps: the first call sends nothing and answers 409 confirmation_required with would_send, skipped and a confirm code; send the same body again with "confirm" to send. Answers sent, skipped and failed.',
+            fn($a, $p, $q, $b) => gn_league_invite_resend_many($db, $a, $p['id'], $b)],
         ['POST', '/leagues/{id}/members', 'messages', 'Owner or manager. Add someone by name and email or phone. They are sent an invitation to join (or to accept, if they have an account). Body: name, email, phone.',
             fn($a, $p, $q, $b) => gn_league_member_add($db, $a, $p['id'], $b)],
         ['GET', '/leagues/{id}/requests', 'read', 'Owner or manager. People waiting for an answer on a request to join.',
