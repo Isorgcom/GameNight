@@ -11,7 +11,7 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
-## [v1.53.0] - 2026-12-17
+## [v1.52.1] - 2026-12-17
 
 ### Added
 
