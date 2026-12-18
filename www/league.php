@@ -340,6 +340,10 @@ if ($canManageMembers && $tab === 'members') {
     $lgGroups = gn_groups_list($db, gn_web_actor($current), ['league_id' => $league_id, 'people' => true])['groups'] ?? [];
     foreach ($lgGroups as $_g) foreach ($_g['people'] as $_p) $lgChips[(int)$_p['member_id']][] = $_g['name'];
 }
+// Pending rows that look like a member who has joined: the same person
+// listed twice, offered to the owner or manager to merge (v1.53.1, issue 153).
+$lgAlike = ($canManageMembers && $tab === 'members') ? league_pending_lookalikes($db, $league_id) : [];
+const LG_ALIKE_WHY = ['invited' => 'invited to their account', 'phone' => 'same phone', 'email' => 'same email', 'name' => 'same name'];
 
 // ── Stats data (only when the Stats tab is active) ────────────────────
 $leaderboard = [];
@@ -530,6 +534,15 @@ function ordinal($n) {
             background: var(--bg-eff6ff, #eff6ff); outline: 2px solid #2563eb; outline-offset: -2px; border-radius: 2px;
         }
         .mg-cell-ro { padding: .5rem .75rem; color: var(--fg-334155, #334155); }
+        .mg-cell-ro.mg-own { color: var(--fg-64748b, #64748b); cursor: help; }
+        .mg-own-note { margin: .6rem 0 0; font-size: .78rem; color: var(--fg-64748b, #64748b); }
+        tr.mg-dup td { background: var(--bg-fffbeb, #fffbeb); }
+        .mg-alike { margin: 0 .6rem .45rem; font-size: .78rem; color: var(--fg-92400e, #92400e); line-height: 1.5; }
+        .mg-alike-why { color: var(--fg-92400e, #92400e); opacity: .8; }
+        .mg-alike-btn { margin-left: .25rem; padding: .1rem .55rem; font: inherit; font-weight: 600; border-radius: 5px; cursor: pointer;
+                        border: 1px solid #f59e0b; background: var(--bg-ffffff, #ffffff); color: var(--fg-92400e, #92400e); }
+        .mg-alike-btn:hover { background: var(--bg-fef3c7, #fef3c7); }
+        .mg-tell { display: flex; gap: .45rem; align-items: center; margin-top: .8rem; font-size: .9rem; cursor: pointer; }
 
         .mg-act-wrap { display: inline-flex; gap: .25rem; padding: .3rem; }
         .mg-iconbtn {
@@ -811,7 +824,7 @@ function ordinal($n) {
                 $knownAs     = (string)($m['known_as'] ?? '');
                 $editKnown   = $canManageMembers && !$isPending;
             ?>
-                <tr data-member-id="<?= $memId ?>"<?= $isPending ? ' class="mg-pending"' : '' ?>>
+                <tr data-member-id="<?= $memId ?>"<?= $isPending ? ' class="mg-pending' . (isset($lgAlike[$memId]) ? ' mg-dup' : '') . '"' : '' ?>>
                     <td class="mg-status-col">
                         <?php if ($isPending && $canManageMembers): ?>
                             <label class="mg-pick-wrap"><input type="checkbox" class="mg-pick" value="<?= $memId ?>" aria-label="Select <?= htmlspecialchars($dispName, ENT_QUOTES | ENT_SUBSTITUTE) ?> to resend their invite"><span class="lg-role" style="background:var(--bg-fef3c7, #fef3c7);color:var(--fg-92400e, #92400e)">Pending</span></label>
@@ -831,6 +844,10 @@ function ordinal($n) {
                     <td class="mg-name-col">
                         <?php if ($editPending): ?>
                             <input type="text" class="mg-cell-input" data-field="contact_name" value="<?= htmlspecialchars($dispName) ?>" placeholder="Name">
+                            <?php if (isset($lgAlike[$memId])): $_al = $lgAlike[$memId]; $_alName = $_al['known_as'] ?? $_al['name']; ?>
+                            <div class="mg-alike">Same person as <strong><?= htmlspecialchars($_alName) ?></strong>? <span class="mg-alike-why">(<?= htmlspecialchars(LG_ALIKE_WHY[$_al['reason']] ?? $_al['reason']) ?>)</span>
+                                <button type="button" class="mg-alike-btn" data-act="mergeMember" data-a1="<?= $memId ?>" data-a2="<?= (int)$_al['member_id'] ?>" data-a3="<?= htmlspecialchars($_alName, ENT_QUOTES | ENT_SUBSTITUTE) ?>" data-a4="<?= htmlspecialchars($dispName, ENT_QUOTES | ENT_SUBSTITUTE) ?>">Merge</button></div>
+                            <?php endif; ?>
                         <?php else: ?>
                             <div class="mg-cell-ro"><?= htmlspecialchars($dispName) ?><?php if (!$isPending && $knownAs !== ''): ?> <span class="pk-known" title="Known as">(<?= htmlspecialchars($knownAs) ?>)</span><?php endif; ?></div>
                         <?php endif; ?>
@@ -848,14 +865,14 @@ function ordinal($n) {
                         <?php if ($editPending): ?>
                             <input type="email" class="mg-cell-input" data-field="contact_email" value="<?= htmlspecialchars($dispEmail) ?>" placeholder="name@example.com">
                         <?php else: ?>
-                            <div class="mg-cell-ro"><?= htmlspecialchars($dispEmail) ?></div>
+                            <div class="mg-cell-ro mg-own" title="From their account. They change it in Settings."><?= htmlspecialchars($dispEmail) ?></div>
                         <?php endif; ?>
                     </td>
                     <td class="mg-phone-col">
                         <?php if ($editPending): ?>
                             <input type="tel" class="mg-cell-input" data-field="contact_phone" value="<?= htmlspecialchars($dispPhone) ?>" placeholder="Phone">
                         <?php else: ?>
-                            <div class="mg-cell-ro"><?= htmlspecialchars($dispPhone) ?></div>
+                            <div class="mg-cell-ro mg-own" title="From their account. They change it in Settings."><?= htmlspecialchars($dispPhone) ?></div>
                         <?php endif; ?>
                     </td>
                     <?php endif; ?>
@@ -887,7 +904,7 @@ function ordinal($n) {
                                 <?php elseif ($isOwner): ?>
                                     <button aria-label="Transfer ownership" class="mg-iconbtn" title="Transfer ownership" data-act="act" data-a1="transfer_ownership" data-a2="<?= (int)$targetUid ?>" data-a3="Transfer ownership to this member? You will be demoted to member.">&#9812;</button>
                                 <?php endif; ?>
-                                <button aria-label="Remove" class="mg-iconbtn mg-iconbtn-danger" title="Remove" data-act="removeMember" data-a1="<?= (int)$memId ?>" data-a2="<?= htmlspecialchars($isPending ? 'Remove this pending contact?' : 'Remove this member from the league?', ENT_QUOTES | ENT_SUBSTITUTE) ?>">&times;</button>
+                                <button aria-label="Remove" class="mg-iconbtn mg-iconbtn-danger" title="Remove" data-act="removeMember" data-a1="<?= (int)$memId ?>" data-a2="<?= htmlspecialchars($isPending ? 'Remove this pending contact?' : 'Remove ' . $dispName . ' from the league?', ENT_QUOTES | ENT_SUBSTITUTE) ?>" data-a3="<?= $isPending ? '' : '1' ?>">&times;</button>
                             </div>
                         <?php endif; ?>
                     </td>
@@ -903,6 +920,10 @@ function ordinal($n) {
         </table>
         </div>
         <div id="mgSaved" style="display:none;margin-top:.5rem;font-size:.75rem;color:var(--fg-16a34a, #16a34a)">&#10003; Saved</div>
+        <?php if ($canManageMembers): ?>
+        <p class="mg-own-note">A member who has joined keeps their own name, email and phone, and changes them in Settings on their account. You can set the name this league knows them by.
+            <?php if ($lgAlike): ?> Someone marked <strong>Same person as</strong> was added by hand and has also joined: <strong>Merge</strong> folds the two into one, without telling them.<?php endif; ?></p>
+        <?php endif; ?>
 
     <?php elseif ($tab === 'events'): ?>
         <?php if (empty($leagueUpcoming) && empty($leaguePast)): ?>
@@ -1960,10 +1981,23 @@ async function act(action, targetId, confirmMsg) {
         if (j.ok) location.reload(); else pkAlert(j.error || 'Failed');
     });
 }
-async function removeMember(memberId, confirmMsg) {
-    if (confirmMsg && !(await pkConfirm(confirmMsg))) return;
-    post({ action: 'remove_member', league_id: LEAGUE_ID, member_id: memberId }).then(function(j) {
-        if (j.ok) location.reload(); else pkAlert(j.error || 'Failed');
+async function removeMember(memberId, confirmMsg, joined) {
+    // A member who has joined is told unless the host unticks the box (v1.53.1).
+    var msg = escH(confirmMsg || 'Remove?');
+    if (joined) msg += '<label class="mg-tell"><input type="checkbox" id="mgTellBox" checked> Tell them they were removed</label>';
+    if (!(await pkConfirm(msg, { title: 'Remove', okLabel: 'Remove', danger: true }))) return;
+    var box = document.getElementById('mgTellBox');
+    var notify = joined && box && !box.checked ? '0' : '1';
+    post({ action: 'remove_member', league_id: LEAGUE_ID, member_id: memberId, notify: notify }).then(function(j) {
+        if (j.ok) location.reload(); else pkAlert(escH(j.error || 'Failed'));
+    });
+}
+async function mergeMember(pendingId, intoId, intoName, pendingName) {
+    var ok = await pkConfirm('Merge <strong>' + escH(pendingName || 'this row') + '</strong> into <strong>' + escH(intoName) + '</strong>? '
+        + 'The row you added is removed and its groups move to ' + escH(intoName) + '. Nobody is told.', { title: 'Same person', okLabel: 'Merge' });
+    if (!ok) return;
+    post({ action: 'merge_member', league_id: LEAGUE_ID, member_id: pendingId, into_id: intoId }).then(function(j) {
+        if (j.ok) location.reload(); else pkAlert(escH(j.error || 'Failed'));
     });
 }
 async function resendInvite(memberId, ask) {

@@ -320,6 +320,7 @@ case 'request_join': {
         // Auto-join: skip the request row; just add as member.
         $db->prepare('INSERT INTO league_members (league_id, user_id, role) VALUES (?, ?, ?)')
             ->execute([$league_id, $uid, 'member']);
+        league_fold_pending($db, $uid, $league_id);   // a row the host added for them (v1.53.1)
         // FYI notification to owner
         notify_user($db, (int)$league['owner_id'],
             'New member joined ' . $league['name'],
@@ -381,9 +382,19 @@ case 'deny_request': {
 case 'remove_member': {
     // By league_members.id (the page), or by user_id (older callers).
     $league_id = (int)($_POST['league_id'] ?? 0);
-    $res = gn_league_member_remove($db, gn_web_actor($current), $league_id, (int)($_POST['member_id'] ?? 0), (int)($_POST['user_id'] ?? 0));
+    // notify=0: remove a member without telling them (v1.53.1).
+    $res = gn_league_member_remove($db, gn_web_actor($current), $league_id, (int)($_POST['member_id'] ?? 0), (int)($_POST['user_id'] ?? 0),
+                                   ($_POST['notify'] ?? '1') !== '0');
     if (empty($res['ok'])) fail((string)$res['message'], (int)($res['http'] ?? 400) === 409 ? 400 : (int)($res['http'] ?? 400));
     ok();
+}
+
+case 'merge_member': {
+    // A pending row folded into a member who has joined (v1.53.1, issue 153).
+    $league_id = (int)($_POST['league_id'] ?? 0);
+    $res = gn_league_member_merge($db, gn_web_actor($current), $league_id, (int)($_POST['member_id'] ?? 0), (int)($_POST['into_id'] ?? 0));
+    if (empty($res['ok'])) fail((string)$res['message'], (int)($res['http'] ?? 400) === 409 ? 400 : (int)($res['http'] ?? 400));
+    ok(['into_member_id' => (int)$res['into_member_id']]);
 }
 
 case 'add_contact': {

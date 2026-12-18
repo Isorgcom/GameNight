@@ -44,13 +44,10 @@ if (!$row) {
             // The typed name becomes the league's known-as name for this
             // member (unless it is just the screen name, which an invitation
             // to an account stores there).
-            $db->prepare(
-                "UPDATE league_members
-                 SET user_id = ?,
-                     known_as = COALESCE(known_as, CASE WHEN LOWER(COALESCE(contact_name, '')) IN ('', LOWER(?)) THEN NULL ELSE contact_name END),
-                     contact_name = NULL, contact_email = NULL, contact_phone = NULL, invite_token = NULL, invited_user_id = NULL, joined_at = CURRENT_TIMESTAMP
-                 WHERE id = ? AND user_id IS NULL"
-            )->execute([(int)$current['id'], (string)$current['username'], (int)$row['id']]);
+            // Becomes their membership, or is folded into the one they already
+            // have when they joined by the league's link first (v1.53.1).
+            league_link_pending($db, (int)$row['id'], (int)$current['id']);
+            league_fold_pending($db, (int)$current['id'], (int)$row['league_id']);
             db_log_activity((int)$current['id'], 'accepted league invitation (league id=' . (int)$row['league_id'] . ')');
             header('Location: /league.php?id=' . (int)$row['league_id']);
             exit;
@@ -67,13 +64,8 @@ if (!$row) {
         if ($email !== '' && !empty($row['contact_email']) && strcasecmp($email, (string)$row['contact_email']) === 0) $match = true;
         if (!$match && $phone !== '' && !empty($row['contact_phone']) && $phone === (string)$row['contact_phone']) $match = true;
         if ($match) {
-            $db->prepare(
-                "UPDATE league_members
-                 SET user_id = ?,
-                     known_as = COALESCE(known_as, CASE WHEN LOWER(COALESCE(contact_name, '')) IN ('', LOWER(?)) THEN NULL ELSE contact_name END),
-                     contact_name = NULL, contact_email = NULL, contact_phone = NULL, invite_token = NULL
-                 WHERE id = ?"
-            )->execute([(int)$current['id'], (string)$current['username'], (int)$row['id']]);
+            league_link_pending($db, (int)$row['id'], (int)$current['id']);
+            league_fold_pending($db, (int)$current['id'], (int)$row['league_id']);
             header('Location: /league.php?id=' . (int)$row['league_id']);
             exit;
         }

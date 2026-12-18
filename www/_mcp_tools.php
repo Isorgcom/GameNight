@@ -407,11 +407,22 @@ function gn_mcp_tools(): array {
                 return isset($c['ok']) ? $c : gn_contact_delete($db, $a, $c['id']);
             }],
         'remove_league_member' => ['title' => 'Remove someone from a league', 'scope' => 'events', 'hints' => ['readOnlyHint' => false, 'destructiveHint' => true], 'required' => ['league_id', 'member'],
-            'description' => 'League owner or manager. Remove someone from a league\'s roster: a member, or a person who was added by contact and has not joined yet (shown as pending in get_league). A member with an account is told they were removed (that needs the Messages permission); a pending contact is not told. The owner cannot be removed. This does not touch the user\'s own contacts (that is delete_contact). Confirm with the user who and which league before calling this.',
-            'args' => ['league_id' => mcp_i('The league\'s id.'), 'member' => mcp_ref('Their name or email, or their member_id from get_league.')],
+            'description' => 'League owner or manager. Remove someone from a league\'s roster: a member, or a person who was added by contact and has not joined yet (shown as pending in get_league). A member with an account is told they were removed (that needs the Messages permission) unless notify is false; a pending contact is not told. The owner cannot be removed. For someone listed twice (a pending row that looks_like a member in get_league) use merge_league_members instead. This does not touch the user\'s own contacts (that is delete_contact). Confirm with the user who and which league, and whether to tell them, before calling this.',
+            'args' => ['league_id' => mcp_i('The league\'s id.'), 'member' => mcp_ref('Their name or email, or their member_id from get_league.'),
+                       'notify' => mcp_b('Tell a member with an account that they were removed. Default true; false removes them quietly.')],
             'run' => function ($db, $a, $x) {
                 $m = mcp_league_member($db, $a, (int)$x['league_id'], $x['member'] ?? '');
-                return isset($m['ok']) ? $m : gn_league_member_remove($db, $a, (int)$x['league_id'], $m['id']);
+                return isset($m['ok']) ? $m : gn_league_member_remove($db, $a, (int)$x['league_id'], $m['id'], 0, ($x['notify'] ?? true) !== false);
+            }],
+        'merge_league_members' => ['title' => 'Merge someone listed twice in a league', 'scope' => 'events', 'hints' => ['readOnlyHint' => false, 'destructiveHint' => true], 'required' => ['league_id', 'member', 'into'],
+            'description' => 'League owner or manager. For a person a league lists twice: a pending row (added by contact, not joined; pending in get_league, where looks_like names the member it resembles and why) and the member who has joined. Folds the pending row into the member: the pending row is removed, its groups move to the member, and the name the host typed becomes their known_as if they have none. Nobody is told. Confirm with the user which two rows before calling this.',
+            'args' => ['league_id' => mcp_i('The league\'s id.'), 'member' => mcp_ref('The pending row: its member_id from get_league (or a name or email if that is unambiguous).'),
+                       'into' => mcp_ref('The member who has joined: their member_id from get_league (or name).')],
+            'run' => function ($db, $a, $x) {
+                $p = mcp_league_member($db, $a, (int)$x['league_id'], $x['member'] ?? '');
+                if (isset($p['ok'])) return $p;
+                $m = mcp_league_member($db, $a, (int)$x['league_id'], $x['into'] ?? '');
+                return isset($m['ok']) ? $m : gn_league_member_merge($db, $a, (int)$x['league_id'], $p['id'], $m['id']);
             }],
         'update_league_member' => ['title' => 'Edit someone on a league roster', 'scope' => 'events', 'hints' => $wr + ['idempotentHint' => true], 'required' => ['league_id', 'member'],
             'description' => 'League owner or manager. Change someone on a league\'s roster, as the Members tab does. For a pending contact (added by contact, not joined yet; pending in get_league) you can change name, email and phone; they keep at least an email or a phone. For a member with an account you can change only known_as, the name the league shows for them; their own name, email and phone are theirs to change. Only what you send changes. Roles are changed on the site.',

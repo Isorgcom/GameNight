@@ -77,6 +77,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !csrf_verify()) {
 if ($league['approval_mode'] === 'auto') {
     $db->prepare('INSERT INTO league_members (league_id, user_id, role, invited_by, invited_at) VALUES (?, ?, ?, NULL, CURRENT_TIMESTAMP)')
         ->execute([$league_id, $uid, 'member']);
+    // The host may have added them by hand too: fold that row in (v1.53.1).
+    league_fold_pending($db, $uid, $league_id);
     db_log_activity($uid, "joined league id=$league_id via invite link (auto-approve)");
 
     // FYI to owner

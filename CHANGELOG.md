@@ -11,6 +11,16 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Someone a host added by hand who also joined by the league's link is no longer listed twice.** The host's row for them (a pending contact, or an invitation to their account) stayed beside the membership the link made, because the step that ties the two together was refused once they were already a member, silently when they verified their email or phone and with an error page when they opened the invitation afterwards. Live had four such pairs in two leagues. Now a hand-added row whose email or phone the account has proven, or an invitation addressed to the account, is folded into the membership whenever they join (by link, by request, by invitation, through an event) or verify: the row goes, the name the host typed becomes the name the league knows them by, and its group places move across. A detail the person never verified is not taken as proof; those rows are shown to the host instead (below). `league_fold_pending_into()`, `league_link_pending()` and `league_fold_pending()` in `www/db.php`; `claim_verified_contact()` in `www/auth.php` now links one row at a time. Closes issue 153.
+
+### Added
+
+- **The Members tab marks a person listed twice and can merge them.** A pending row that looks like a member who has joined (same phone, same email, same name, or an invitation to their account) is tinted amber with "Same person as *name*? (same phone)" and a **Merge** button, which asks first and folds the pending row into the member without telling anyone. The four pairs already on live are left for their hosts to merge. The roster in the API carries `looks_like` on a pending row, `POST /api/v2/leagues/{id}/members/{mid}/merge` merges, and the connector gains `merge_league_members`.
+- **Removing a member asks whether to tell them.** The remove dialog for someone who has joined has "Tell them they were removed", ticked to start; unticked, they are removed quietly (cleaning up a duplicate no longer sends the person a confusing message). `notify=false` does the same on `DELETE /api/v2/leagues/{id}/members/{mid}` and on the connector's `remove_league_member`, and then needs no Messages permission.
+- **The Members tab says why a joined member's details cannot be edited.** Their name, email and phone come from their own account and they change them in Settings; a note under the table and the cells themselves say so. The host still sets the name the league knows them by.
+
 ## [v1.53.0] - 2026-12-18
 
 ### Added
