@@ -95,7 +95,7 @@ function v2_routes(): array {
 
         ['GET', '/leagues', 'read', 'The leagues you belong to, with your role in each.',
             fn($a, $p, $q) => gn_leagues_list($db, $a)],
-        ['GET', '/leagues/{id}', 'read', 'One league, with its seasons.',
+        ['GET', '/leagues/{id}', 'read', 'One league, with its seasons and its rules post (rules, null when there is none).',
             fn($a, $p, $q) => gn_league_get($db, $a, $p['id'])],
         ['GET', '/leagues/{id}/members', 'read', 'The roster. Owners and managers also see people added by contact who have not joined.',
             fn($a, $p, $q) => gn_league_members($db, $a, $p['id'])],
@@ -128,8 +128,13 @@ function v2_routes(): array {
             fn($a, $p, $q, $b) => gn_season_delete($db, $a, $p['id'], $p['sid'])],
         ['GET', '/leagues/{id}/posts', 'read', 'The league\'s posts, pinned first then newest. Query: limit (default 20, at most 50), offset.',
             fn($a, $p, $q, $b) => gn_league_posts($db, $a, $p['id'], $q)],
-        ['POST', '/leagues/{id}/posts', 'events', 'Owner or manager. Post to the league. Body: title, body (text or simple HTML), notify (optional, true: also send it to the members by email or text, once; needs the messages scope and a confirm code, asked for before anything is posted). Without notify nobody is told.',
+        ['POST', '/leagues/{id}/posts', 'events', 'Owner or manager. Post to the league. Body: title, body (text or simple HTML), notify (optional, true: also send it to the members by email or text, once; needs the messages scope and a confirm code, asked for before anything is posted), rules (optional, true: make it the league\'s rules, in place of any rules post before; the rules are not sent out, so not with notify). Without notify nobody is told.',
             fn($a, $p, $q, $b) => v2_league_post($db, $a, $p['id'], $b)],
+        ['PUT', '/leagues/{id}/rules', 'events', 'Owner or manager. Make a post in the league\'s feed its rules. Body: post_id. The post that was the rules before goes back to the feed. GET /leagues/{id} shows the rules post.',
+            fn($a, $p, $q, $b) => (int)($b['post_id'] ?? 0) > 0 ? gn_league_rules_set($db, $a, $p['id'], (int)$b['post_id'])
+                : gn_err('bad_field', 'post_id is required: the post to make the rules. DELETE /leagues/{id}/rules for none.', 400)],
+        ['DELETE', '/leagues/{id}/rules', 'events', 'Owner or manager. The league has no rules post any more; the post goes back to the feed.',
+            fn($a, $p, $q, $b) => gn_league_rules_set($db, $a, $p['id'], 0)],
         ['POST', '/leagues/{id}/posts/{pid}/send', 'messages', 'Owner or manager. Send a post already in the feed to the league\'s members by email or text (members with an account also get the bell notice; people who have not joined get the post\'s public link). Once per post. Two steps: confirm code. Counts against the sending limits.',
             fn($a, $p, $q, $b) => gn_league_post_notify($db, $a, $p['id'], $p['pid'], $b)],
 

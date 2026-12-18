@@ -87,6 +87,37 @@ function user_can_author_league_post(PDO $db, int $league_id, int $user_id, bool
 }
 
 /**
+ * Make a league post the league's rules, or stop it being them (issue 160).
+ * A league has one rules post (idx_posts_one_rules_per_league), so turning
+ * one on first takes the flag off any other. Returns the post that was the
+ * rules before and is not any more, or null. Runs inside the caller's
+ * transaction when there is one, else in its own BEGIN IMMEDIATE, so there
+ * is never a moment with two rules posts or a half-made change.
+ */
+function league_post_set_rules(PDO $db, int $league_id, int $post_id, bool $on): ?array {
+    $own = !$db->inTransaction();
+    if ($own) $db->exec('BEGIN IMMEDIATE');
+    try {
+        $was = null;
+        if ($on) {
+            $o = $db->prepare('SELECT id, title FROM posts WHERE league_id = ? AND is_rules_post = 1 AND id <> ?');
+            $o->execute([$league_id, $post_id]);
+            $was = $o->fetch(PDO::FETCH_ASSOC) ?: null;
+            $o->closeCursor();
+            $db->prepare('UPDATE posts SET is_rules_post = 0 WHERE league_id = ? AND is_rules_post = 1 AND id <> ?')
+               ->execute([$league_id, $post_id]);
+        }
+        $db->prepare('UPDATE posts SET is_rules_post = ? WHERE id = ? AND league_id = ?')
+           ->execute([$on ? 1 : 0, $post_id, $league_id]);
+        if ($own) $db->commit();
+        return $was;
+    } catch (Throwable $e) {
+        if ($own && $db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+}
+
+/**
  * True if this user may edit/delete a specific post. Rules:
  *   - Site admins: always yes.
  *   - League posts: original author, OR current owner/manager of that league.

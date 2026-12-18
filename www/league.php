@@ -475,6 +475,16 @@ function ordinal($n) {
                      background: var(--bg-f8fafc, #f8fafc); border: 1px solid var(--bd-e2e8f0, #e2e8f0); font-size: .85rem; color: var(--fg-1e293b, #1e293b); }
         .lp-notify input { margin-top: .2rem; width: 1rem; height: 1rem; flex: none; }
         .lp-notify-hint { display: block; font-size: .76rem; color: var(--fg-64748b, #64748b); margin-top: .15rem; }
+        .lp-notify[hidden] { display: none; }
+        .lp-rules { display: flex; gap: .65rem; align-items: flex-start; margin-top: .75rem; padding: .6rem .75rem; border-radius: 8px; cursor: pointer;
+                    background: var(--bg-fffbeb, #fffbeb); border: 1px solid var(--bd-fde68a, #fde68a); font-size: .85rem; color: var(--fg-1e293b, #1e293b); }
+        .lp-switch { appearance: none; -webkit-appearance: none; flex: none; inline-size: 44px; block-size: 26px; margin: 0; border-radius: 13px; background: #94a3b8; position: relative; cursor: pointer; transition: background .15s; }
+        .lp-switch::after { content: ""; position: absolute; inset-block-start: 3px; inset-inline-start: 3px; inline-size: 20px; block-size: 20px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgba(15,23,42,.3); transition: translate .15s; }
+        .lp-switch:checked { background: #d97706; }
+        .lp-switch:checked::after { translate: 18px 0; }
+        .lp-switch:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 3px; }
+        @media (forced-colors: active) { .lp-switch { appearance: auto; -webkit-appearance: auto; inline-size: auto; block-size: auto; } .lp-switch::after { display: none; } }
+        @media (prefers-reduced-motion: reduce) { .lp-switch, .lp-switch::after { transition: none; } }
         .lp-sent { font-size: .7rem; font-weight: 600; color: var(--fg-1e40af, #1e40af); background: var(--bg-eff6ff, #eff6ff); border: 1px solid var(--bd-bfdbfe, #bfdbfe); border-radius: 999px; padding: .1rem .55rem; }
         .lp-sent.has-failed { color: var(--fg-92400e, #92400e); background: var(--bg-fffbeb, #fffbeb); border-color: var(--bd-fde68a, #fde68a); }
         .lg-chip { display: inline-block; font-size: .72rem; font-weight: 600; padding: .1rem .5rem; margin: .08rem .2rem .08rem 0; border-radius: 999px;
@@ -1280,7 +1290,10 @@ function ordinal($n) {
     <?php elseif ($tab === 'rules'): ?>
         <div class="lg-card" style="display:block">
             <?php if (!$rulesPost): ?>
-                <p style="color:var(--fg-64748b, #64748b)">No league rules have been set yet.<?php if ($canPost): ?> Create a post in the league's main tab and mark it as the league rules.<?php endif; ?></p>
+                <p style="color:var(--fg-64748b, #64748b)">No league rules have been set yet.</p>
+                <?php if ($canPost): ?>
+                <a href="?id=<?= $league_id ?>&tab=posts&new=rules" class="lg-btn lg-btn-primary" style="display:inline-block;margin-top:.25rem">Write the rules</a>
+                <?php endif; ?>
             <?php else: ?>
                 <?php $canEditRules = user_can_edit_post($db, $rulesPost, $uid, $isAdmin); ?>
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:.75rem;gap:.5rem;flex-wrap:wrap">
@@ -1350,12 +1363,18 @@ function ordinal($n) {
         <?php
         // When editing the rules post, round-trip the user back to the Rules tab on save/cancel.
         $backTab = ($editPost && !empty($editPost['is_rules_post'])) ? 'rules' : 'posts';
+        // The "League rules" switch (issue 160): on when editing the rules post,
+        // or when "Write the rules" on the empty Rules tab sent the host here.
+        $lpNewRules = !$editPost && $canPost && ($_GET['new'] ?? '') === 'rules';
+        $lpRulesOn  = $editPost ? !empty($editPost['is_rules_post']) : $lpNewRules;
+        // Another post is the rules now: turning the switch on replaces it.
+        $lpOtherRules = ($rulesPost && (!$editPost || (int)$rulesPost['id'] !== (int)$editPost['id'])) ? (string)$rulesPost['title'] : '';
         ?>
         <?php if ($canPost || ($editPost && $backTab === 'rules')):
             // Default the form to collapsed; expand if the user is editing an existing post
             // (they clicked Edit, so they want it open) or if their last submit failed and
             // bounced back with flash content (rare; assume open is safer than closing on them).
-            $__post_form_open = $editPost ? true : false;
+            $__post_form_open = ($editPost || $lpNewRules) ? true : false;
         ?>
         <?php if (!$__post_form_open): ?>
         <div class="lg-card" id="newPostToggleCard" style="display:block">
@@ -1370,7 +1389,7 @@ function ordinal($n) {
         <?php endif; ?>
         <div class="lg-card" id="newPostFormCard" style="display:<?= $__post_form_open ? 'block' : 'none' ?>">
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:.75rem">
-                <h3 style="margin:0"><?= $editPost ? ($backTab === 'rules' ? 'Edit rules' : 'Edit post') : 'New post' ?></h3>
+                <h3 style="margin:0" id="lpFormHeading" data-mode="<?= $editPost ? 'edit' : 'new' ?>"><?= $editPost ? ($lpRulesOn ? 'Edit rules' : 'Edit post') : ($lpRulesOn ? 'New rules' : 'New post') ?></h3>
                 <?php if (!$editPost): ?>
                 <button type="button" data-act="closeNewPostForm" class="lg-btn lg-btn-ghost"
                         style="font-size:.78rem;padding:.3rem .7rem"
@@ -1390,8 +1409,18 @@ function ordinal($n) {
                        style="width:100%;padding:.5rem;border:1.5px solid var(--bd-cbd5e1, #cbd5e1);border-radius:6px;margin-bottom:.75rem;font:inherit">
                 <label style="display:block;font-size:.8rem;font-weight:600;margin-bottom:.25rem">Content</label>
                 <textarea id="lp-editor" name="content"><?= htmlspecialchars($editPost['content'] ?? '') ?></textarea>
+                <?php if ($canPost): ?>
+                <input type="hidden" name="rules_field" value="1">
+                <label class="lp-rules">
+                    <input type="checkbox" switch role="switch" class="lp-switch" name="rules" value="1" id="lpRules"
+                           data-act-change="onLpRulesChange" data-was="<?= ($editPost && !empty($editPost['is_rules_post'])) ? '1' : '0' ?>"
+                           data-other="<?= htmlspecialchars($lpOtherRules, ENT_QUOTES | ENT_SUBSTITUTE) ?>"<?= $lpRulesOn ? ' checked' : '' ?>>
+                    <span><strong>League rules</strong>
+                        <span class="lp-notify-hint">Shown on the Rules tab and the League Rules button, not in the feed<?= $lpOtherRules !== '' ? '. Replaces &ldquo;' . htmlspecialchars($lpOtherRules) . '&rdquo;, which goes back to the feed' : '' ?>.</span></span>
+                </label>
+                <?php endif; ?>
                 <?php if (!$editPost && $lpNotifyOn && $lpAudN > 0): ?>
-                <label class="lp-notify">
+                <label class="lp-notify" id="lpNotifyRow"<?= $lpRulesOn ? ' hidden' : '' ?>>
                     <input type="checkbox" name="notify" value="1" id="lpNotify" data-count="<?= $lpAudN ?>">
                     <span><strong>Also send it to the members</strong> by email or text (<?= $lpPeople($lpAudN) ?>)
                         <span class="lp-notify-hint">Each member gets it the way they usually hear from the site<?= $lpAudPending > 0 ? ', and those who have not joined yet get a link to read it without signing in' : '' ?>. A post can be sent only once.</span></span>
@@ -1401,6 +1430,8 @@ function ordinal($n) {
                     <button type="submit" class="lg-btn lg-btn-primary"><?= $editPost ? 'Save changes' : 'Publish' ?></button>
                     <?php if ($editPost): ?>
                     <a href="?id=<?= $league_id ?>&tab=<?= $backTab ?>" class="lg-btn lg-btn-ghost">Cancel</a>
+                    <?php elseif ($lpNewRules): ?>
+                    <a href="?id=<?= $league_id ?>&tab=rules" class="lg-btn lg-btn-ghost">Cancel</a>
                     <?php else: ?>
                     <button type="button" data-act="closeNewPostForm" class="lg-btn lg-btn-ghost">Cancel</button>
                     <?php endif; ?>
@@ -1449,20 +1480,39 @@ function ordinal($n) {
                 const titleInput = document.querySelector('#leaguePostForm input[name="title"]');
                 if (titleInput) titleInput.focus();
             }
-            // Publishing with "Also send it to the members" ticked asks first.
+            // The "League rules" switch (issue 160): the rules are not sent out,
+            // so it hides "Also send it to the members", and the heading follows it.
+            function onLpRulesChange() {
+                var sw = document.getElementById('lpRules');
+                var on = !!(sw && sw.checked);
+                var row = document.getElementById('lpNotifyRow');
+                if (row) { row.hidden = on; if (on) { var nb = document.getElementById('lpNotify'); if (nb) nb.checked = false; } }
+                var h = document.getElementById('lpFormHeading');
+                if (h) h.textContent = (h.dataset.mode === 'edit' ? 'Edit ' : 'New ') + (on ? 'rules' : 'post');
+            }
+            // Saving asks first when it replaces the league's rules post, or
+            // when "Also send it to the members" is ticked.
             (function () {
                 var f = document.getElementById('leaguePostForm');
                 if (!f) return;
                 var asked = false;
+                var esc = function (t) { return String(t).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
                 f.addEventListener('submit', async function (e) {
+                    if (asked) return;
+                    var sw = document.getElementById('lpRules');
+                    var replacing = sw && sw.checked && sw.dataset.was !== '1' && sw.dataset.other;
                     var box = document.getElementById('lpNotify');
-                    if (asked || !box || !box.checked) return;
+                    var sending = box && box.checked && !(sw && sw.checked);
+                    if (!replacing && !sending) return;
                     e.preventDefault();
-                    var n = parseInt(box.dataset.count, 10) || 0;
-                    var t = (f.querySelector('input[name="title"]').value || '').trim();
-                    var safe = t.replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
-                    if (!(await pkConfirm('Send <strong>' + safe + '</strong> to ' + n + (n === 1 ? ' member' : ' members') + ' by email or text? A post can be sent only once.',
-                            { title: 'Send to members', okLabel: 'Post and send' }))) return;
+                    if (replacing && !(await pkConfirm('This replaces <strong>' + esc(sw.dataset.other) + '</strong> as the league rules. That post goes back to the feed.',
+                            { title: 'Replace the league rules', okLabel: 'Replace them' }))) return;
+                    if (sending) {
+                        var n = parseInt(box.dataset.count, 10) || 0;
+                        var t = (f.querySelector('input[name="title"]').value || '').trim();
+                        if (!(await pkConfirm('Send <strong>' + esc(t) + '</strong> to ' + n + (n === 1 ? ' member' : ' members') + ' by email or text? A post can be sent only once.',
+                                { title: 'Send to members', okLabel: 'Post and send' }))) return;
+                    }
                     asked = true;
                     if (f.requestSubmit) f.requestSubmit(); else f.submit();
                 });
