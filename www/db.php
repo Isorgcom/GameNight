@@ -1980,6 +1980,16 @@ JSON;
     // Tell the owner (and whoever added them) when someone joins (v1.53.4,
     // issue 164). On by default; the switch is on the league's Settings tab.
     try { $pdo->exec("ALTER TABLE leagues ADD COLUMN notify_joins INTEGER NOT NULL DEFAULT 1"); } catch (Exception $e) {}
+    // Members can invite people (issues 150 and 181): the owner's switch, off
+    // by default; owners and managers can always. Each member who can invite
+    // has their own link (league_members.ref_code, made on first use), so a
+    // join or a join request records who brought the person in (referred_by,
+    // a user id). Regenerating the league's link clears every ref_code.
+    try { $pdo->exec("ALTER TABLE leagues ADD COLUMN members_can_invite INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
+    try { $pdo->exec("ALTER TABLE league_members ADD COLUMN ref_code TEXT"); } catch (Exception $e) {}
+    try { $pdo->exec("ALTER TABLE league_members ADD COLUMN referred_by INTEGER"); } catch (Exception $e) {}
+    try { $pdo->exec("ALTER TABLE league_join_requests ADD COLUMN referred_by INTEGER"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE UNIQUE INDEX IF NOT EXISTS uq_league_members_ref ON league_members(ref_code) WHERE ref_code IS NOT NULL"); } catch (Exception $e) {}
 
     // Telling a league's members about a post (v1.53.0, issue 174). A post is
     // sent at most once: notified_at (UTC) is set when the owner or a manager
@@ -5423,6 +5433,67 @@ function league_tell_joined(PDO $db, int $league_id, int $user_id, string $how, 
     if (!isset($queued[$key])) $queued[$key] = [$league_id, $user_id, $how, $invited_by, $typed_name];
 }
 
+/**
+ * May this account hand out the league's invitation (issues 150 and 181)?
+ * The owner and managers always; a member when the owner has switched on
+ * "Members can invite people". $league needs members_can_invite.
+ */
+function league_can_invite(array $league, ?string $role): bool {
+    if ($role === 'owner' || $role === 'manager') return true;
+    return $role === 'member' && (int)($league['members_can_invite'] ?? 0) === 1;
+}
+
+/** This member's own invite code for the league, made on first use; null when they are not a member. */
+function league_ref_code(PDO $db, int $league_id, int $user_id): ?string {
+    $st = $db->prepare('SELECT id, ref_code FROM league_members WHERE league_id = ? AND user_id = ?');
+    $st->execute([$league_id, $user_id]);
+    $row = db_one($st);
+    if (!$row) return null;
+    if (!empty($row['ref_code'])) return (string)$row['ref_code'];
+    for ($i = 0; $i < 5; $i++) {
+        $code = substr(bin2hex(random_bytes(8)), 0, 12);
+        try {
+            $u = $db->prepare('UPDATE league_members SET ref_code = ? WHERE id = ? AND ref_code IS NULL');
+            $u->execute([$code, (int)$row['id']]);
+            if ($u->rowCount() === 1) return $code;
+            // Another request made one first.
+            $again = $db->prepare('SELECT ref_code FROM league_members WHERE id = ?');
+            $again->execute([(int)$row['id']]);
+            $got = db_val($again);
+            if ($got) return (string)$got;
+        } catch (PDOException $e) {
+            if ($e->getCode() !== '23000') throw $e;   // a clash with another code: try again
+        }
+    }
+    return null;
+}
+
+/** The full link a member's invite code opens. */
+function league_ref_url(string $code): string {
+    return get_site_url() . '/join_league.php?ref=' . rawurlencode($code);
+}
+
+/**
+ * The league and the person behind a member's invite code, or null when the
+ * code is unknown or no longer works: they left, or they are a member and the
+ * owner has switched "Members can invite people" off.
+ * Returns ['league' => row, 'referrer_id' => int, 'referrer' => name].
+ */
+function league_ref_lookup(PDO $db, string $code): ?array {
+    if ($code === '' || !preg_match('/^[a-f0-9]{6,32}$/', $code)) return null;
+    $st = $db->prepare('SELECT lm.league_id, lm.user_id, lm.role, COALESCE(NULLIF(lm.known_as, \'\'), u.username) AS name
+                          FROM league_members lm JOIN users u ON u.id = lm.user_id
+                         WHERE lm.ref_code = ? AND lm.user_id IS NOT NULL');
+    $st->execute([$code]);
+    $m = db_one($st);
+    if (!$m) return null;
+    $l = $db->prepare('SELECT * FROM leagues WHERE id = ?');
+    $l->execute([(int)$m['league_id']]);
+    $league = db_one($l);
+    if (!$league || !league_can_invite($league, (string)$m['role'])) return null;
+    return ['league' => $league, 'referrer_id' => (int)$m['user_id'], 'referrer' => (string)$m['name']];
+}
+
 /** The send itself; league_tell_joined() queues it. Returns who was told. */
 function league_tell_joined_now(PDO $db, int $league_id, int $user_id, string $how, int $invited_by = 0, string $typed_name = ''): array {
     $l = $db->prepare('SELECT name, owner_id, COALESCE(notify_joins, 1) AS notify_joins FROM leagues WHERE id = ?');
@@ -5433,19 +5504,33 @@ function league_tell_joined_now(PDO $db, int $league_id, int $user_id, string $h
     $u->execute([$league_id, $user_id]);
     $who = db_one($u);
     if (!$who) return [];   // gone again before the notice went out
-    $to = [(int)$league['owner_id']];
+    // 'ref': joined with a member's own invite link ($invited_by is that
+    // member), who is told too, whatever their role. 'ref_approved': their
+    // join request from that link was approved; only the member who invited
+    // them is told (whoever approved it already knows).
+    $isRef = $how === 'ref' || $how === 'ref_approved';
+    $to = $how === 'ref_approved' ? [] : [(int)$league['owner_id']];
     if ($invited_by > 0 && $invited_by !== (int)$league['owner_id']) {
-        $r = $db->prepare("SELECT 1 FROM league_members WHERE league_id = ? AND user_id = ? AND role IN ('owner', 'manager')");
+        $r = $db->prepare('SELECT 1 FROM league_members WHERE league_id = ? AND user_id = ?' . ($isRef ? '' : " AND role IN ('owner', 'manager')"));
         $r->execute([$league_id, $invited_by]);
         if (db_val($r)) $to[] = $invited_by;
+    } elseif ($how === 'ref_approved' && $invited_by > 0) {
+        $to[] = $invited_by;
     }
-    $to = array_values(array_filter($to, fn($id) => $id > 0 && $id !== $user_id));
+    $to = array_values(array_unique(array_filter($to, fn($id) => $id > 0 && $id !== $user_id)));
     if (!$to) return [];
     require_once __DIR__ . '/_notifications.php';
     $name  = (string)$who['username'];
     $lname = (string)$league['name'];
     $typed = trim($typed_name);
+    $refName = '';
+    if ($isRef && $invited_by > 0) {
+        $rn = $db->prepare('SELECT COALESCE(NULLIF(lm.known_as, \'\'), u.username) FROM users u LEFT JOIN league_members lm ON lm.user_id = u.id AND lm.league_id = ? WHERE u.id = ?');
+        $rn->execute([$league_id, $invited_by]);
+        $refName = (string)(db_val($rn) ?: '');
+    }
     $how_txt = match ($how) {
+        'ref', 'ref_approved' => $refName !== '' ? ' with ' . $refName . '\'s invite link' : ' with a member\'s invite link',
         'link'   => ' with the league\'s invite link',
         'button' => ' from the league\'s page',
         'event'  => ' by joining one of its events',
@@ -5461,6 +5546,14 @@ function league_tell_joined_now(PDO $db, int $league_id, int $user_id, string $h
              . '<p><a href="' . htmlspecialchars($url) . '">See the members</a></p>'
              . '<p style="color:#64748b;font-size:.85em">The league\'s owner can turn these off on its Settings tab.</p>';
     foreach ($to as $rid) {
+        if ($isRef && $rid === $invited_by) {
+            // The member who sent the link hears it in their own words.
+            $mine  = $name . ' joined "' . $lname . '" with your invite link.';
+            $mhtml = '<p><strong>' . htmlspecialchars($name) . '</strong> joined <strong>' . htmlspecialchars($lname) . '</strong> with your invite link.</p>'
+                   . '<p><a href="' . htmlspecialchars($url) . '">See the members</a></p>';
+            notify_user_direct($db, $rid, 'league_joined', $subject, $mine, $link, $mine . ' ' . $url, $mhtml);
+            continue;
+        }
         notify_user_direct($db, $rid, 'league_joined', $subject, $line, $link, $line . ' ' . $url, $html);
     }
     return $to;

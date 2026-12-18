@@ -11,6 +11,16 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.53.6] - 2026-12-18
+
+### Added
+
+- **A league's invite link as a QR code, and members can invite people.** A host with new players at the table had no way to let them join the league on the spot without first inviting them to a game, and only the owner could see the league's link at all. The owner's **Shareable invite link** card on the Settings tab now has **Show QR** (a full-screen code with the league's name, like the event page's) and **Print** (a page of its own, `www/league_qr.php`, that prints as a card or stays up on a tablet with the screen kept awake). Managers, and every member once the owner switches on **Members can invite people** (Settings, off by default), get an **Invite players** card on the Members tab with their own link (shortened like the league's own), Copy, Show QR and Print. Whoever joins with someone's own link joins straight away or asks to join, by the league's own setting, and is not added to any game; the owner and managers see "Invited by Sam" on the request and on the member's row, the owner's join notice says whose link it was, and Sam is told "joined with your invite link" (when the request is approved, on an approval league). Turning the switch off stops members' links, and **Regenerate** now stops every member's link and any code printed from them, along with the league's own. New columns `leagues.members_can_invite`, `league_members.ref_code` and `referred_by`, `league_join_requests.referred_by`; `league_can_invite()`, `league_ref_code()` and `league_ref_lookup()` in `www/db.php`; `join_league.php?ref=`. The API shows `members_can_invite` on a league and `invited_by` on roster rows and join requests. Closes issues 150 and 181.
+
+### Fixed
+
+- **The league join page's button looks like a button.** On the page a league's invite link opens, **Join league** / **Request to join** was a small unstyled button and the big blue one was **Not now**, so the obvious press was the wrong one. The join is now the blue button and Not now is a plain link under it (`www/join_league.php`).
+
 ## [v1.53.5] - 2026-12-18
 
 ### Added
