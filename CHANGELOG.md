@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.53.4] - 2026-12-18
+
+### Added
+
+- **A league's owner is told when someone joins, however they came in.** Someone the host had added by email or phone who then signed up, accepted their invitation or verified that address became a member silently, so a host waiting on invited players only found out by checking the Members tab. Now the owner, and whoever added the person if that was a manager who still runs the league, gets a bell notice and an email or text by their own preference: "Sam joined Tuesday League. You added them as Sammy." Joining by the league's link, with the Join button or by joining one of its events gives the same notice (the link and the button used to send the owner a plain email with no bell). One notice per league and person, sent after the request has finished; a row folded into a membership the person already had tells nobody. The owner can turn it off with **When someone joins** on the league's Settings tab (`leagues.notify_joins`, on by default). `league_tell_joined()` in `www/db.php`; the claim path also writes an activity-log row now. Closes issue 164.
+
 ## [v1.53.3] - 2026-12-18
 
 ### Changed

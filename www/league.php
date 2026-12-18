@@ -549,6 +549,10 @@ function ordinal($n) {
         .mg-alike-btn { margin-left: .25rem; padding: .1rem .55rem; font: inherit; font-weight: 600; border-radius: 5px; cursor: pointer;
                         border: 1px solid #f59e0b; background: var(--bg-ffffff, #ffffff); color: var(--fg-92400e, #92400e); }
         .mg-alike-btn:hover { background: var(--bg-fef3c7, #fef3c7); }
+        .lg-joins { display: flex; gap: .55rem; align-items: flex-start; font-size: .9rem; color: var(--fg-1e293b, #1e293b); cursor: pointer; }
+        .lg-joins input { margin-top: .2rem; width: 1rem; height: 1rem; flex: none; }
+        .lg-joins-hint { display: block; font-size: .78rem; color: var(--fg-64748b, #64748b); margin-top: .15rem; }
+        .lg-joins-saved { font-size: .78rem; color: var(--fg-16a34a, #16a34a); margin-top: .35rem; min-height: 1em; }
         .lg-xfer { padding: 0 0 1rem; margin: 0 0 1rem; border-bottom: 1px solid var(--bd-fecaca, #fecaca); }
         .lg-xfer h4, .lg-xfer-h { margin: 0 0 .35rem; font-size: .92rem; color: var(--fg-1e293b, #1e293b); }
         .lg-xfer p { font-size: .85rem; color: var(--fg-64748b, #64748b); margin: 0 0 .6rem; }
@@ -1864,6 +1868,15 @@ function ordinal($n) {
             <div id="inviteLinkFlash" style="display:none;margin-top:.4rem;font-size:.78rem;color:var(--fg-16a34a, #16a34a)">&#10003; Copied to clipboard.</div>
         </div>
         <div class="lg-card" style="display:block">
+            <h3 style="margin:0 0 .5rem">When someone joins</h3>
+            <label class="lg-joins">
+                <input type="checkbox" id="notifyJoins" data-act-change="saveNotifyJoins"<?= (int)($league['notify_joins'] ?? 1) === 1 ? ' checked' : '' ?>>
+                <span>Tell me, and whoever added them, when someone joins this league
+                    <span class="lg-joins-hint">By the league's link, from the league's page, by joining one of its events, or when someone you added by email or phone signs up. A bell notice, plus email or text by each person's own preference.</span></span>
+            </label>
+            <div id="notifyJoinsSaved" role="status" class="lg-joins-saved"></div>
+        </div>
+        <div class="lg-card" style="display:block">
             <h3 style="margin:0 0 .5rem">Public page</h3>
             <?php if ((int)$league['is_hidden'] === 1): ?>
                 <p style="font-size:.85rem;color:var(--fg-64748b, #64748b);margin:0">
@@ -2412,6 +2425,14 @@ function openDeleteLeague() {
         }
         if (j.poker_with_data > 0) document.getElementById('delPokerWarn').style.display = '';
     });
+}
+function saveNotifyJoins() {
+    var box = document.getElementById('notifyJoins'), out = document.getElementById('notifyJoinsSaved');
+    post({ action: 'set_notify_joins', league_id: LEAGUE_ID, on: box.checked ? '1' : '0' }).then(function(j) {
+        if (!j.ok) { box.checked = !box.checked; pkAlert(escapeHtml(j.error || 'Failed')); return; }
+        out.textContent = j.on ? '\u2713 Saved: you will be told.' : '\u2713 Saved: no notices when someone joins.';
+        if (typeof pkAnnounce === 'function') pkAnnounce(out.textContent);
+    }).catch(function() { box.checked = !box.checked; pkAlert('Network error.'); });
 }
 function onXferPick() {
     document.getElementById('xferOpen').disabled = !document.getElementById('xferPick').value;

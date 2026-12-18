@@ -133,6 +133,16 @@ case 'update_league': {
     ok();
 }
 
+case 'set_notify_joins': {
+    // Tell the owner (and whoever added them) when someone joins (v1.53.4).
+    $league_id = (int)($_POST['league_id'] ?? 0);
+    league_role_or_fail($db, $league_id, $uid, ['owner'], $isAdmin);
+    $on = ($_POST['on'] ?? '1') === '1' ? 1 : 0;
+    $db->prepare('UPDATE leagues SET notify_joins = ? WHERE id = ?')->execute([$on, $league_id]);
+    db_log_activity($uid, 'turned ' . ($on ? 'on' : 'off') . " join notices for league id=$league_id");
+    ok(['on' => $on]);
+}
+
 case 'update_league_public': {
     $league_id = (int)($_POST['league_id'] ?? 0);
     league_role_or_fail($db, $league_id, $uid, ['owner'], $isAdmin);
@@ -321,12 +331,7 @@ case 'request_join': {
         $db->prepare('INSERT INTO league_members (league_id, user_id, role) VALUES (?, ?, ?)')
             ->execute([$league_id, $uid, 'member']);
         league_fold_pending($db, $uid, $league_id);   // a row the host added for them (v1.53.1)
-        // FYI notification to owner
-        notify_user($db, (int)$league['owner_id'],
-            'New member joined ' . $league['name'],
-            $current['username'] . ' joined your league "' . $league['name'] . '".',
-            '<p><strong>' . htmlspecialchars($current['username']) . '</strong> joined your league <strong>' . htmlspecialchars($league['name']) . '</strong>.</p>'
-        );
+        league_tell_joined($db, $league_id, $uid, 'button');   // the owner is told (v1.53.4)
         db_log_activity($uid, "joined league id=$league_id (auto-approve)");
         ok(['joined' => true]);
     }
