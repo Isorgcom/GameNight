@@ -2166,25 +2166,27 @@ The log and a player's ledger share one entry shape, newest first:
 
 ```json
 { "league": { "id": 27, "name": "Northside Poker League", "description": "", "my_role": "manager",
-              "member_count": 5, "approval_mode": "auto", "hidden": false,
+              "member_count": 5, "approval_mode": "auto", "members_can_invite": false, "hidden": false,
               "public_page": "https://your-site.com/league/northside", "created_at": "2026-07-13T21:50:26Z",
               "url": "https://your-site.com/league.php?id=27",
               "seasons": [ { "id": 4, "name": "Fall 2026", "start_date": "2026-09-01", "end_date": "2026-12-31" } ] } }
 ```
 
-`my_role` is `owner`, `manager` or `member` (`admin` for a site admin who is not a member). The list returns `leagues` without `seasons`.
+`my_role` is `owner`, `manager` or `member` (`admin` for a site admin who is not a member). The list returns `leagues` without `seasons`. `members_can_invite` is the owner's "Members can invite people" switch: when it is on, every member has their own invite link and QR code on the Members tab (owners and managers always have one). It is changed on the site.
 
 ```json
 { "league_id": 27, "count": 3,
   "members": [
-    { "member_id": 365, "user_id": 301, "name": "Sam", "known_as": "Sammy", "role": "owner", "pending": false, "joined_at": "2026-07-13T21:50:26Z" },
+    { "member_id": 365, "user_id": 301, "name": "Sam", "known_as": "Sammy", "role": "owner", "pending": false, "joined_at": "2026-07-13T21:50:26Z", "invited_by": null },
+    { "member_id": 402, "user_id": 318, "name": "Lee", "known_as": null, "role": "member", "pending": false, "joined_at": "2026-12-18T20:11:05Z",
+      "invited_by": { "user_id": 301, "name": "Sammy" } },
     { "member_id": 391, "user_id": null, "name": "Pat", "known_as": null, "role": "member", "pending": true,
       "joined_at": null, "invited_at": "2026-11-17T20:58:40Z", "email": "pat@example.com", "phone": null,
       "looks_like": { "member_id": 365, "name": "Sammy", "reason": "phone" } }
   ] }
 ```
 
-A `pending` member was added by contact and has not joined; only the owner and managers see those rows, with the contact details the league entered. `known_as` is the league's own name for a member, where it differs. `looks_like` on a pending row names a member who has joined and seems to be the same person (`reason`: `invited`, an invitation to their account; `phone`; `email`; or `name`), or is null; `POST /leagues/{id}/members/{mid}/merge` folds the two together.
+A `pending` member was added by contact and has not joined; only the owner and managers see those rows, with the contact details the league entered. `known_as` is the league's own name for a member, where it differs. `looks_like` on a pending row names a member who has joined and seems to be the same person (`reason`: `invited`, an invitation to their account; `phone`; `email`; or `name`), or is null; `POST /leagues/{id}/members/{mid}/merge` folds the two together. `invited_by`, on a member who has joined (owner and managers only), is the member whose own invite link they joined with, or null.
 
 #### `GET /api/v2/leagues/{id}/players/{key}`
 
@@ -2215,8 +2217,11 @@ A `pending` member was added by contact and has not joined; only the owner and m
 
 ```json
 { "league_id": 27, "count": 1,
-  "requests": [ { "request_id": 12, "user_id": 322, "name": "Jo", "message": "Let me in", "requested_at": "2026-11-16T15:00:00Z" } ] }
+  "requests": [ { "request_id": 12, "user_id": 322, "name": "Jo", "message": "Let me in", "requested_at": "2026-11-16T15:00:00Z",
+                  "invited_by": { "user_id": 301, "name": "Sammy" } } ] }
 ```
+
+`invited_by` is the member whose own invite link the request came through, or null. Approving it tells that member.
 
 ### Reference: contacts
 

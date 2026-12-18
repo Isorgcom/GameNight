@@ -239,9 +239,12 @@ $mStmt = $db->prepare(
             u.username         AS user_username,
             u.email            AS user_email,
             u.phone            AS phone,
-            COALESCE(lm.known_as, u.username, lm.contact_name) AS display_name
+            COALESCE(lm.known_as, u.username, lm.contact_name) AS display_name,
+            COALESCE(NULLIF(rm.known_as, ''), ru.username) AS referrer
      FROM league_members lm
      LEFT JOIN users u ON u.id = lm.user_id
+     LEFT JOIN users ru ON ru.id = lm.referred_by
+     LEFT JOIN league_members rm ON rm.league_id = lm.league_id AND rm.user_id = lm.referred_by
      WHERE lm.league_id = ?
      ORDER BY CASE lm.role WHEN 'owner' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END,
               CASE WHEN lm.user_id IS NULL THEN 1 ELSE 0 END,
@@ -320,8 +323,11 @@ usort($leaguePast, function($a, $b) use ($ev_local_tz) {
 $requests = [];
 if ($canManageMembers) {
     $rqStmt = $db->prepare(
-        "SELECT r.*, u.username FROM league_join_requests r
+        "SELECT r.*, u.username, COALESCE(NULLIF(rm.known_as, ''), ru.username) AS referrer
+         FROM league_join_requests r
          JOIN users u ON u.id = r.user_id
+         LEFT JOIN users ru ON ru.id = r.referred_by
+         LEFT JOIN league_members rm ON rm.league_id = r.league_id AND rm.user_id = r.referred_by
          WHERE r.league_id = ? AND r.status = 'pending'
          ORDER BY r.requested_at ASC"
     );
@@ -331,6 +337,20 @@ if ($canManageMembers) {
 
 $csrf = csrf_token();
 $member_count = count($members);
+
+// Inviting people (issues 150 and 181): the owner and managers always, a
+// member when the owner allows it. Each has their own link, made the first
+// time they open the Members tab; the owner's Settings tab keeps the league's
+// own link. Both can be shown as a QR code or printed (league_qr.php).
+$lgCanInvite = $myRole !== null && league_can_invite($league, $myRole);
+$lgMyInvite  = '';
+if ($lgCanInvite && $tab === 'members') {
+    $__rc = league_ref_code($db, $league_id, $uid);
+    // Through the URL shortener, like the league's own link (cached in
+    // short_links, so Short.io is asked once per member's link).
+    if ($__rc) { require_once __DIR__ . '/sms.php'; $lgMyInvite = shorten_url(league_ref_url($__rc)); }
+}
+$lgAuto = ($league['approval_mode'] ?? '') === 'auto';
 
 // Groups: named sets of this league's members, for its owner and managers
 // (svc/groups.php). A plain member never sees them or their names.
@@ -539,6 +559,39 @@ function ordinal($n) {
         .mg-contact-col .mg-cell-ro { padding: .35rem .75rem; word-break: break-word; }
         .mg-line { display: block; }
         .mg-when-label { font-size: .68rem; text-transform: uppercase; letter-spacing: .04em; }
+        .mg-ref, .lg-req-ref { font-size: .72rem; color: var(--fg-64748b, #64748b); margin-top: .15rem; }
+        .lg-invite-hint { font-size: .82rem; color: var(--fg-64748b, #64748b); margin: 0 0 .65rem; }
+        .lg-invite-row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+        .lg-invite-row input { flex: 1; min-width: 240px; padding: .5rem .6rem; border: 1.5px solid var(--bd-cbd5e1, #cbd5e1); border-radius: 6px; font-family: ui-monospace, monospace; font-size: .8rem; background: var(--bg-f8fafc, #f8fafc); color: var(--fg-334155, #334155); }
+        .lg-invite-flash { margin-top: .35rem; font-size: .78rem; color: var(--fg-16a34a, #16a34a); min-height: 1em; }
+        /* The join QR, full screen (issue 181): the event page's share poster, in the league's words. */
+        .pk-modal-overlay.lg-qr { z-index: 1300; padding: 1rem; overflow: hidden; align-items: center !important;
+            background: radial-gradient(120% 70% at 50% 0%, #1d4ed8 0%, #1e1b4b 55%, #020617 100%) !important; }
+        .lg-qr-suit { position: absolute; font-size: 9rem; line-height: 1; color: rgba(255,255,255,.06); pointer-events: none; user-select: none; }
+        .lg-qr-suit.s1 { top: -1.5rem; left: -1rem; transform: rotate(-14deg); }
+        .lg-qr-suit.s2 { top: 12%; right: -1.5rem; transform: rotate(18deg); color: rgba(248,113,113,.09); }
+        .lg-qr-suit.s3 { bottom: 6%; left: -1.25rem; transform: rotate(12deg); }
+        .lg-qr-suit.s4 { bottom: -2rem; right: 8%; transform: rotate(-10deg); color: rgba(248,113,113,.09); }
+        .lg-qr-card { position: relative; background: var(--bg-ffffff, #ffffff); border-radius: 22px; overflow: hidden; text-align: center;
+            width: min(92vw, 420px); max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem); overflow-y: auto; box-sizing: border-box;
+            box-shadow: 0 24px 60px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.08); }
+        .lg-qr-band { background: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%); color: #fff; padding: 1.1rem 1.25rem 1rem; }
+        .lg-qr-kicker { font-size: .72rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; opacity: .85; }
+        .lg-qr-title { font-weight: 800; font-size: 1.45rem; line-height: 1.2; margin: .25rem 0 0; overflow-wrap: anywhere; }
+        .lg-qr-body { padding: 1rem 1.25rem 1.2rem; }
+        .lg-qr-frame { position: relative; margin: 0 auto; width: min(68vw, 280px, 46vh); padding: 12px; background: #ffffff; border-radius: 16px;
+            box-shadow: 0 0 0 2px #e2e8f0, 0 6px 18px rgba(15,23,42,.12); }
+        .lg-qr-frame::before, .lg-qr-frame::after { content: ''; position: absolute; width: 34px; height: 34px; border: 4px solid #2563eb; pointer-events: none; }
+        .lg-qr-frame::before { top: -6px; left: -6px; border-right: 0; border-bottom: 0; border-top-left-radius: 18px; }
+        .lg-qr-frame::after { bottom: -6px; right: -6px; border-left: 0; border-top: 0; border-bottom-right-radius: 18px; border-color: #7c3aed; }
+        .lg-qr-frame img { width: 100%; height: auto; image-rendering: pixelated; display: block; }
+        .lg-qr-sub { font-size: .9rem; color: var(--fg-475569, #475569); margin: 1rem 0 .3rem; }
+        .lg-qr-from { font-size: .82rem; color: var(--fg-64748b, #64748b); margin: 0 0 .9rem; }
+        .lg-qr-done { display: block; width: 100%; min-height: 44px; font-size: 1rem; }
+        @media (max-width: 640px), (max-height: 720px) {
+            .lg-qr-band { padding: .85rem 1rem .8rem; } .lg-qr-title { font-size: 1.2rem; }
+            .lg-qr-body { padding: .8rem 1rem 1rem; } .lg-qr-frame { width: min(64vw, 280px, 40vh); padding: 10px; }
+        }
         .mg-role-col   { width: 104px; text-align: center; }
         .mg-joined-col { width: 96px; color: var(--fg-64748b, #64748b); padding: .5rem .6rem !important; font-size: .78rem; white-space: nowrap; }
         .mg-act-col    { width: 86px; text-align: center; }
@@ -674,6 +727,19 @@ function ordinal($n) {
             <a class="lg-btn" href="/leagues.php" style="text-decoration:none">Find &amp; join leagues</a>
         </div>
     <?php elseif ($tab === 'members'): ?>
+        <?php if ($lgMyInvite !== ''): ?>
+        <div class="lg-card lg-invite" style="display:block">
+            <h3 style="margin:0 0 .35rem;font-size:1rem">Invite players</h3>
+            <p class="lg-invite-hint">Your own link to this league. Anyone who opens it or scans its code can <?= $lgAuto ? '<strong>join straight away</strong>' : '<strong>ask to join</strong>, and the owner or a manager says yes' ?>. It does not add them to any game.<?= (int)($league['notify_joins'] ?? 1) === 1 ? ' You are told when someone joins with it.' : '' ?></p>
+            <div class="lg-invite-row">
+                <input type="text" id="myInviteField" readonly value="<?= htmlspecialchars($lgMyInvite) ?>" data-select-all-on-focus="1" aria-label="Your invite link">
+                <button class="lg-btn" type="button" data-act="copyLgLink" data-a1="myInviteField">Copy</button>
+                <button class="lg-btn lg-btn-ghost" type="button" data-act="showLgQr" data-a1="mine">Show QR</button>
+                <button class="lg-btn lg-btn-ghost" type="button" data-act="openLgPrint" data-a1="mine">Print</button>
+            </div>
+            <div class="lg-invite-flash" id="myInviteFieldFlash" role="status"></div>
+        </div>
+        <?php endif; ?>
         <?php if ($canManageMembers): ?>
         <div class="lg-card" style="display:block;background:var(--bg-f8fafc, #f8fafc)">
             <h3 style="margin:0 0 .5rem;font-size:1rem">Add a member</h3>
@@ -877,6 +943,7 @@ function ordinal($n) {
                             <?php endif; ?>
                         <?php else: ?>
                             <div class="mg-cell-ro"><?= htmlspecialchars($dispName) ?><?php if (!$isPending && $knownAs !== ''): ?> <span class="pk-known" title="Known as">(<?= htmlspecialchars($knownAs) ?>)</span><?php endif; ?></div>
+                            <?php if ($canManageMembers && !$isPending && !empty($m['referrer'])): ?><div class="mg-ref">Invited by <?= htmlspecialchars($m['referrer']) ?></div><?php endif; ?>
                         <?php endif; ?>
                     </td>
                     <td class="mg-known-col">
@@ -1008,6 +1075,7 @@ function ordinal($n) {
             <div class="lg-card">
                 <div>
                     <strong><?= htmlspecialchars($r['username']) ?></strong>
+                    <?php if (!empty($r['referrer'])): ?><div class="lg-req-ref">Invited by <?= htmlspecialchars($r['referrer']) ?></div><?php endif; ?>
                     <?php if ($r['message']): ?><div style="font-size:.85rem;color:var(--fg-475569, #475569);margin-top:.2rem"><em>"<?= htmlspecialchars($r['message']) ?>"</em></div><?php endif; ?>
                     <div style="font-size:.75rem;color:var(--fg-64748b, #64748b);margin-top:.2rem">Requested <?= htmlspecialchars($r['requested_at']) ?></div>
                 </div>
@@ -1901,7 +1969,8 @@ function ordinal($n) {
             <p style="font-size:.85rem;color:var(--fg-64748b, #64748b);margin:0 0 .75rem">
                 Anyone with this link can
                 <?= $league['approval_mode'] === 'auto' ? '<strong>join instantly</strong>' : '<strong>request to join</strong>' ?>.
-                Share it in a chat, group email, or printed card. Regenerating the link invalidates the old one.
+                Share it in a chat, group email, or printed card, or let people scan its code. Regenerating the link stops the old one,
+                every member's own invite link and any code printed from them.
             </p>
             <?php
                 $inviteLinkFull = get_site_url() . '/join_league.php?code=' . urlencode($league['invite_code'] ?? '');
@@ -1913,16 +1982,27 @@ function ordinal($n) {
                        data-select-all-on-focus="1"
                        style="flex:1;min-width:260px;padding:.5rem .6rem;border:1.5px solid var(--bd-cbd5e1, #cbd5e1);border-radius:6px;font-family:ui-monospace,monospace;font-size:.82rem;background:var(--bg-f8fafc, #f8fafc);color:var(--fg-334155, #334155)">
                 <button class="lg-btn" type="button" data-act="copyInviteLink">Copy</button>
+                <button class="lg-btn lg-btn-ghost" type="button" data-act="showLgQr" data-a1="league">Show QR</button>
+                <button class="lg-btn lg-btn-ghost" type="button" data-act="openLgPrint" data-a1="league">Print</button>
                 <button class="lg-btn lg-btn-ghost" type="button" data-act="regen">Regenerate</button>
             </div>
             <div id="inviteLinkFlash" style="display:none;margin-top:.4rem;font-size:.78rem;color:var(--fg-16a34a, #16a34a)">&#10003; Copied to clipboard.</div>
         </div>
         <div class="lg-card" style="display:block">
+            <h3 style="margin:0 0 .5rem">Members can invite people</h3>
+            <label class="lg-joins">
+                <input type="checkbox" id="membersInvite" data-act-change="saveMembersInvite"<?= (int)($league['members_can_invite'] ?? 0) === 1 ? ' checked' : '' ?>>
+                <span>Let every member share their own invite link and QR code
+                    <span class="lg-joins-hint">It is on their Members tab. Whoever joins with it <?= $lgAuto ? 'joins straight away' : 'asks to join, and you or a manager say yes' ?>, as with your link, and you see who invited them. Managers can always invite. Turning this off stops members' links.</span></span>
+            </label>
+            <div id="membersInviteSaved" role="status" class="lg-joins-saved"></div>
+        </div>
+        <div class="lg-card" style="display:block">
             <h3 style="margin:0 0 .5rem">When someone joins</h3>
             <label class="lg-joins">
                 <input type="checkbox" id="notifyJoins" data-act-change="saveNotifyJoins"<?= (int)($league['notify_joins'] ?? 1) === 1 ? ' checked' : '' ?>>
-                <span>Tell me, and whoever added them, when someone joins this league
-                    <span class="lg-joins-hint">By the league's link, from the league's page, by joining one of its events, or when someone you added by email or phone signs up. A bell notice, plus email or text by each person's own preference.</span></span>
+                <span>Tell me, and whoever added or invited them, when someone joins this league
+                    <span class="lg-joins-hint">By the league's link or a member's own link, from the league's page, by joining one of its events, or when someone you added by email or phone signs up. A bell notice, plus email or text by each person's own preference.</span></span>
             </label>
             <div id="notifyJoinsSaved" role="status" class="lg-joins-saved"></div>
         </div>
@@ -2077,6 +2157,29 @@ function ordinal($n) {
     </div>
 </div>
 
+<?php if ($lgMyInvite !== '' || ($tab === 'settings' && $isOwner)): ?>
+<div class="pk-modal-overlay lg-qr" id="lgQr" role="dialog" aria-modal="true" aria-labelledby="lgQrTitle" data-act-self="closeLgQr">
+    <span class="lg-qr-suit s1" aria-hidden="true">&spades;</span>
+    <span class="lg-qr-suit s2" aria-hidden="true">&hearts;</span>
+    <span class="lg-qr-suit s3" aria-hidden="true">&clubs;</span>
+    <span class="lg-qr-suit s4" aria-hidden="true">&diams;</span>
+    <div class="lg-qr-card">
+        <div class="lg-qr-band">
+            <div class="lg-qr-kicker"><?= $lgAuto ? 'Join the league' : 'Ask to join the league' ?></div>
+            <div class="lg-qr-title" id="lgQrTitle"><?= htmlspecialchars($league['name']) ?></div>
+        </div>
+        <div class="lg-qr-body">
+            <div class="lg-qr-frame"><div id="lgQrImg"></div></div>
+            <div class="lg-qr-sub"><span aria-hidden="true">&#128247;</span> Point your phone's camera at the code to <?= $lgAuto ? 'join' : 'ask to join' ?></div>
+            <div class="lg-qr-from" id="lgQrFrom">Invited by <?= htmlspecialchars((string)($knownById[$uid] ?? $current['username'])) ?></div>
+            <button type="button" class="lg-btn lg-qr-done" data-act="closeLgQr">Done</button>
+        </div>
+    </div>
+</div>
+<script src="/vendor/qr-code-styling.min.js?v=<?= htmlspecialchars(APP_VERSION . '.' . (@filemtime(__DIR__ . '/vendor/qr-code-styling.min.js') ?: 0)) ?>" defer></script>
+<script src="/vendor/qrcode.min.js?v=<?= htmlspecialchars(APP_VERSION . '.' . (@filemtime(__DIR__ . '/vendor/qrcode.min.js') ?: 0)) ?>" defer></script>
+<script src="/pk-qr.js?v=<?= htmlspecialchars(APP_VERSION . '.' . (@filemtime(__DIR__ . '/pk-qr.js') ?: 0)) ?>" defer></script>
+<?php endif; ?>
 <script nonce="<?= csp_nonce() ?>">
 var CSRF      = <?= js_json($csrf) ?>;
 var LEAGUE_ID = <?= $league_id ?>;
@@ -2476,6 +2579,58 @@ function openDeleteLeague() {
         if (j.poker_with_data > 0) document.getElementById('delPokerWarn').style.display = '';
     });
 }
+function saveMembersInvite() {
+    var box = document.getElementById('membersInvite'), out = document.getElementById('membersInviteSaved');
+    post({ action: 'set_members_can_invite', league_id: LEAGUE_ID, on: box.checked ? '1' : '0' }).then(function(j) {
+        if (!j.ok) { box.checked = !box.checked; pkAlert(escapeHtml(j.error || 'Failed')); return; }
+        out.textContent = j.on ? '\u2713 Saved: members can invite people.' : '\u2713 Saved: only you and managers can invite.';
+        if (typeof pkAnnounce === 'function') pkAnnounce(out.textContent);
+    }).catch(function() { box.checked = !box.checked; pkAlert('Network error.'); });
+}
+// ── Invite link as a QR code (issues 150 and 181) ────────────────────────
+var LG_QR_MINE = <?= js_json($lgMyInvite) ?>;
+var LG_SITE_ICON = <?= js_json(get_setting('banner_path', '')) ?>;
+var lgQrWake = null, lgQrFrom = null;
+function copyLgLink(fieldId) {
+    var f = document.getElementById(fieldId);
+    if (!f) return;
+    f.select();
+    pkCopy(f.value).then(function(ok) {
+        var flash = document.getElementById(fieldId + 'Flash');
+        if (!ok || !flash) return;
+        flash.textContent = '\u2713 Copied to clipboard.';
+        if (typeof pkAnnounce === 'function') pkAnnounce(flash.textContent);
+        setTimeout(function() { flash.textContent = ''; }, 1800);
+    });
+}
+function showLgQr(which) {
+    var url = which === 'league' ? ((document.getElementById('inviteLinkField') || {}).value || '') : LG_QR_MINE;
+    var ov = document.getElementById('lgQr');
+    if (!url || !ov || !window.pkQr) return;
+    var img = pkQr.image(url, { logo: LG_SITE_ICON, alt: 'QR code to join the league' });
+    if (!img) return;
+    document.getElementById('lgQrImg').replaceChildren(img);
+    var from = document.getElementById('lgQrFrom');
+    if (from) from.hidden = which === 'league';
+    lgQrFrom = document.activeElement;
+    ov.classList.add('open');
+    var done = ov.querySelector('.lg-qr-done'); if (done) done.focus();
+    if (navigator.wakeLock && navigator.wakeLock.request) {
+        navigator.wakeLock.request('screen').then(function (l) { lgQrWake = l; }).catch(function () {});
+    }
+}
+// The print page opens in a new tab, so the league page stays where it was.
+function openLgPrint(which) {
+    window.open('/league_qr.php?id=' + LEAGUE_ID + (which === 'league' ? '&link=league' : ''), '_blank', 'noopener');
+}
+function closeLgQr() {
+    var ov = document.getElementById('lgQr');
+    if (!ov || !ov.classList.contains('open')) return;
+    ov.classList.remove('open');
+    if (lgQrWake) { lgQrWake.release().catch(function () {}); lgQrWake = null; }
+    if (lgQrFrom && lgQrFrom.focus) lgQrFrom.focus();
+}
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeLgQr(); });
 function saveNotifyJoins() {
     var box = document.getElementById('notifyJoins'), out = document.getElementById('notifyJoinsSaved');
     post({ action: 'set_notify_joins', league_id: LEAGUE_ID, on: box.checked ? '1' : '0' }).then(function(j) {

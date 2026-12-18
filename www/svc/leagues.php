@@ -20,6 +20,7 @@ function gn_league_shape(array $l, ?string $my_role, int $member_count): array {
         'my_role'     => $my_role,                    // owner | manager | member | admin
         'member_count' => $member_count,
         'approval_mode' => (string)($l['approval_mode'] ?? 'manual'),
+        'members_can_invite' => (int)($l['members_can_invite'] ?? 0) === 1,   // issue 150: members may share their own invite link
         'hidden'      => (int)($l['is_hidden'] ?? 0) === 1,
         'public_page' => (int)($l['public_page'] ?? 0) === 1 && !empty($l['slug']) ? $site . '/league/' . $l['slug'] : null,
         'created_at'  => gn_iso($l['created_at'] ?? null),
@@ -87,8 +88,11 @@ function gn_league_members(PDO $db, array $actor, int $league_id): array {
     $manages = in_array($l['_standing'], ['owner', 'manager', 'admin'], true);
     $st = $db->prepare(
         "SELECT lm.id AS member_id, lm.role, lm.joined_at, lm.user_id, lm.invited_at, lm.known_as,
-                lm.contact_name, lm.contact_email, lm.contact_phone, lm.last_resent_at, lm.last_resent_via, u.username
+                lm.contact_name, lm.contact_email, lm.contact_phone, lm.last_resent_at, lm.last_resent_via, u.username,
+                lm.referred_by, COALESCE(NULLIF(rm.known_as, ''), ru.username) AS referrer
            FROM league_members lm LEFT JOIN users u ON u.id = lm.user_id
+           LEFT JOIN users ru ON ru.id = lm.referred_by
+           LEFT JOIN league_members rm ON rm.league_id = lm.league_id AND rm.user_id = lm.referred_by
           WHERE lm.league_id = ?
           ORDER BY CASE lm.role WHEN 'owner' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END,
                    CASE WHEN lm.user_id IS NULL THEN 1 ELSE 0 END,
@@ -111,6 +115,8 @@ function gn_league_members(PDO $db, array $actor, int $league_id): array {
             'pending'   => $pending,
             'joined_at' => $pending ? null : gn_iso($r['joined_at']),
         ];
+        // Who brought them in with their own invite link (issue 150): owner and managers only.
+        if ($manages && !$pending) $row['invited_by'] = !empty($r['referred_by']) && $r['referrer'] !== null ? ['user_id' => (int)$r['referred_by'], 'name' => (string)$r['referrer']] : null;
         if ($pending) {
             $row['invited_at'] = gn_iso($r['invited_at']);
             $row['last_resent_at'] = gn_iso($r['last_resent_at'] ?? null);
@@ -597,12 +603,18 @@ function gn_season_delete(PDO $db, array $actor, int $league_id, int $season_id)
 function gn_join_requests_list(PDO $db, array $actor, int $league_id): array {
     $l = gn_league_guard($db, $actor, $league_id, ['owner', 'manager']);
     if (isset($l['ok'])) return $l;
-    $st = $db->prepare("SELECT r.id, r.user_id, r.message, r.requested_at, u.username
+    $st = $db->prepare("SELECT r.id, r.user_id, r.message, r.requested_at, r.referred_by, u.username,
+                               COALESCE(NULLIF(rm.known_as, ''), ru.username) AS referrer
                         FROM league_join_requests r JOIN users u ON u.id = r.user_id
+                        LEFT JOIN users ru ON ru.id = r.referred_by
+                        LEFT JOIN league_members rm ON rm.league_id = r.league_id AND rm.user_id = r.referred_by
                         WHERE r.league_id = ? AND r.status = 'pending' ORDER BY r.requested_at, r.id");
     $st->execute([$league_id]);
     $out = array_map(fn($r) => ['request_id' => (int)$r['id'], 'user_id' => (int)$r['user_id'], 'name' => (string)$r['username'],
-        'message' => (string)($r['message'] ?? ''), 'requested_at' => gn_iso($r['requested_at'])], $st->fetchAll(PDO::FETCH_ASSOC));
+        'message' => (string)($r['message'] ?? ''), 'requested_at' => gn_iso($r['requested_at']),
+        // Who brought them in with their own invite link (issue 150), or null.
+        'invited_by' => !empty($r['referred_by']) && $r['referrer'] !== null ? ['user_id' => (int)$r['referred_by'], 'name' => (string)$r['referrer']] : null],
+        $st->fetchAll(PDO::FETCH_ASSOC));
     return gn_ok(['league_id' => $league_id, 'count' => count($out), 'requests' => $out]);
 }
 
@@ -634,7 +646,8 @@ function gn_join_request_decide(PDO $db, array $actor, int $request_id, bool $ap
         $db->prepare('UPDATE league_join_requests SET status = ?, decided_at = CURRENT_TIMESTAMP, decided_by = ? WHERE id = ?')
            ->execute([$status, (int)$actor['id'], $request_id]);
         if ($approve) {
-            $db->prepare("INSERT OR IGNORE INTO league_members (league_id, user_id, role) VALUES (?, ?, 'member')")->execute([$lid, $target]);
+            $db->prepare("INSERT OR IGNORE INTO league_members (league_id, user_id, role, referred_by) VALUES (?, ?, 'member', ?)")
+               ->execute([$lid, $target, (int)($req['referred_by'] ?? 0) ?: null]);
             league_fold_pending($db, $target, $lid);   // a row the host added for them (v1.53.1)
         }
         $db->commit();
@@ -655,6 +668,9 @@ function gn_join_request_decide(PDO $db, array $actor, int $request_id, bool $ap
         }
         send_notification((string)($who['username'] ?? ''), (string)($who['email'] ?? ''), (string)($who['phone'] ?? ''), (string)($who['preferred_contact'] ?? 'email'), $subj, $sms, $html);
     }
+    // A request that came through a member's own link: that member hears that
+    // their person is in (issue 150), by the league's join-notice switch.
+    if ($approve && (int)($req['referred_by'] ?? 0) > 0) league_tell_joined($db, $lid, $target, 'ref_approved', (int)$req['referred_by']);
     db_log_activity((int)$actor['id'], "$status join request id=$request_id (league id=$lid, user #$target)");
     return gn_ok(['league_id' => $lid, 'request_id' => $request_id, 'name' => (string)($who['username'] ?? ''), 'status' => $status]);
 }

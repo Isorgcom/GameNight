@@ -1,7 +1,9 @@
 <?php
 /**
  * Shareable league invite handler.
- * URL: /join_league.php?code=XYZ
+ * URL: /join_league.php?code=XYZ (the league's own link, on the owner's Settings tab)
+ *      /join_league.php?ref=ABC  (a member's own link, issues 150 and 181: the join or
+ *                                 the request records who brought the person in)
  *
  * - Not logged in → redirects to /login.php with a return URL so the invite completes after auth.
  * - Logged in + auto-approval league → adds the user as a member immediately.
@@ -15,14 +17,24 @@ require_once __DIR__ . '/sms.php'; // for shorten_url()
 $db   = get_db();
 $site = get_setting('site_name', 'Game Night');
 $code = trim($_GET['code'] ?? '');
+$ref  = strtolower(trim($_GET['ref'] ?? ''));
 
 $league = null;
+$referrer_id = 0; $referrer = '';
 if ($code !== '') {
     $s = $db->prepare('SELECT * FROM leagues WHERE invite_code = ? LIMIT 1');
     $s->execute([$code]);
     $league = $s->fetch() ?: null;
     $s->closeCursor();
+} elseif ($ref !== '') {
+    // A member's own link: it works while they are in the league and may
+    // invite (members only while the owner allows it).
+    if ($hit = league_ref_lookup($db, $ref)) {
+        $league = $hit['league']; $referrer_id = $hit['referrer_id']; $referrer = $hit['referrer'];
+    }
 }
+// The link this page answers to, for the form and the sign-in round trip.
+$selfUrl = '/join_league.php?' . ($code !== '' ? 'code=' . urlencode($code) : 'ref=' . urlencode($ref));
 
 $current = current_user();
 
@@ -30,14 +42,16 @@ $current = current_user();
 if (!$league) {
     http_response_code(404);
     $message_title = 'Invite not found';
-    $message_body  = 'This invite link is invalid or has been regenerated. Ask the league owner for a fresh link.';
+    $message_body  = $ref !== '' && $code === ''
+        ? 'This invite link no longer works. Ask whoever sent it for a fresh one.'
+        : 'This invite link is invalid or has been regenerated. Ask the league owner for a fresh link.';
     render_page($site, $message_title, $message_body);
     exit;
 }
 
 // Not logged in → bounce through login with a return path that brings them back here.
 if (!$current) {
-    $ret = '/join_league.php?code=' . urlencode($code);
+    $ret = $selfUrl;
     header('Location: /login.php?redirect=' . urlencode($ret));
     exit;
 }
@@ -59,30 +73,32 @@ if (league_role($league_id, $uid) !== null) {
 // verify_email.php and poll.php already use.
 if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !csrf_verify()) {
     $auto = $league['approval_mode'] === 'auto';
-    $body = '<p>You have been invited to join <strong>' . htmlspecialchars($league['name']) . '</strong>.</p>'
+    $body = '<p>' . ($referrer !== '' ? '<strong>' . htmlspecialchars($referrer) . '</strong> invited you' : 'You have been invited') . ' to join <strong>' . htmlspecialchars($league['name']) . '</strong>.</p>'
           . '<p style="color:var(--fg-64748b, #64748b);font-size:.9rem">'
           . ($auto ? 'Joining adds you to the league straight away.'
                    : 'Your request will be sent to the league owner for approval.')
           . ' The owner will be able to see your account\'s email address and phone number.</p>'
-          . '<form method="post" action="/join_league.php?code=' . htmlspecialchars(urlencode($code)) . '" style="margin-top:1rem">'
+          . '<form method="post" action="' . htmlspecialchars($selfUrl) . '" style="margin-top:1rem">'
           . '<input type="hidden" name="csrf_token" value="' . htmlspecialchars(csrf_token()) . '">'
-          . '<button type="submit" class="btn-primary">'
+          . '<button type="submit" class="jl-btn">'
           . ($auto ? 'Join league' : 'Request to join')
           . '</button></form>';
-    render_page($site, $auto ? 'Join league' : 'Request to join', $body, '/leagues.php', 'Not now');
+    render_page($site, $auto ? 'Join league' : 'Request to join', $body, '/leagues.php', 'Not now', true);
     exit;
 }
 
 // Handle the join based on approval mode.
 if ($league['approval_mode'] === 'auto') {
-    $db->prepare('INSERT INTO league_members (league_id, user_id, role, invited_by, invited_at) VALUES (?, ?, ?, NULL, CURRENT_TIMESTAMP)')
-        ->execute([$league_id, $uid, 'member']);
+    $db->prepare('INSERT INTO league_members (league_id, user_id, role, invited_by, invited_at, referred_by) VALUES (?, ?, ?, NULL, CURRENT_TIMESTAMP, ?)')
+        ->execute([$league_id, $uid, 'member', $referrer_id ?: null]);
     // The host may have added them by hand too: fold that row in (v1.53.1).
     league_fold_pending($db, $uid, $league_id);
-    db_log_activity($uid, "joined league id=$league_id via invite link (auto-approve)");
+    db_log_activity($uid, "joined league id=$league_id via invite link (auto-approve)" . ($referrer_id ? " from user #$referrer_id" : ''));
 
-    // The owner is told, by the league's own switch (v1.53.4).
-    league_tell_joined($db, $league_id, $uid, 'link');
+    // The owner is told, by the league's own switch (v1.53.4), and so is the
+    // member whose link it was.
+    if ($referrer_id) league_tell_joined($db, $league_id, $uid, 'ref', $referrer_id);
+    else league_tell_joined($db, $league_id, $uid, 'link');
 
     header('Location: /league.php?id=' . $league_id);
     exit;
@@ -94,10 +110,11 @@ $chk->execute([$league_id, $uid]);
 if (!db_val($chk)) {
     try {
         $db->prepare(
-            "INSERT INTO league_join_requests (league_id, user_id, message, status) VALUES (?, ?, ?, 'pending')"
-        )->execute([$league_id, $uid, 'Requested via invite link.']);
+            "INSERT INTO league_join_requests (league_id, user_id, message, status, referred_by) VALUES (?, ?, ?, 'pending', ?)"
+        )->execute([$league_id, $uid, 'Requested via invite link.', $referrer_id ?: null]);
     } catch (Throwable $e) { /* duplicate → fine */ }
-    db_log_activity($uid, "requested to join league id=$league_id via invite link");
+    db_log_activity($uid, "requested to join league id=$league_id via invite link" . ($referrer_id ? " from user #$referrer_id" : ''));
+    $viaTxt  = $referrer !== '' ? ' with ' . $referrer . '\'s invite link' : ' via invite link';
 
     // Notify owner + managers
     $reviewUrl = get_site_url() . '/league.php?id=' . $league_id . '&tab=requests';
@@ -114,8 +131,8 @@ if (!db_val($chk)) {
                 $row['phone']    ?? '',
                 $row['preferred_contact'] ?? 'email',
                 'New join request for ' . $league['name'],
-                $current['username'] . ' requested to join "' . $league['name'] . '" via invite link. Review: ' . $reviewUrl,
-                '<p><strong>' . htmlspecialchars($current['username']) . '</strong> requested to join <strong>' . htmlspecialchars($league['name']) . '</strong> via an invite link.</p>'
+                $current['username'] . ' requested to join "' . $league['name'] . '"' . $viaTxt . '. Review: ' . $reviewUrl,
+                '<p><strong>' . htmlspecialchars($current['username']) . '</strong> requested to join <strong>' . htmlspecialchars($league['name']) . '</strong>' . htmlspecialchars($viaTxt) . '.</p>'
                 . '<p><a href="' . htmlspecialchars($reviewUrl) . '">Review request</a></p>'
             );
         }
@@ -130,7 +147,7 @@ render_page($site,
 );
 exit;
 
-function render_page(string $site, string $title, string $body_html, string $action_url = '/', string $action_label = 'Home'): void { ?>
+function render_page(string $site, string $title, string $body_html, string $action_url = '/', string $action_label = 'Home', bool $quiet_action = false): void { ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -143,7 +160,11 @@ function render_page(string $site, string $title, string $body_html, string $act
         .jl-card { background: var(--bg-ffffff, #ffffff); border: 1.5px solid var(--bd-e2e8f0, #e2e8f0); border-radius: 10px; padding: 1.75rem; text-align: center; }
         .jl-card h1 { margin: 0 0 .75rem; font-size: 1.3rem; }
         .jl-card p  { color: var(--fg-475569, #475569); margin: 0 0 1rem; }
-        .jl-btn { background: #2563eb; color: #fff; padding: .55rem 1.2rem; border-radius: 6px; text-decoration: none; font-weight: 600; display: inline-block; }
+        .jl-btn { background: #2563eb; color: #fff; padding: .55rem 1.2rem; border-radius: 6px; text-decoration: none; font-weight: 600; display: inline-block;
+                  border: none; font: inherit; font-weight: 600; font-size: 1rem; cursor: pointer; min-height: 44px; }
+        .jl-btn:hover { background: #1d4ed8; }
+        /* "Not now" beside the join button: a plain link, so the join is the one obvious press. */
+        .jl-quiet { color: var(--fg-64748b, #64748b); font-size: .9rem; text-decoration: underline; }
     </style>
 </head>
 <body>
@@ -151,7 +172,7 @@ function render_page(string $site, string $title, string $body_html, string $act
     <div class="jl-card">
         <h1><?= htmlspecialchars($title) ?></h1>
         <p><?= $body_html ?></p>
-        <a class="jl-btn" href="<?= htmlspecialchars($action_url) ?>"><?= htmlspecialchars($action_label) ?></a>
+        <a class="<?= $quiet_action ? 'jl-quiet' : 'jl-btn' ?>" href="<?= htmlspecialchars($action_url) ?>"><?= htmlspecialchars($action_label) ?></a>
     </div>
 </div>
 </body>

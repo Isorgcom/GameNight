@@ -143,6 +143,17 @@ case 'set_notify_joins': {
     ok(['on' => $on]);
 }
 
+case 'set_members_can_invite': {
+    // Members can share their own invite link and QR (issues 150 and 181).
+    // Owners and managers always can; turning it off stops members' links.
+    $league_id = (int)($_POST['league_id'] ?? 0);
+    league_role_or_fail($db, $league_id, $uid, ['owner'], $isAdmin);
+    $on = ($_POST['on'] ?? '0') === '1' ? 1 : 0;
+    $db->prepare('UPDATE leagues SET members_can_invite = ? WHERE id = ?')->execute([$on, $league_id]);
+    db_log_activity($uid, 'turned ' . ($on ? 'on' : 'off') . " member invites for league id=$league_id");
+    ok(['on' => $on]);
+}
+
 case 'update_league_public': {
     $league_id = (int)($_POST['league_id'] ?? 0);
     league_role_or_fail($db, $league_id, $uid, ['owner'], $isAdmin);
@@ -633,7 +644,14 @@ case 'regenerate_invite_code': {
     $league_id = (int)($_POST['league_id'] ?? 0);
     league_role_or_fail($db, $league_id, $uid, ['owner'], $isAdmin);
     $code = generate_invite_code();
-    $db->prepare('UPDATE leagues SET invite_code = ? WHERE id = ?')->execute([$code, $league_id]);
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $db->prepare('UPDATE leagues SET invite_code = ? WHERE id = ?')->execute([$code, $league_id]);
+        // Every member's own link (and any QR printed from it) stops working too;
+        // each gets a new one the next time they open the league (issue 181).
+        $db->prepare('UPDATE league_members SET ref_code = NULL WHERE league_id = ?')->execute([$league_id]);
+        $db->commit();
+    } catch (Throwable $e) { if ($db->inTransaction()) $db->rollBack(); throw $e; }
     $full  = get_site_url() . '/join_league.php?code=' . urlencode($code);
     $short = shorten_url($full);
     db_log_activity($uid, "regenerated invite code for league id=$league_id");
