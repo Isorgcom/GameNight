@@ -509,7 +509,7 @@ function ordinal($n) {
         .mg-pick-wrap { display:inline-flex; align-items:center; gap:.35rem; cursor:pointer; }
         .mg-pick { width:16px; height:16px; margin:0; cursor:pointer; }
         /* A pending row's reminder status: how the last one went, or how this run is going. */
-        .mg-sent { display:block; width:max-content; max-width:9.5rem; margin-top:.3rem; font-size:.72rem; font-weight:600; line-height:1.3; padding:.15rem .5rem; border-radius:8px; white-space:normal; }
+        .mg-sent { display:block; width:max-content; max-width:8.5rem; margin-top:.3rem; font-size:.72rem; font-weight:600; line-height:1.3; padding:.15rem .5rem; border-radius:8px; white-space:normal; }
         .mg-sent:empty { display:none; }
         .mg-sent.is-sent    { background:var(--bg-dcfce7, #dcfce7); color:var(--fg-166534, #166534); }
         .mg-sent.is-failed  { background:var(--bg-fee2e2, #fee2e2); color:var(--fg-b91c1c, #b91c1c); }
@@ -520,10 +520,17 @@ function ordinal($n) {
         .mg-status-col { width: 90px;  text-align: center; }
         .mg-status-col, .mg-status-col + td { text-align: left; }
         .mg-status-col .lg-role { display: inline-block; margin-left: .5rem; }
-        .mg-name-col   { min-width: 160px; }
-        .mg-phone-col  { width: 150px; }
-        .mg-role-col   { width: 130px; text-align: center; }
-        .mg-joined-col { width: 160px; color: var(--fg-64748b, #64748b); padding: .5rem .75rem !important; font-size: .78rem; }
+        .mg-name-col   { min-width: 140px; }
+        .mg-contact-col { min-width: 200px; }
+        /* style.css stops every table cell wrapping at 1024px and under; this grid has to wrap to fit (v1.53.2). */
+        #membersGrid td { white-space: normal; }
+        #membersGrid .mg-cell-ro { overflow-wrap: break-word; }
+        .mg-contact-col .mg-cell-input { display: block; padding: .3rem .6rem; }
+        .mg-contact-col .mg-cell-ro { padding: .35rem .75rem; word-break: break-word; }
+        .mg-line { display: block; }
+        .mg-when-label { font-size: .68rem; text-transform: uppercase; letter-spacing: .04em; }
+        .mg-role-col   { width: 104px; text-align: center; }
+        .mg-joined-col { width: 96px; color: var(--fg-64748b, #64748b); padding: .5rem .6rem !important; font-size: .78rem; white-space: nowrap; }
         .mg-act-col    { width: 86px; text-align: center; }
 
         .mg-cell-input, .mg-cell-select {
@@ -802,10 +809,9 @@ function ordinal($n) {
                     <th class="mg-name-col">Name</th>
                     <th class="mg-known-col" title="The name this league knows the member by, beside their screen name">Known as</th>
                     <?php if ($lgGroups): ?><th class="mg-groups-col" title="Groups this member is in. Only the owner and managers see them.">Groups</th><?php endif; ?>
-                    <?php if ($canManageMembers): ?><th>Email</th>
-                    <th class="mg-phone-col">Phone</th><?php endif; ?>
+                    <?php if ($canManageMembers): ?><th class="mg-contact-col">Email / Phone</th><?php endif; ?>
                     <th class="mg-role-col">Role</th>
-                    <th class="mg-joined-col">Joined / Invited</th>
+                    <th class="mg-joined-col">Joined</th>
                     <?php if ($canManageMembers): ?><th class="mg-act-col"></th><?php endif; ?>
                 </tr>
             </thead>
@@ -861,18 +867,13 @@ function ordinal($n) {
                     </td>
                     <?php if ($lgGroups): ?><td class="mg-groups-col"><div class="mg-cell-ro"><?php foreach ($lgChips[$memId] ?? [] as $_gn): ?><span class="lg-chip"><?= htmlspecialchars($_gn) ?></span><?php endforeach; ?></div></td><?php endif; ?>
                     <?php if ($canManageMembers): ?>
-                    <td>
+                    <td class="mg-contact-col">
+                        <?php // Email over phone in one column (v1.53.2): side by side the grid was wider than the page. ?>
                         <?php if ($editPending): ?>
-                            <input type="email" class="mg-cell-input" data-field="contact_email" value="<?= htmlspecialchars($dispEmail) ?>" placeholder="name@example.com">
+                            <input type="email" class="mg-cell-input" data-field="contact_email" value="<?= htmlspecialchars($dispEmail) ?>" placeholder="Email" aria-label="Email for <?= htmlspecialchars($dispName, ENT_QUOTES | ENT_SUBSTITUTE) ?>">
+                            <input type="tel" class="mg-cell-input" data-field="contact_phone" value="<?= htmlspecialchars($dispPhone) ?>" placeholder="Phone" aria-label="Phone for <?= htmlspecialchars($dispName, ENT_QUOTES | ENT_SUBSTITUTE) ?>">
                         <?php else: ?>
-                            <div class="mg-cell-ro mg-own" title="From their account. They change it in Settings."><?= htmlspecialchars($dispEmail) ?></div>
-                        <?php endif; ?>
-                    </td>
-                    <td class="mg-phone-col">
-                        <?php if ($editPending): ?>
-                            <input type="tel" class="mg-cell-input" data-field="contact_phone" value="<?= htmlspecialchars($dispPhone) ?>" placeholder="Phone">
-                        <?php else: ?>
-                            <div class="mg-cell-ro mg-own" title="From their account. They change it in Settings."><?= htmlspecialchars($dispPhone) ?></div>
+                            <div class="mg-cell-ro mg-own" title="From their account. They change it in Settings."><?php if ($dispEmail !== ''): ?><span class="mg-line"><?= str_replace('@', '<wbr>@', htmlspecialchars($dispEmail)) ?></span><?php endif; ?><?php if ($dispPhone !== ''): ?><span class="mg-line"><?= htmlspecialchars($dispPhone) ?></span><?php endif; ?></div>
                         <?php endif; ?>
                     </td>
                     <?php endif; ?>
@@ -886,7 +887,8 @@ function ordinal($n) {
                             <span class="lg-role lg-role-<?= htmlspecialchars($m['role']) ?>"><?= htmlspecialchars($m['role']) ?></span>
                         <?php endif; ?>
                     </td>
-                    <td class="mg-joined-col"><?= htmlspecialchars($isPending ? ($m['invited_at'] ?? $m['joined_at']) : $m['joined_at']) ?></td>
+                    <?php $_when = (string)($isPending ? ($m['invited_at'] ?? $m['joined_at']) : $m['joined_at']); $_wt = $_when !== '' ? strtotime($_when . ' UTC') : false; ?>
+                    <td class="mg-joined-col"<?= $_wt ? ' title="' . ($isPending ? 'Invited ' : 'Joined ') . htmlspecialchars(date('M j, Y g:i a', $_wt)) . '"' : '' ?>><?php if ($isPending && $_wt): ?><span class="mg-line mg-when-label">Invited</span><?php endif; ?><?= $_wt ? htmlspecialchars(date('M j, Y', $_wt)) : '' ?></td>
                     <?php if ($canManageMembers): ?>
                     <td class="mg-act-col">
                         <?php if ($targetUid === $uid || $m['role'] === 'owner'): ?>
@@ -912,7 +914,7 @@ function ordinal($n) {
                 </tr>
             <?php endforeach; ?>
             <?php if (empty($members)):
-                $colCount = 5 + ($canManageMembers ? 3 : 0) + ($lgGroups ? 1 : 0); // status+name+known as+role+date + (email+phone+actions) + groups
+                $colCount = 5 + ($canManageMembers ? 2 : 0) + ($lgGroups ? 1 : 0); // status+name+known as+role+date + (email/phone+actions) + groups
             ?>
                 <tr><td colspan="<?= $colCount ?>" style="padding:1.5rem;text-align:center;color:var(--fg-64748b, #64748b)">No members yet.</td></tr>
             <?php endif; ?>
