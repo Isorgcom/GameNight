@@ -21,8 +21,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 
 $raw = file_get_contents('php://input', false, null, 0, 16384);
 
-// One line per distinct report per day. The Trusted Types report-only policy
-// (auth.php) fires on every innerHTML write of every page view; without this
+// One line per distinct report per day. A Trusted Types report-only policy
+// (off since v1.53.7, see auth.php) fires on every innerHTML write; without this
 // the log would repeat the same few hundred sinks all day. The seen-list is a
 // day-stamped file beside the database, capped so a flood of posts made up to
 // defeat the de-duplication cannot grow it without bound.

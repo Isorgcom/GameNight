@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.53.7] - 2026-12-18
+
+### Changed
+
+- **Browsers no longer send a Trusted Types report for every screen update.** Since v1.33.2 every page carried a report-only Trusted Types policy (`www/auth.php`): it blocked nothing and only told the site each time a page wrote HTML from a plain string. Its job was to list those places, and it has, so it is off. On live one timer screen redrawing every few seconds was sending about 10,000 of these reports a day, a quarter of all requests, which buried everything else in the container log. The main Content-Security-Policy is unchanged, so nothing is less protected. Enforcing Trusted Types, and converting the 140 places that write raw HTML first, is GitHub issue 183; the header is kept as a comment in `auth.php` for that work.
+
 ## [v1.53.6] - 2026-12-18
 
 ### Added
