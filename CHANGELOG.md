@@ -11,6 +11,10 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+### Added
+
+- **A league post can be sent to the members by email or text.** A post in a league only showed on the league page and in each member's feed, so an owner who wanted everyone to hear about it had to build a group in Messages, which leaves out anyone who has not joined yet. Publishing a post now has a box, "Also send it to the members" (off unless ticked), and a post already in the feed has a **Send to members** button; both ask first, saying how many people it reaches. Each member with an account gets the bell notice and the post by their usual email or text, and someone added to the league who has not joined gets it at the email or phone the host typed in, with a link that opens the post without signing in (the post gets its public link for that). A post goes out once, and afterwards shows "Sent to N members" with how it went: sent, waiting on the mail server, bell only, failed. Members can turn these off with the new **League news** switch in Settings (the bell notice stays). A send counts against the host's daily sending limits like a message to event guests; over the limit the post is still made and keeps its button. The sending is done in the background (`www/_league_post_notify.php`, run by `cron_drain.php` and the `cron.php` sweep) from the new `league_post_sends` table, with `posts.notified_at`, `notified_by` and `notified_count`. The API gains `notify` on `POST /api/v2/leagues/{id}/posts` and `POST /api/v2/leagues/{id}/posts/{pid}/send`, and the connector gains `send_league_post` and `notify` on `create_league_post`; all three need the Messages permission and a confirm code. Closes issue 174.
+
 ## [v1.52.1] - 2026-12-17
 
 ### Added

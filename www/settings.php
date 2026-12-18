@@ -222,7 +222,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // Per-category outbound notification toggles. Only known categories are
             // stored; a missing key means enabled, so the JSON stays minimal. The
             // in-app inbox always records everything regardless of these.
-            $cats = ['invites', 'reminders', 'changes', 'comments', 'status', 'messages', 'rsvp_replies', 'dms', 'tickets', 'rewards'];
+            $cats = ['invites', 'reminders', 'changes', 'comments', 'status', 'messages', 'rsvp_replies', 'dms', 'league_news', 'tickets', 'rewards'];
             $prefs = [];
             foreach ($cats as $c) {
                 if (empty($_POST['np_' . $c])) $prefs[$c] = 0; // store only the mutes
@@ -949,6 +949,7 @@ $site_name = get_setting('site_name', 'Game Night');
                 'messages'     => ['Host messages & polls', 'Notes and polls hosts send to attendees'],
                 'rsvp_replies' => ['RSVP replies (hosts)', 'When guests reply to events you manage'],
                 'dms'          => ['Direct messages', 'When another user sends you a private message'],
+                'league_news'  => ['League news', 'Posts a league\'s owner or manager sends to its members'],
                 'tickets'      => ['Support tickets', 'Replies on your support tickets (admins: new tickets)'],
                 'rewards'      => ['Rewards', 'Entry tickets and prizes you win at games'],
             ];

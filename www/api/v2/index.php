@@ -126,8 +126,10 @@ function v2_routes(): array {
             fn($a, $p, $q, $b) => gn_season_delete($db, $a, $p['id'], $p['sid'])],
         ['GET', '/leagues/{id}/posts', 'read', 'The league\'s posts, pinned first then newest. Query: limit (default 20, at most 50), offset.',
             fn($a, $p, $q, $b) => gn_league_posts($db, $a, $p['id'], $q)],
-        ['POST', '/leagues/{id}/posts', 'events', 'Owner or manager. Post to the league. Body: title, body (text or simple HTML). Nobody is notified.',
+        ['POST', '/leagues/{id}/posts', 'events', 'Owner or manager. Post to the league. Body: title, body (text or simple HTML), notify (optional, true: also send it to the members by email or text, once; needs the messages scope and a confirm code, asked for before anything is posted). Without notify nobody is told.',
             fn($a, $p, $q, $b) => v2_league_post($db, $a, $p['id'], $b)],
+        ['POST', '/leagues/{id}/posts/{pid}/send', 'messages', 'Owner or manager. Send a post already in the feed to the league\'s members by email or text (members with an account also get the bell notice; people who have not joined get the post\'s public link). Once per post. Two steps: confirm code. Counts against the sending limits.',
+            fn($a, $p, $q, $b) => gn_league_post_notify($db, $a, $p['id'], $p['pid'], $b)],
 
         ['GET', '/events', 'read', 'Same as /me/events.',
             fn($a, $p, $q) => gn_events_list($db, $a, $q)],

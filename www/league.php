@@ -467,6 +467,12 @@ function ordinal($n) {
         .lg-group-name { font-weight: 700; color: var(--fg-2563eb, #2563eb); white-space: nowrap; }
         .lg-group-count { font-size: .8rem; font-weight: 600; color: var(--fg-475569, #475569); white-space: nowrap; }
         .lg-group-names { flex: 1; min-width: 0; font-size: .8rem; color: var(--fg-64748b, #64748b); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .lp-notify { display: flex; gap: .55rem; align-items: flex-start; margin-top: .75rem; padding: .6rem .75rem; border-radius: 8px; cursor: pointer;
+                     background: var(--bg-f8fafc, #f8fafc); border: 1px solid var(--bd-e2e8f0, #e2e8f0); font-size: .85rem; color: var(--fg-1e293b, #1e293b); }
+        .lp-notify input { margin-top: .2rem; width: 1rem; height: 1rem; flex: none; }
+        .lp-notify-hint { display: block; font-size: .76rem; color: var(--fg-64748b, #64748b); margin-top: .15rem; }
+        .lp-sent { font-size: .7rem; font-weight: 600; color: var(--fg-1e40af, #1e40af); background: var(--bg-eff6ff, #eff6ff); border: 1px solid var(--bd-bfdbfe, #bfdbfe); border-radius: 999px; padding: .1rem .55rem; }
+        .lp-sent.has-failed { color: var(--fg-92400e, #92400e); background: var(--bg-fffbeb, #fffbeb); border-color: var(--bd-fde68a, #fde68a); }
         .lg-chip { display: inline-block; font-size: .72rem; font-weight: 600; padding: .1rem .5rem; margin: .08rem .2rem .08rem 0; border-radius: 999px;
                    background: var(--bg-eff6ff, #eff6ff); color: var(--fg-1e40af, #1e40af); border: 1px solid var(--bd-bfdbfe, #bfdbfe); white-space: nowrap; }
         .mg-groups-col { min-width: 110px; }
@@ -1273,12 +1279,30 @@ function ordinal($n) {
     <?php elseif ($tab === 'posts'): ?>
         <?php
         // Load league posts for this tab (excluding rules-flagged, excluding hidden — admins included).
-        $lpStmt = $db->prepare("SELECT p.id, p.title, p.content, p.created_at, p.pinned, p.league_id, p.author_id, p.share_token, u.username AS author_name
+        $lpStmt = $db->prepare("SELECT p.id, p.title, p.content, p.created_at, p.pinned, p.league_id, p.author_id, p.share_token, p.notified_at, p.notified_count, u.username AS author_name
                                 FROM posts p LEFT JOIN users u ON u.id = p.author_id
                                 WHERE p.league_id = ? AND p.is_rules_post = 0 AND p.hidden = 0
                                 ORDER BY p.pinned DESC, p.created_at DESC");
         $lpStmt->execute([$league_id]);
         $leaguePosts = $lpStmt->fetchAll();
+
+        // Sending a post to the members (issue 174): who it would reach, and
+        // how each post already sent went (league_post_sends.result).
+        $lpNotifyOn = $canPost && get_setting('notifications_enabled', '0') === '1';
+        $lpAudN = 0; $lpAudPending = 0;
+        if ($lpNotifyOn) {
+            require_once __DIR__ . '/svc/leagues.php';
+            $__aud = gn_league_post_audience($db, $league_id, $uid);
+            $lpAudN = count($__aud['rows']); $lpAudPending = (int)$__aud['pending'];
+        }
+        $lpTally = [];
+        if ($canPost) {
+            $__t = $db->prepare("SELECT s.post_id, COALESCE(s.result, CASE WHEN s.attempted_at IS NULL THEN 'waiting' ELSE 'sending' END) AS r, COUNT(*) AS n
+                                 FROM league_post_sends s JOIN posts p ON p.id = s.post_id WHERE p.league_id = ? GROUP BY s.post_id, r");
+            $__t->execute([$league_id]);
+            foreach ($__t->fetchAll() as $__r) $lpTally[(int)$__r['post_id']][$__r['r']] = (int)$__r['n'];
+        }
+        $lpPeople = fn(int $n) => $n . ' ' . ($n === 1 ? 'member' : 'members');
 
         $editPostId = (int)($_GET['edit'] ?? 0);
         $editPost   = null;
@@ -1334,6 +1358,13 @@ function ordinal($n) {
                        style="width:100%;padding:.5rem;border:1.5px solid var(--bd-cbd5e1, #cbd5e1);border-radius:6px;margin-bottom:.75rem;font:inherit">
                 <label style="display:block;font-size:.8rem;font-weight:600;margin-bottom:.25rem">Content</label>
                 <textarea id="lp-editor" name="content"><?= htmlspecialchars($editPost['content'] ?? '') ?></textarea>
+                <?php if (!$editPost && $lpNotifyOn && $lpAudN > 0): ?>
+                <label class="lp-notify">
+                    <input type="checkbox" name="notify" value="1" id="lpNotify" data-count="<?= $lpAudN ?>">
+                    <span><strong>Also send it to the members</strong> by email or text (<?= $lpPeople($lpAudN) ?>)
+                        <span class="lp-notify-hint">Each member gets it the way they usually hear from the site<?= $lpAudPending > 0 ? ', and those who have not joined yet get a link to read it without signing in' : '' ?>. A post can be sent only once.</span></span>
+                </label>
+                <?php endif; ?>
                 <div style="display:flex;gap:.5rem;margin-top:.75rem">
                     <button type="submit" class="lg-btn lg-btn-primary"><?= $editPost ? 'Save changes' : 'Publish' ?></button>
                     <?php if ($editPost): ?>
@@ -1386,6 +1417,24 @@ function ordinal($n) {
                 const titleInput = document.querySelector('#leaguePostForm input[name="title"]');
                 if (titleInput) titleInput.focus();
             }
+            // Publishing with "Also send it to the members" ticked asks first.
+            (function () {
+                var f = document.getElementById('leaguePostForm');
+                if (!f) return;
+                var asked = false;
+                f.addEventListener('submit', async function (e) {
+                    var box = document.getElementById('lpNotify');
+                    if (asked || !box || !box.checked) return;
+                    e.preventDefault();
+                    var n = parseInt(box.dataset.count, 10) || 0;
+                    var t = (f.querySelector('input[name="title"]').value || '').trim();
+                    var safe = t.replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
+                    if (!(await pkConfirm('Send <strong>' + safe + '</strong> to ' + n + (n === 1 ? ' member' : ' members') + ' by email or text? A post can be sent only once.',
+                            { title: 'Send to members', okLabel: 'Post and send' }))) return;
+                    asked = true;
+                    if (f.requestSubmit) f.requestSubmit(); else f.submit();
+                });
+            })();
             function closeNewPostForm() {
                 const toggle = document.getElementById('newPostToggleCard');
                 const form   = document.getElementById('newPostFormCard');
@@ -1419,6 +1468,21 @@ function ordinal($n) {
                 <?php endif; ?>
                 <span>&#128197; <?= htmlspecialchars((new DateTime($lp['created_at'], new DateTimeZone('UTC')))->setTimezone(new DateTimeZone(display_timezone()))->format('F j, Y')) ?></span>
                 <?php if (!empty($lp['author_name'])): ?><span>by <?= htmlspecialchars($lp['author_name']) ?><?= $knownTag($lp['author_id'] ?? 0) ?></span><?php endif; ?>
+                <?php if ($canPost && !empty($lp['notified_at'])):
+                    $__tl = $lpTally[(int)$lp['id']] ?? [];
+                    $__left = ($__tl['waiting'] ?? 0) + ($__tl['sending'] ?? 0);
+                    $__bits = [];
+                    if (!empty($__tl['sent']))    $__bits[] = $__tl['sent'] . ' sent';
+                    if (!empty($__tl['queued']))  $__bits[] = $__tl['queued'] . ' waiting on the mail server';
+                    if (!empty($__tl['muted']))   $__bits[] = $__tl['muted'] . ' turned League news off (bell only)';
+                    if (!empty($__tl['bell']))    $__bits[] = $__tl['bell'] . ' with no email or text set (bell only)';
+                    if ($__left)                  $__bits[] = $__left . ' still sending';
+                    if (!empty($__tl['failed']))  $__bits[] = $__tl['failed'] . ' failed';
+                    if (!empty($__tl['skipped'])) $__bits[] = $__tl['skipped'] . ' could not be reached';
+                    if (!empty($__tl['dropped'])) $__bits[] = $__tl['dropped'] . ' left the league first';
+                    $__when = (new DateTime($lp['notified_at'], new DateTimeZone('UTC')))->setTimezone(new DateTimeZone(display_timezone()))->format('M j, g:i a'); ?>
+                <span class="lp-sent<?= !empty($__tl['failed']) ? ' has-failed' : '' ?>">&#9993; Sent to <?= $lpPeople((int)$lp['notified_count']) ?> &middot; <?= htmlspecialchars($__when) ?><?= $__bits ? ' (' . htmlspecialchars(implode(', ', $__bits)) . ')' : '' ?></span>
+                <?php endif; ?>
                 <?php if ($lp_can_edit): ?>
                 <?php $__pbtn = 'font-size:.72rem;padding:.25rem .7rem;min-width:72px;text-align:center;line-height:1.2;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center'; ?>
                 <div style="margin-left:auto;display:flex;gap:.4rem;align-items:center;flex-wrap:wrap">
@@ -1430,6 +1494,17 @@ function ordinal($n) {
                         <input type="hidden" name="redirect" value="/league.php?id=<?= $league_id ?>&tab=posts">
                         <button type="submit" class="lg-btn lg-btn-ghost" style="<?= $__pbtn ?>;color:var(--fg-ef4444, #ef4444)">Delete</button>
                     </form>
+                    <?php if ($lpNotifyOn && empty($lp['notified_at']) && $lpAudN > 0): ?>
+                    <form method="post" action="/league_posts_dl.php" style="margin:0"
+                          data-confirm="<?= htmlspecialchars('Send "' . $lp['title'] . '" to ' . $lpPeople($lpAudN) . ' by email or text?' . ($lpAudPending > 0 ? ' Those who have not joined yet get a link to read it without signing in, so the post gets a public link.' : '') . ' A post can be sent only once.', ENT_QUOTES | ENT_SUBSTITUTE) ?>"
+                          data-confirm-ok="Send">
+                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
+                        <input type="hidden" name="action" value="notify">
+                        <input type="hidden" name="post_id" value="<?= (int)$lp['id'] ?>">
+                        <input type="hidden" name="redirect" value="/league.php?id=<?= $league_id ?>&tab=posts#post-<?= (int)$lp['id'] ?>">
+                        <button type="submit" class="lg-btn lg-btn-ghost" style="<?= $__pbtn ?>;color:var(--fg-1d4ed8, #1d4ed8)">&#9993; Send to members</button>
+                    </form>
+                    <?php endif; ?>
                     <?php if ($canPost): ?>
                     <form method="post" action="/league_posts_dl.php" style="margin:0"
                           data-confirm="<?= htmlspecialchars($rulesPost ? 'This will replace the current league rules post. Continue?' : 'Mark this post as the league rules? It will be moved out of the main feed and accessible via the League Rules button.', ENT_QUOTES | ENT_SUBSTITUTE) ?>">
