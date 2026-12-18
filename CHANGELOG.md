@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.53.2] - 2026-12-18
+
+### Fixed
+
+- **A league's Members list fits the page again instead of scrolling sideways.** For an owner or manager the grid was about 1,230 pixels wide inside a 926-pixel card at every window size, so phone numbers and the role picker were cut off and the last columns needed a sideways scroll. Email and phone now share one column, one above the other; Joined shows the date only (the time and whether it was the invitation or the join are on hover, and pending rows say "Invited"); an email breaks after the @ rather than mid-word; and the grid's cells may wrap, which `style.css` turns off for every table at 1024 pixels and under. On a phone the grid still scrolls sideways. `www/league.php`.
+
 ## [v1.53.1] - 2026-12-18
 
 ### Fixed
