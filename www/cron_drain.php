@@ -58,6 +58,17 @@ try {
     error_log('cron_drain dm alert drain failed: ' . $e->getMessage());
 }
 
+// League posts sent to the members (_league_post_notify.php): a big league
+// is sent in one run here, up to 500 people; the 5-minute sweep picks up the rest.
+$league_posts = 0;
+try {
+    require_once __DIR__ . '/sms.php';
+    require_once __DIR__ . '/_league_post_notify.php';
+    $league_posts = league_post_drain($db, 500);
+} catch (Throwable $e) {
+    error_log('cron_drain league post drain failed: ' . $e->getMessage());
+}
+
 // Pick up unsent rows that are either unscheduled or due.
 $pending = $db->prepare(
     "SELECT id, event_id, username, user_id, notify_type, occurrence_date, payload
@@ -107,4 +118,4 @@ foreach ($rows as $qrow) {
     }
 }
 
-echo "Drain: $sent sent, $failed failed" . ($dm_alerts > 0 ? ", $dm_alerts chat alert(s)" : '') . ".\n";
+echo "Drain: $sent sent, $failed failed" . ($dm_alerts > 0 ? ", $dm_alerts chat alert(s)" : '') . ($league_posts > 0 ? ", $league_posts league post(s)" : '') . ".\n";

@@ -14,12 +14,15 @@
  *   share_enable  — owner/manager/admin: mint share_token if absent (idempotent)
  *   share_disable — owner/manager/admin: clear share_token (kills public link)
  *   share_regen   — owner/manager/admin: rotate share_token (invalidates old link)
+ *   notify        : owner/manager/admin: send a post to the members by email or text, once
+ *                   (create takes notify=1 to do the same as it posts)
  */
 
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/_posts.php';
 require_once __DIR__ . '/sms.php'; // shorten_url()
+require_once __DIR__ . '/svc/leagues.php'; // gn_league_post_notify()
 
 $current = require_login();
 $db      = get_db();
@@ -68,6 +71,19 @@ function pok(array $extra = []): void {
     exit;
 }
 
+/** The flash after sending a post to the members (redirect mode only). */
+function lp_notify_flash(array $n, bool $posted): void {
+    global $__is_json;
+    if ($__is_json) return;
+    if (empty($n['ok'])) {
+        $_SESSION['flash'] = ['type' => 'error', 'msg' => ($posted ? 'Posted, but the members were not told: ' : '') . (string)$n['message']];
+        return;
+    }
+    $c = (int)$n['sent_to'];
+    $_SESSION['flash'] = ['type' => 'success', 'msg' => ($posted ? 'Posted. ' : '') . 'Sending it to ' . $c . ' member' . ($c === 1 ? '' : 's') . ' by email or text.'
+        . ((int)$n['unreachable'] > 0 ? ' ' . (int)$n['unreachable'] . ' not joined yet ' . ((int)$n['unreachable'] === 1 ? 'has' : 'have') . ' no way to be reached.' : '')];
+}
+
 /** Load a post row or fail. */
 function load_post(PDO $db, int $post_id): array {
     $stmt = $db->prepare('SELECT * FROM posts WHERE id = ?');
@@ -94,7 +110,27 @@ switch ($action) {
            ->execute([$title, $clean, $league_id, $uid]);
         $pid = (int)$db->lastInsertId();
         db_log_activity($uid, "created league post id=$pid league=$league_id");
+        // "Tell members by email or text" ticked (issue 174): the post is
+        // made either way; a refusal (a sending limit, nobody to tell) says
+        // so, and the post keeps its Send to members button.
+        if (!empty($_POST['notify'])) {
+            $n = gn_league_post_notify($db, gn_web_actor($current), $league_id, $pid);
+            lp_notify_flash($n, true);
+            pok(['post_id' => $pid, 'notify' => $n]);
+        }
         pok(['post_id' => $pid]);
+    }
+
+    case 'notify': {
+        $post_id = (int)($_POST['post_id'] ?? 0);
+        if ($post_id <= 0) pfail('post_id required');
+        $p = load_post($db, $post_id);
+        $league_id = (int)($p['league_id'] ?? 0);
+        if ($league_id === 0) pfail('Not a league post', 400);
+        $n = gn_league_post_notify($db, gn_web_actor($current), $league_id, $post_id);
+        if (empty($n['ok'])) pfail((string)$n['message'], (int)($n['http'] ?? 400));
+        lp_notify_flash($n, false);
+        pok($n);
     }
 
     case 'update': {

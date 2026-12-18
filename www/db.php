@@ -1978,6 +1978,33 @@ JSON;
     // provider refused it). Shown on the pending row.
     try { $pdo->exec("ALTER TABLE league_members ADD COLUMN last_resent_via TEXT"); } catch (Exception $e) {}
 
+    // Telling a league's members about a post (v1.53.0, issue 174). A post is
+    // sent at most once: notified_at (UTC) is set when the owner or a manager
+    // sends it, with who sent it and to how many. Each person it goes to is a
+    // row in league_post_sends, sent in the background by league_post_drain()
+    // (_league_post_notify.php): result is sent | muted (an account that
+    // turned League news off: bell only) | bell (an account with no email or
+    // text to send to: bell only) | queued (the mail server was down; the
+    // email waits in email_retry_queue) | skipped (no way to reach a person
+    // without an account) | failed | dropped (the post or the person was gone
+    // by the time it was their turn).
+    try { $pdo->exec("ALTER TABLE posts ADD COLUMN notified_at DATETIME"); } catch (Exception $e) {}
+    try { $pdo->exec("ALTER TABLE posts ADD COLUMN notified_by INTEGER"); } catch (Exception $e) {}
+    try { $pdo->exec("ALTER TABLE posts ADD COLUMN notified_count INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE TABLE IF NOT EXISTS league_post_sends (
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        post_id          INTEGER NOT NULL,
+        league_member_id INTEGER NOT NULL,
+        user_id          INTEGER,
+        host_send_id     INTEGER,
+        created_at       DATETIME DEFAULT CURRENT_TIMESTAMP,
+        attempted_at     DATETIME,
+        result           TEXT,
+        FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+    )"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE UNIQUE INDEX IF NOT EXISTS uq_league_post_sends ON league_post_sends(post_id, league_member_id)"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_league_post_sends_due ON league_post_sends(attempted_at) WHERE attempted_at IS NULL"); } catch (Exception $e) {}
+
     // (Re-)create indexes. The prior non-unique user/league indexes are fine.
     try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_league_members_user   ON league_members(user_id)"); } catch (Exception $e) {}
     try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_league_members_league ON league_members(league_id)"); } catch (Exception $e) {}

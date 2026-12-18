@@ -431,12 +431,21 @@ function gn_mcp_tools(): array {
             'args' => ['league_id' => mcp_i('The league\'s id.'), 'season_id' => mcp_i('From get_league.')],
             'run' => fn($db, $a, $x) => gn_season_delete($db, $a, (int)$x['league_id'], (int)$x['season_id'])],
         'create_league_post' => ['title' => 'Post to a league', 'scope' => 'events', 'hints' => $wr, 'required' => ['league_id', 'title', 'body'],
-            'description' => 'League owner or manager. Put a post in the league\'s feed. Nobody is notified; members see it when they look.',
-            'args' => ['league_id' => mcp_i('The league\'s id.'), 'title' => mcp_s('Headline.'), 'body' => mcp_s('The post, as plain text. Line breaks are kept.')],
+            'description' => 'League owner or manager. Put a post in the league\'s feed. Without notify nobody is told; members see it when they look. With notify true it also SENDS the post by email or text to every member (once), which needs the Messages permission and two steps: the first call posts nothing and returns who it would reach and a one-time confirm code; tell the person, and only if they agree call again with the same title, body and notify, and confirm set to that code.',
+            'args' => ['league_id' => mcp_i('The league\'s id.'), 'title' => mcp_s('Headline.'), 'body' => mcp_s('The post, as plain text. Line breaks are kept.'),
+                       'notify' => mcp_b('Also send it to the league\'s members by email or text. Leave out to post quietly.'),
+                       'confirm' => mcp_s('With notify: the one-time code from the first call\'s answer (cfm_...), sent only after the user has agreed.')],
             'run' => function ($db, $a, $x) {
                 $b = is_string($x['body'] ?? null) ? nl2br(htmlspecialchars($x['body'], ENT_QUOTES | ENT_SUBSTITUTE)) : '';
-                return gn_league_post_create($db, $a, (int)$x['league_id'], ['title' => $x['title'] ?? '', 'body' => $b]);
+                $body = ['title' => $x['title'] ?? '', 'body' => $b];
+                if (!empty($x['notify'])) $body += ['notify' => true, 'confirm' => $x['confirm'] ?? null];
+                return gn_league_post_create($db, $a, (int)$x['league_id'], $body);
             }],
+        'send_league_post' => ['title' => 'Send a league post to the members', 'scope' => 'messages', 'hints' => $wr + ['openWorldHint' => true], 'required' => ['league_id', 'post_id'],
+            'description' => 'League owner or manager. SENDS a post already in the league\'s feed (list_league_posts) to every member by email or text, once per post: members with an account by their own preference (plus the bell), people added who have not joined by the details on file with a link to read it without signing in (the post gets a public link). Two steps: the first call sends nothing and returns how many it would reach and a one-time confirm code; tell the person, and only if they agree call again with confirm set to that code.',
+            'args' => ['league_id' => mcp_i('The league\'s id.'), 'post_id' => mcp_i('The post\'s id, from list_league_posts.'),
+                       'confirm' => mcp_s('The one-time code from the first call\'s answer (cfm_...), sent only after the user has agreed to what that answer described.')],
+            'run' => fn($db, $a, $x) => gn_league_post_notify($db, $a, (int)$x['league_id'], (int)$x['post_id'], ['confirm' => $x['confirm'] ?? null])],
         'decide_join_request' => ['title' => 'Answer a request to join', 'scope' => 'events', 'hints' => $wr, 'required' => ['league_id', 'request_id', 'decision'],
             'description' => 'League owner or manager. Let someone into the league or decline. They are told either way, so it needs the Messages permission.',
             'args' => ['league_id' => mcp_i('The league\'s id.'), 'request_id' => mcp_i('From list_join_requests.'), 'decision' => mcp_e(['approve', 'deny'], 'approve or deny.')],

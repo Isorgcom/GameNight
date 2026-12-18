@@ -669,6 +669,7 @@ function _notify_category(string $type): string {
         'ticket_reply', 'ticket_admin'                               => 'tickets',
         'security_alert'                                             => 'security',
         'reward_ticket'                                              => 'rewards',
+        'league_post'                                                => 'league_news',
         default                                                      => 'other',
     };
 }

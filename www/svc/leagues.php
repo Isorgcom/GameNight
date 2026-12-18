@@ -617,7 +617,7 @@ function gn_league_posts(PDO $db, array $actor, int $league_id, array $args = []
     $l = gn_league_guard($db, $actor, $league_id);
     if (isset($l['ok'])) return $l;
     $limit = max(1, min(50, (int)($args['limit'] ?? 20))); $offset = max(0, (int)($args['offset'] ?? 0));
-    $st = $db->prepare("SELECT p.id, p.title, p.content, p.pinned, p.created_at, u.username AS author
+    $st = $db->prepare("SELECT p.id, p.title, p.content, p.pinned, p.created_at, p.notified_at, p.notified_count, u.username AS author
                         FROM posts p LEFT JOIN users u ON u.id = p.author_id
                         WHERE p.league_id = ? AND p.hidden = 0 AND p.is_rules_post = 0 AND p.created_at <= CURRENT_TIMESTAMP
                         ORDER BY p.pinned DESC, p.created_at DESC, p.id DESC LIMIT $limit OFFSET $offset");
@@ -630,26 +630,139 @@ function gn_post_shape(array $p): array {
     return ['id' => (int)$p['id'], 'title' => (string)$p['title'],
             'text' => trim(html_entity_decode(strip_tags(preg_replace(['#<br\s*/?>\r?\n?#i', '#</(p|div|li|h[1-6])>\s*#i'], "\n", (string)$p['content'])), ENT_QUOTES | ENT_HTML5)),
             'html' => (string)$p['content'], 'pinned' => (int)($p['pinned'] ?? 0) === 1,
-            'author' => $p['author'] ?? null, 'posted_at' => gn_iso($p['created_at'] ?? null)];
+            'author' => $p['author'] ?? null, 'posted_at' => gn_iso($p['created_at'] ?? null),
+            'sent_to_members' => empty($p['notified_at']) ? null : ['at' => gn_iso($p['notified_at']), 'count' => (int)($p['notified_count'] ?? 0)]];
 }
 
-/** Post to a league (owner or manager). $body: title, body (text or simple HTML). Nobody is notified; it appears in the league's feed. */
+/**
+ * Post to a league (owner or manager). $body: title, body (text or simple
+ * HTML), notify (optional, true: also send it to the members by email or text,
+ * gn_league_post_notify(); needs the messages scope, and from the API or a
+ * connected app a confirm code, asked for before anything is posted). Without
+ * notify nobody is told; it appears in the league's feed.
+ */
 function gn_league_post_create(PDO $db, array $actor, int $league_id, array $body): array {
     $l = gn_league_guard($db, $actor, $league_id);
     if (isset($l['ok'])) return $l;
     if (!user_can_author_league_post($db, $league_id, (int)$actor['id'], (bool)$actor['is_admin'])) {
         return gn_err('not_league_manager', 'Only the league\'s owner or a manager can post.', 403);
     }
-    $bad = array_diff(array_keys($body), ['title', 'body']);
+    $bad = array_diff(array_keys($body), ['title', 'body', 'notify', 'confirm']);
     if ($bad) return gn_err('unknown_field', 'Unknown field: ' . implode(', ', $bad) . '.', 400);
     $title = trim((string)($body['title'] ?? '')); $raw = (string)($body['body'] ?? '');
     if ($title === '' || mb_strlen($title) > 200) return gn_err('bad_field', 'A title of up to 200 characters is required.', 400);
     $clean = sanitize_html($raw);
     if (trim(strip_tags($clean)) === '') return gn_err('bad_field', 'A post needs some text.', 400);
+    $notify = !empty($body['notify']) && $body['notify'] !== 'false' && $body['notify'] !== '0';
+    if ($notify) {
+        // Everything that could stop the send is checked before the post is
+        // made, so a refusal leaves nothing half done.
+        $aud = gn_league_post_audience($db, $league_id, (int)$actor['id']);
+        if ($e = gn_league_post_notify_check($db, $actor, $aud)) return $e;
+        if ($e = gn_confirm($db, $actor, 'notify_league_post', 'league:' . $league_id . ':new:' . hash('sha256', $title . "\0" . $clean), $body['confirm'] ?? null,
+                gn_league_post_notify_preview($title, (string)$l['name'], $aud))) return $e;
+    }
     $db->prepare('INSERT INTO posts (title, content, league_id, author_id, pinned, hidden, is_rules_post, created_at) VALUES (?, ?, ?, ?, 0, 0, 0, CURRENT_TIMESTAMP)')
        ->execute([$title, $clean, $league_id, (int)$actor['id']]);
     $pid = (int)$db->lastInsertId();
     db_log_activity((int)$actor['id'], "created league post id=$pid league=$league_id");
-    return gn_ok(['league_id' => $league_id, 'post_id' => $pid, 'title' => $title,
-                  'url' => rtrim(get_site_url(), '/') . '/league.php?id=' . $league_id . '&tab=posts']);
+    $out = ['league_id' => $league_id, 'post_id' => $pid, 'title' => $title,
+            'url' => rtrim(get_site_url(), '/') . '/league.php?id=' . $league_id . '&tab=posts'];
+    if ($notify) {
+        $n = gn_league_post_notify($db, $actor, $league_id, $pid, [], true);
+        if (!empty($n['ok'])) $out['notified'] = ['sent_to' => $n['sent_to'], 'accounts' => $n['accounts'], 'pending' => $n['pending'], 'unreachable' => $n['unreachable']];
+        else $out['notify_error'] = (string)($n['message'] ?? 'The members were not told.');
+    }
+    return gn_ok($out);
+}
+
+/**
+ * Who a post sent to a league's members reaches (issue 174): every member
+ * with an account but the person sending it, and every pending contact
+ * (added, not joined yet) the site has a way to reach, by
+ * gn_league_invite_route()'s rules (a number that replied STOP and no email,
+ * or no email or phone, cannot be reached). Rows: member_id, user_id.
+ */
+function gn_league_post_audience(PDO $db, int $league_id, int $sender_id): array {
+    $st = $db->prepare('SELECT * FROM league_members WHERE league_id = ? ORDER BY id');
+    $st->execute([$league_id]);
+    $rows = []; $accounts = 0; $pending = 0; $unreachable = 0;
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        if ($r['user_id'] !== null) {
+            if ((int)$r['user_id'] === $sender_id) continue;
+            $rows[] = ['member_id' => (int)$r['id'], 'user_id' => (int)$r['user_id']];
+            $accounts++;
+            continue;
+        }
+        $route = gn_league_invite_route($db, $r);
+        if ($route['channel'] === null) { $unreachable++; continue; }
+        $rows[] = ['member_id' => (int)$r['id'], 'user_id' => null];
+        $pending++;
+    }
+    return ['rows' => $rows, 'accounts' => $accounts, 'pending' => $pending, 'unreachable' => $unreachable];
+}
+
+/** What sending a post would do, in words (the confirm code's preview). */
+function gn_league_post_notify_preview(string $title, string $league, array $aud): string {
+    $n = count($aud['rows']);
+    return 'This sends "' . $title . '" to ' . $n . ' member' . ($n === 1 ? '' : 's') . ' of ' . $league . ' by email or text, at once'
+        . ($aud['pending'] > 0 ? ', including ' . $aud['pending'] . ' who ' . ($aud['pending'] === 1 ? 'has' : 'have') . ' not joined yet (they get a link that opens the post without signing in, so the post gets a public link)' : '')
+        . '. It can be sent only once.';
+}
+
+/** A failure when a post cannot be sent to this audience now, else null: the messages scope, the site's switch, nobody to tell, the host's sending limits. */
+function gn_league_post_notify_check(PDO $db, array $actor, array $aud): ?array {
+    require_once __DIR__ . '/messages.php';
+    if ($e = gn_needs_messages($actor, 'Telling the members about a post')) return $e;
+    if ($e = gn_notifications_off()) return $e;
+    if (!$aud['rows']) return gn_err('nobody_to_tell', 'There is nobody in this league to tell yet.', 409);
+    return gn_host_message_limit($db, 0, (int)$actor['id'], count($aud['rows']));
+}
+
+/**
+ * Send a league post to the members by email or text (owner or manager),
+ * once (issue 174). Each person is queued in league_post_sends and sent in
+ * the background (league_post_drain()); a member with an account also gets
+ * the bell notice, and one who turned League news off gets only that. A
+ * pending contact gets the post's public link, made here if it has none.
+ * Counts as one send against the host's limits. $confirmed: the caller has
+ * already had the confirm code (gn_league_post_create()).
+ */
+function gn_league_post_notify(PDO $db, array $actor, int $league_id, int $post_id, array $args = [], bool $confirmed = false): array {
+    $l = gn_league_guard($db, $actor, $league_id, ['owner', 'manager']);
+    if (isset($l['ok'])) return $l;
+    $ps = $db->prepare('SELECT id, title, hidden, is_rules_post, notified_at, share_token FROM posts WHERE id = ? AND league_id = ?');
+    $ps->execute([$post_id, $league_id]);
+    $post = db_one($ps, PDO::FETCH_ASSOC);
+    if (!$post) return gn_err('post_not_found', 'No such post in this league.', 404);
+    if ((int)$post['is_rules_post'] === 1) return gn_err('rules_post', 'The league rules are not sent out as a post.', 409);
+    if ((int)$post['hidden'] === 1) return gn_err('post_hidden', 'This post is hidden. Show it again before sending it to the members.', 409);
+    if (!empty($post['notified_at'])) return gn_err('already_sent', 'This post has already been sent to the members.', 409);
+    $aud = gn_league_post_audience($db, $league_id, (int)$actor['id']);
+    if ($e = gn_league_post_notify_check($db, $actor, $aud)) return $e;
+    if (!$confirmed && ($e = gn_confirm($db, $actor, 'notify_league_post', 'post:' . $post_id, $args['confirm'] ?? null,
+            gn_league_post_notify_preview((string)$post['title'], (string)$l['name'], $aud)))) return $e;
+
+    $n = count($aud['rows']);
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $u = $db->prepare('UPDATE posts SET notified_at = CURRENT_TIMESTAMP, notified_by = ?, notified_count = ? WHERE id = ? AND notified_at IS NULL');
+        $u->execute([(int)$actor['id'], $n, $post_id]);
+        if ($u->rowCount() !== 1) { $db->rollBack(); return gn_err('already_sent', 'This post has already been sent to the members.', 409); }
+        if ($aud['pending'] > 0 && empty($post['share_token'])) {
+            $db->prepare('UPDATE posts SET share_token = ? WHERE id = ?')->execute([bin2hex(random_bytes(16)), $post_id]);
+        }
+        $db->prepare('INSERT INTO host_sends (event_id, user_id, kind, recipients) VALUES (0, ?, ?, ?)')->execute([(int)$actor['id'], 'league_post', $n]);
+        $hs = (int)$db->lastInsertId();
+        $ins = $db->prepare('INSERT OR IGNORE INTO league_post_sends (post_id, league_member_id, user_id, host_send_id) VALUES (?, ?, ?, ?)');
+        foreach ($aud['rows'] as $r) $ins->execute([$post_id, $r['member_id'], $r['user_id'], $hs]);
+        $db->commit();
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+    db_log_activity((int)$actor['id'], "sent league post id=$post_id to $n member(s) (league id=$league_id)");
+    drain_queue_async();
+    return gn_ok(['league_id' => $league_id, 'post_id' => $post_id, 'sent_to' => $n,
+                  'accounts' => $aud['accounts'], 'pending' => $aud['pending'], 'unreachable' => $aud['unreachable']]);
 }

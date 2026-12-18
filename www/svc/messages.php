@@ -166,7 +166,9 @@ function gn_host_message_sender_cap(): int {
 function gn_host_message_limit(PDO $db, int $event_id, int $sender_id = 0, int $recipients = 0): ?array {
     $lim = gn_host_limits($sender_id);
     $cap = $lim['per_event'];
-    if ($cap > 0) {
+    // $event_id 0: a send that belongs to no event (a league post sent to the
+    // members, v1.53.0), held to the sender's and the delivery limits only.
+    if ($cap > 0 && $event_id > 0) {
         $c = $db->prepare("SELECT COUNT(*) FROM host_sends WHERE event_id = ? AND kind <> 'poll_resend' AND created_at > datetime('now', '-1 day')");
         $c->execute([$event_id]);
         if ((int)db_val($c) >= $cap) {
@@ -205,6 +207,7 @@ function gn_host_delivery_limit(PDO $db, int $sender_id, int $recipients = 0): ?
 
 /**
  * Count one send against the caps. $kind: message | poll | sms_msg | sms_remind,
+ * league_post (event_id 0: a league post sent to the members),
  * or poll_resend (a poll sent on to people who answered since: counted toward
  * the delivery limit only, not as a send). $recipients: guests it went to.
  */

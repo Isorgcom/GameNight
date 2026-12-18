@@ -171,6 +171,21 @@ if ($notifications_on && !$drain_paused) {
     }
 }
 
+// ── 2d2. League posts sent to the members ────────────────────────────────────
+// gn_league_post_notify() queues one row per person and starts the background
+// drain; this sends whatever that drain did not reach (league_post_drain() in
+// _league_post_notify.php claims each row, so the two never both send it).
+if ($notifications_on && !$drain_paused) {
+    try {
+        require_once __DIR__ . '/sms.php';
+        require_once __DIR__ . '/_league_post_notify.php';
+        $lp_sent = league_post_drain($db, 300);
+        if ($lp_sent > 0) echo "League posts: $lp_sent member(s) sent a post.\n";
+    } catch (\Throwable $e) {
+        error_log('cron league post drain failed: ' . $e->getMessage());
+    }
+}
+
 // ── 2e. Guests who replied STOP, and whose hosts were not told ───────────────
 // A host is told by the request that learns of the stop, once it has finished
 // its own work (sms_optout_flush() in _sms_optout.php). This catches a request
