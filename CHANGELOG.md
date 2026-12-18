@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.53.1] - 2026-12-18
+
 ### Fixed
 
 - **Someone a host added by hand who also joined by the league's link is no longer listed twice.** The host's row for them (a pending contact, or an invitation to their account) stayed beside the membership the link made, because the step that ties the two together was refused once they were already a member, silently when they verified their email or phone and with an error page when they opened the invitation afterwards. Live had four such pairs in two leagues. Now a hand-added row whose email or phone the account has proven, or an invitation addressed to the account, is folded into the membership whenever they join (by link, by request, by invitation, through an event) or verify: the row goes, the name the host typed becomes the name the league knows them by, and its group places move across. A detail the person never verified is not taken as proof; those rows are shown to the host instead (below). `league_fold_pending_into()`, `league_link_pending()` and `league_fold_pending()` in `www/db.php`; `claim_verified_contact()` in `www/auth.php` now links one row at a time. Closes issue 153.
