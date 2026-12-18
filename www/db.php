@@ -1977,6 +1977,9 @@ JSON;
     // How that reminder went: email | text | both | whatsapp, or failed (the
     // provider refused it). Shown on the pending row.
     try { $pdo->exec("ALTER TABLE league_members ADD COLUMN last_resent_via TEXT"); } catch (Exception $e) {}
+    // Tell the owner (and whoever added them) when someone joins (v1.53.4,
+    // issue 164). On by default; the switch is on the league's Settings tab.
+    try { $pdo->exec("ALTER TABLE leagues ADD COLUMN notify_joins INTEGER NOT NULL DEFAULT 1"); } catch (Exception $e) {}
 
     // Telling a league's members about a post (v1.53.0, issue 174). A post is
     // sent at most once: notified_at (UTC) is set when the owner or a manager
@@ -5205,10 +5208,12 @@ function auto_add_to_league(PDO $db, int $event_id, int $user_id): void {
     $lid = $ev->fetchColumn();
     $ev->closeCursor();   // finished before the insert (see db_append())
     if (!$lid) return;
-    $db->prepare(
+    $ins = $db->prepare(
         "INSERT OR IGNORE INTO league_members (league_id, user_id, role, joined_at)
          VALUES (?, ?, 'member', CURRENT_TIMESTAMP)"
-    )->execute([(int)$lid, $user_id]);
+    );
+    $ins->execute([(int)$lid, $user_id]);
+    if ($ins->rowCount() > 0) league_tell_joined($db, (int)$lid, $user_id, 'event');
     league_fold_pending($db, $user_id, (int)$lid);   // an invitation or contact row for them (v1.53.1)
 }
 
@@ -5366,9 +5371,10 @@ function league_fold_pending_into(PDO $db, int $pending_id, int $member_id): boo
  * Returns 'linked', 'folded' or 'gone'.
  */
 function league_link_pending(PDO $db, int $pending_id, int $user_id): string {
-    $p = $db->prepare('SELECT league_id FROM league_members WHERE id = ? AND user_id IS NULL');
+    $p = $db->prepare('SELECT league_id, invited_by, contact_name FROM league_members WHERE id = ? AND user_id IS NULL');
     $p->execute([$pending_id]);
-    $lid = (int)db_val($p);
+    $prow = db_one($p);
+    $lid = (int)($prow['league_id'] ?? 0);
     if ($lid <= 0 || $user_id <= 0) return 'gone';
     $m = $db->prepare('SELECT id FROM league_members WHERE league_id = ? AND user_id = ?');
     $m->execute([$lid, $user_id]);
@@ -5385,7 +5391,79 @@ function league_link_pending(PDO $db, int $pending_id, int $user_id): string {
                          contact_name = NULL, contact_email = NULL, contact_phone = NULL, invite_token = NULL, invited_user_id = NULL, joined_at = CURRENT_TIMESTAMP
                    WHERE id = ? AND user_id IS NULL")
        ->execute([$user_id, $username, $pending_id]);
+    db_log_activity($user_id, "joined league id=$lid (was added as a contact, member id=$pending_id)");
+    league_tell_joined($db, $lid, $user_id, 'added', (int)($prow['invited_by'] ?? 0), (string)($prow['contact_name'] ?? ''));
     return 'linked';
+}
+
+/**
+ * Tell a league's owner, and whoever added the person if that was someone
+ * else still running the league, that someone has joined (v1.53.4, issue 164).
+ * $how: added (signed up or verified as a contact the league added), link
+ * (the league's invite link), button (Join on the league's page), event
+ * (joined one of its events). The notice goes out after the request has
+ * finished (a shutdown function), never from inside a save, and once per
+ * league and person however many rows were linked. Off when the league's
+ * notify_joins is 0. Bell and push always; email or text by preference.
+ */
+function league_tell_joined(PDO $db, int $league_id, int $user_id, string $how, int $invited_by = 0, string $typed_name = ''): void {
+    if ($league_id <= 0 || $user_id <= 0) return;
+    static $queued = null;
+    $key = $league_id . ':' . $user_id;
+    if ($queued === null) {
+        $queued = [];
+        register_shutdown_function(function () use (&$queued) {
+            foreach ($queued as $q) {
+                try { league_tell_joined_now(get_db(), ...$q); }
+                catch (Throwable $e) { error_log('league_tell_joined: league ' . $q[0] . ', user ' . $q[1] . ': ' . $e->getMessage()); }
+            }
+            $queued = [];
+        });
+    }
+    if (!isset($queued[$key])) $queued[$key] = [$league_id, $user_id, $how, $invited_by, $typed_name];
+}
+
+/** The send itself; league_tell_joined() queues it. Returns who was told. */
+function league_tell_joined_now(PDO $db, int $league_id, int $user_id, string $how, int $invited_by = 0, string $typed_name = ''): array {
+    $l = $db->prepare('SELECT name, owner_id, COALESCE(notify_joins, 1) AS notify_joins FROM leagues WHERE id = ?');
+    $l->execute([$league_id]);
+    $league = db_one($l);
+    if (!$league || (int)$league['notify_joins'] !== 1) return [];
+    $u = $db->prepare('SELECT u.username, lm.known_as FROM users u JOIN league_members lm ON lm.user_id = u.id AND lm.league_id = ? WHERE u.id = ?');
+    $u->execute([$league_id, $user_id]);
+    $who = db_one($u);
+    if (!$who) return [];   // gone again before the notice went out
+    $to = [(int)$league['owner_id']];
+    if ($invited_by > 0 && $invited_by !== (int)$league['owner_id']) {
+        $r = $db->prepare("SELECT 1 FROM league_members WHERE league_id = ? AND user_id = ? AND role IN ('owner', 'manager')");
+        $r->execute([$league_id, $invited_by]);
+        if (db_val($r)) $to[] = $invited_by;
+    }
+    $to = array_values(array_filter($to, fn($id) => $id > 0 && $id !== $user_id));
+    if (!$to) return [];
+    require_once __DIR__ . '/_notifications.php';
+    $name  = (string)$who['username'];
+    $lname = (string)$league['name'];
+    $typed = trim($typed_name);
+    $how_txt = match ($how) {
+        'link'   => ' with the league\'s invite link',
+        'button' => ' from the league\'s page',
+        'event'  => ' by joining one of its events',
+        default  => '',
+    };
+    $as = ($how === 'added' && $typed !== '' && strcasecmp($typed, $name) !== 0) ? ' You added them as ' . $typed . '.' : '';
+    $subject = $name . ' joined ' . $lname;
+    $line    = $name . ' joined "' . $lname . '"' . $how_txt . '.' . $as;
+    $link    = '/league.php?id=' . $league_id . '&tab=members';
+    $url     = get_site_url() . $link;
+    $html    = '<p><strong>' . htmlspecialchars($name) . '</strong> joined <strong>' . htmlspecialchars($lname) . '</strong>' . htmlspecialchars($how_txt) . '.'
+             . ($as !== '' ? ' You added them as <strong>' . htmlspecialchars($typed) . '</strong>.' : '') . '</p>'
+             . '<p><a href="' . htmlspecialchars($url) . '">See the members</a></p>'
+             . '<p style="color:#64748b;font-size:.85em">The league\'s owner can turn these off on its Settings tab.</p>';
+    foreach ($to as $rid) {
+        notify_user_direct($db, $rid, 'league_joined', $subject, $line, $link, $line . ' ' . $url, $html);
+    }
+    return $to;
 }
 
 /**

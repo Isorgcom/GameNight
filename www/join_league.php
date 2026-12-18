@@ -81,20 +81,8 @@ if ($league['approval_mode'] === 'auto') {
     league_fold_pending($db, $uid, $league_id);
     db_log_activity($uid, "joined league id=$league_id via invite link (auto-approve)");
 
-    // FYI to owner
-    $stmt = $db->prepare('SELECT username, email, phone, preferred_contact FROM users WHERE id = ?');
-    $stmt->execute([(int)$league['owner_id']]);
-    if ($ownerRow = db_one($stmt)) {
-        send_notification(
-            $ownerRow['username'] ?? '',
-            $ownerRow['email']    ?? '',
-            $ownerRow['phone']    ?? '',
-            $ownerRow['preferred_contact'] ?? 'email',
-            'New member joined ' . $league['name'],
-            $current['username'] . ' joined your league "' . $league['name'] . '" via an invite link.',
-            '<p><strong>' . htmlspecialchars($current['username']) . '</strong> joined your league <strong>' . htmlspecialchars($league['name']) . '</strong> via an invite link.</p>'
-        );
-    }
+    // The owner is told, by the league's own switch (v1.53.4).
+    league_tell_joined($db, $league_id, $uid, 'link');
 
     header('Location: /league.php?id=' . $league_id);
     exit;
