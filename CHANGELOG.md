@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.53.3] - 2026-12-18
+
+### Changed
+
+- **Transferring a league is in Settings, and asks for the league's name.** The owner had a crown button on every member's row, the same size as the everyday buttons and right beside Remove, and one OK handed the league over. It is gone from the rows. Transfer ownership is now in the Danger zone on the league's Settings tab, above Delete league: pick a member who has joined (managers first), and the dialog names them, says the owner becomes a member and cannot undo it, and enables Transfer only once the league's name is typed, as Delete league does. The server checks the name too (`transfer_ownership` in `www/leagues_dl.php`). Both people are told, as before. Closes issue 165.
+
 ## [v1.53.2] - 2026-12-18
 
 ### Fixed

@@ -585,6 +585,12 @@ case 'transfer_ownership': {
     if ($target === $uid) fail('You are already the owner');
     $tRole = league_role($league_id, $target);
     if ($tRole === null) fail('Target user is not a member');
+    // The owner types the league's name, as for deleting it (v1.53.3, issue 165):
+    // this cannot be undone by the person doing it.
+    $L = $db->prepare('SELECT name FROM leagues WHERE id = ?');
+    $L->execute([$league_id]);
+    $actualName = (string)db_val($L);
+    if ($actualName === '' || strcasecmp(trim((string)($_POST['confirm_name'] ?? '')), $actualName) !== 0) fail('Type the league\'s name to confirm.');
 
     $db->exec('BEGIN IMMEDIATE');
     try {

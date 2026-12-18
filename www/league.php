@@ -549,6 +549,13 @@ function ordinal($n) {
         .mg-alike-btn { margin-left: .25rem; padding: .1rem .55rem; font: inherit; font-weight: 600; border-radius: 5px; cursor: pointer;
                         border: 1px solid #f59e0b; background: var(--bg-ffffff, #ffffff); color: var(--fg-92400e, #92400e); }
         .mg-alike-btn:hover { background: var(--bg-fef3c7, #fef3c7); }
+        .lg-xfer { padding: 0 0 1rem; margin: 0 0 1rem; border-bottom: 1px solid var(--bd-fecaca, #fecaca); }
+        .lg-xfer h4, .lg-xfer-h { margin: 0 0 .35rem; font-size: .92rem; color: var(--fg-1e293b, #1e293b); }
+        .lg-xfer p { font-size: .85rem; color: var(--fg-64748b, #64748b); margin: 0 0 .6rem; }
+        .lg-xfer-row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+        .lg-xfer-row select { flex: 1 1 14rem; max-width: 22rem; padding: .45rem .55rem; border: 1.5px solid var(--bd-cbd5e1, #cbd5e1); border-radius: 6px; font: inherit;
+                              background: var(--bg-ffffff, #ffffff); color: var(--fg-1e293b, #1e293b); }
+        .lg-btn-danger:disabled { opacity: .5; cursor: not-allowed; }
         .mg-tell { display: flex; gap: .45rem; align-items: center; margin-top: .8rem; font-size: .9rem; cursor: pointer; }
 
         .mg-act-wrap { display: inline-flex; gap: .25rem; padding: .3rem; }
@@ -903,8 +910,6 @@ function ordinal($n) {
                                         $_ask = $_recent ? (($m['last_resent_at'] ?? '') === $_lastSent ? 'Sent a reminder ' : 'Invited ') . lg_ago($_lastSent) . '. Send another reminder now?' : '';
                                     ?>
                                     <button aria-label="Resend invite" class="mg-iconbtn" title="Resend invite" data-act="resendInvite" data-a1="<?= $memId ?>" data-a2="<?= htmlspecialchars($_ask, ENT_QUOTES | ENT_SUBSTITUTE) ?>">&#9993;</button>
-                                <?php elseif ($isOwner): ?>
-                                    <button aria-label="Transfer ownership" class="mg-iconbtn" title="Transfer ownership" data-act="act" data-a1="transfer_ownership" data-a2="<?= (int)$targetUid ?>" data-a3="Transfer ownership to this member? You will be demoted to member.">&#9812;</button>
                                 <?php endif; ?>
                                 <button aria-label="Remove" class="mg-iconbtn mg-iconbtn-danger" title="Remove" data-act="removeMember" data-a1="<?= (int)$memId ?>" data-a2="<?= htmlspecialchars($isPending ? 'Remove this pending contact?' : 'Remove ' . $dispName . ' from the league?', ENT_QUOTES | ENT_SUBSTITUTE) ?>" data-a3="<?= $isPending ? '' : '1' ?>">&times;</button>
                             </div>
@@ -1935,10 +1940,53 @@ function ordinal($n) {
         </div>
         <div class="lg-card" style="display:block;border-color:var(--bd-fecaca, #fecaca)">
             <h3 style="margin:0 0 .75rem;color:var(--fg-dc2626, #dc2626)">Danger zone</h3>
+            <?php
+                // Transfer ownership (v1.53.3, issue 165): here, not a button on every member row.
+                $_xfer = array_values(array_filter($members, fn($_m) => !empty($_m['user_id']) && (int)$_m['user_id'] !== $uid));
+            ?>
+            <div class="lg-xfer">
+                <h4>Transfer ownership</h4>
+                <?php if ($_xfer): ?>
+                <p>Make another member the owner. You become a member and cannot take it back unless they give it back.</p>
+                <div class="lg-xfer-row">
+                    <select id="xferPick" data-act-change="onXferPick" aria-label="New owner">
+                        <option value="">Choose a member&hellip;</option>
+                        <?php foreach ($_xfer as $_m):
+                            $_n = (string)($_m['user_username'] ?? ''); $_k = (string)($_m['known_as'] ?? '');
+                            $_label = $_n . ($_k !== '' && strcasecmp($_k, $_n) !== 0 ? ' (' . $_k . ')' : '') . ($_m['role'] === 'manager' ? ', manager' : '');
+                        ?>
+                        <option value="<?= (int)$_m['user_id'] ?>"><?= htmlspecialchars($_label) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                    <button type="button" id="xferOpen" class="lg-btn lg-btn-danger" data-act="openTransfer" disabled>Transfer ownership&hellip;</button>
+                </div>
+                <?php else: ?>
+                <p>Only a member who has joined can become the owner, and nobody else has joined yet.</p>
+                <?php endif; ?>
+            </div>
+            <h4 class="lg-xfer-h">Delete league</h4>
             <p style="font-size:.85rem;color:var(--fg-64748b, #64748b);margin:0 0 .75rem">Deleting a league is <strong>permanent</strong> and will also delete every event attached to it (including poker sessions, buy-ins, and results). You'll be shown a full summary before you confirm.</p>
             <button class="lg-btn lg-btn-danger" data-act="openDeleteLeague">Delete league&hellip;</button>
         </div>
     <?php endif; ?>
+</div>
+
+<!-- Transfer-ownership confirmation (v1.53.3): type the league name, like delete. -->
+<div id="xferModal" class="modal-overlay" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.65);z-index:200;align-items:center;justify-content:center;padding:1rem">
+    <div class="modal" style="background:var(--bg-ffffff, #ffffff);border-radius:10px;padding:1.25rem;max-width:520px;width:100%;max-height:90vh;overflow:auto">
+        <h3 style="margin:0 0 .5rem;color:var(--fg-dc2626, #dc2626)">Transfer <?= htmlspecialchars($league['name']) ?>?</h3>
+        <p style="font-size:.88rem;color:var(--fg-334155, #334155);margin:0 0 .75rem"><strong id="xferWho"></strong> becomes the owner of <strong><?= htmlspecialchars($league['name']) ?></strong>, with its settings, members and money. You become a member, and you <strong>cannot undo this</strong>: only the new owner can give it back. Both of you are told.</p>
+        <p style="font-size:.85rem;color:var(--fg-475569, #475569);margin:0 0 .4rem">
+            To confirm, type the league name <code style="background:var(--bg-f1f5f9, #f1f5f9);padding:.1rem .3rem;border-radius:3px"><?= htmlspecialchars($league['name']) ?></code> below:
+        </p>
+        <input type="text" id="xferConfirmName" placeholder="Type the league name" autocomplete="off" aria-label="League name"
+               data-act-input="onXferTyping"
+               style="width:100%;padding:.55rem;border:1.5px solid var(--bd-cbd5e1, #cbd5e1);border-radius:6px;font:inherit;margin-bottom:.75rem;box-sizing:border-box">
+        <div style="display:flex;gap:.5rem;justify-content:flex-end">
+            <button class="lg-btn lg-btn-ghost" data-act="closeTransfer">Cancel</button>
+            <button id="xferConfirmBtn" class="lg-btn lg-btn-danger" disabled data-act="confirmTransfer">Transfer ownership</button>
+        </div>
+    </div>
 </div>
 
 <!-- Delete-league confirmation modal -->
@@ -2364,6 +2412,34 @@ function openDeleteLeague() {
         }
         if (j.poker_with_data > 0) document.getElementById('delPokerWarn').style.display = '';
     });
+}
+function onXferPick() {
+    document.getElementById('xferOpen').disabled = !document.getElementById('xferPick').value;
+}
+function openTransfer() {
+    var pick = document.getElementById('xferPick');
+    if (!pick || !pick.value) return;
+    document.getElementById('xferWho').textContent = pick.options[pick.selectedIndex].text.replace(/, manager$/, '');
+    document.getElementById('xferConfirmName').value = '';
+    onXferTyping();
+    document.getElementById('xferModal').style.display = 'flex';
+}
+function closeTransfer() {
+    document.getElementById('xferModal').style.display = 'none';
+}
+function onXferTyping() {
+    var match = document.getElementById('xferConfirmName').value.trim().toLowerCase() === LEAGUE_NAME.toLowerCase();
+    document.getElementById('xferConfirmBtn').disabled = !match;
+}
+function confirmTransfer() {
+    var btn = document.getElementById('xferConfirmBtn');
+    btn.disabled = true;
+    post({ action: 'transfer_ownership', league_id: LEAGUE_ID, user_id: document.getElementById('xferPick').value,
+           confirm_name: document.getElementById('xferConfirmName').value.trim() }).then(function(j) {
+        if (j.ok) { location.href = '/league.php?id=' + LEAGUE_ID + '&tab=members'; return; }
+        btn.disabled = false;
+        pkAlert(escapeHtml(j.error || 'Failed'));
+    }).catch(function() { btn.disabled = false; pkAlert('Network error.'); });
 }
 function closeDeleteLeague() {
     document.getElementById('delModal').style.display = 'none';
