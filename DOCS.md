@@ -1872,7 +1872,7 @@ A guest who is held for a later wave of invitations (see [Invitations in waves](
 | `GET /events/{id}/game/clock` | *Host.* The tournament clock and blind schedule |
 | `GET /events/{id}/game/players/{pid}/ledger` | *Host.* One player's buy-in, rebuy, add-on and cash entries |
 | `GET /leagues` | Your leagues, with your role in each |
-| `GET /leagues/{id}` | One league, with its seasons |
+| `GET /leagues/{id}` | One league, with its seasons and its rules post (`rules`, shaped like a post; `null` when there is none) |
 | `GET /leagues/{id}/members` | The roster |
 | `GET /leagues/{id}/standings` | The leaderboard. `range=7\|30\|90\|365\|ytd\|all\|custom` (with `from`, `to`) or `season_id`; `rank=score\|net\|wins\|points` |
 | `GET /leagues/{id}/players/{key}` | One player's finished games. `{key}` is a user id, or `g_<name>` for a guest without an account. Same range parameters |
@@ -1914,7 +1914,9 @@ Changes. The permission each needs is in the second column.
 | `POST /events/{id}/messages` | `messages` | *Host.* Message the guests. Body: `subject`, `body`, `audience` (`yes`, `yes_maybe` or `all`; default `yes`) |
 | `POST /leagues/{id}/seasons` | `events` | *Owner or manager.* Body: `name`, `start_date`, `end_date` |
 | `DELETE /leagues/{id}/seasons/{season_id}` | `events` | *Owner or manager.* Games and results are untouched |
-| `POST /leagues/{id}/posts` | `events` | *Owner or manager.* Body: `title`, `body`, `notify` (optional: `true` also sends it to the members by email or text, once; needs `messages` too and a confirm code, asked for before anything is posted). Without `notify` nobody is told |
+| `POST /leagues/{id}/posts` | `events` | *Owner or manager.* Body: `title`, `body`, `notify` (optional: `true` also sends it to the members by email or text, once; needs `messages` too and a confirm code, asked for before anything is posted), `rules` (optional: `true` makes it the league's rules in place of any rules post before; the answer names the one it replaced; not with `notify`, error `rules_post`). Without `notify` nobody is told |
+| `PUT /leagues/{id}/rules` | `events` | *Owner or manager.* Body: `post_id`. Makes a post in the feed the league's rules; the rules post before goes back to the feed. A hidden post is refused (`post_hidden`). Nobody is told |
+| `DELETE /leagues/{id}/rules` | `events` | *Owner or manager.* The league has no rules post any more; the post goes back to the feed |
 | `POST /leagues/{id}/posts/{pid}/send` | `messages` | *Owner or manager.* Send a post already in the feed to the members by email or text, once. Members with an account also get the bell; people who have not joined get the post's public link. Two steps (confirm code); counts against the sending limits |
 | `POST /leagues/{id}/requests/{request_id}/approve`, `.../deny` | `events` | *Owner or manager.* The person is told either way |
 | `POST /leagues/{id}/members` | `messages` | *Owner or manager.* Add someone by `name` and `email` or `phone`. They are sent an invitation |
@@ -2671,7 +2673,7 @@ Any other MCP client that speaks Streamable HTTP works the same way, by OAuth or
 | Permission | Tools |
 |---|---|
 | `read` | `whoami`, `list_events`, `get_event`, `list_guests`, `list_messages`, `list_contacts`, `list_groups`, `get_league`, `get_standings`, `get_player_history`, `list_league_posts`, `list_join_requests`, `get_game`, `get_results`, `get_game_log`, `list_game_presets` |
-| `events` | `create_event`, `update_event`, `cancel_event`, `delete_event`, `duplicate_event`, `set_invite_design`, `add_guests`, `update_guest`, `remove_guest`, `decide_guest`, `add_contacts`, `update_contact`, `delete_contact`, `save_group`, `delete_group`, `schedule_wave`, `update_league_member`, `remove_league_member`, `merge_league_members`, `add_season`, `delete_season`, `create_league_post`, `decide_join_request` |
+| `events` | `create_event`, `update_event`, `cancel_event`, `delete_event`, `duplicate_event`, `set_invite_design`, `add_guests`, `update_guest`, `remove_guest`, `decide_guest`, `add_contacts`, `update_contact`, `delete_contact`, `save_group`, `delete_group`, `schedule_wave`, `update_league_member`, `remove_league_member`, `merge_league_members`, `add_season`, `delete_season`, `create_league_post`, `set_league_rules`, `decide_join_request` |
 | `messages` | `send_invitations`, `send_wave`, `resend_invitation`, `nudge_guests`, `message_guests`, `add_league_member`, `resend_league_invite`, `resend_league_invites`, `send_league_post` |
 | `game` | `configure_game`, `apply_game_preset`, `set_blinds`, `apply_blind_schedule`, `set_timer_layout`, `set_payouts`, `game_status`, `add_walk_in`, `player_action`, `add_on_for_players`, `manage_tables`, `void_ledger_entry`, `clock` |
 

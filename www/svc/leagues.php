@@ -66,6 +66,13 @@ function gn_league_get(PDO $db, array $actor, int $league_id): array {
     $s->execute([$league_id]);
     $out['seasons'] = array_map(fn($r) => ['id' => (int)$r['id'], 'name' => (string)$r['name'],
         'start_date' => (string)$r['start_date'], 'end_date' => (string)$r['end_date']], $s->fetchAll(PDO::FETCH_ASSOC));
+    // The league's rules post (issue 160), as the Rules tab shows it: not in the posts list.
+    $r = $db->prepare('SELECT p.id, p.title, p.content, p.pinned, p.created_at, p.notified_at, p.notified_count, u.username AS author
+                         FROM posts p LEFT JOIN users u ON u.id = p.author_id
+                        WHERE p.league_id = ? AND p.is_rules_post = 1 AND p.hidden = 0 LIMIT 1');
+    $r->execute([$league_id]);
+    $rp = db_one($r, PDO::FETCH_ASSOC);
+    $out['rules'] = $rp ? gn_post_shape($rp) : null;
     return gn_ok(['league' => $out]);
 }
 
@@ -687,13 +694,15 @@ function gn_league_post_create(PDO $db, array $actor, int $league_id, array $bod
     if (!user_can_author_league_post($db, $league_id, (int)$actor['id'], (bool)$actor['is_admin'])) {
         return gn_err('not_league_manager', 'Only the league\'s owner or a manager can post.', 403);
     }
-    $bad = array_diff(array_keys($body), ['title', 'body', 'notify', 'confirm']);
+    $bad = array_diff(array_keys($body), ['title', 'body', 'notify', 'confirm', 'rules']);
     if ($bad) return gn_err('unknown_field', 'Unknown field: ' . implode(', ', $bad) . '.', 400);
     $title = trim((string)($body['title'] ?? '')); $raw = (string)($body['body'] ?? '');
     if ($title === '' || mb_strlen($title) > 200) return gn_err('bad_field', 'A title of up to 200 characters is required.', 400);
     $clean = sanitize_html($raw);
     if (trim(strip_tags($clean)) === '') return gn_err('bad_field', 'A post needs some text.', 400);
     $notify = !empty($body['notify']) && $body['notify'] !== 'false' && $body['notify'] !== '0';
+    $rules  = !empty($body['rules']) && $body['rules'] !== 'false' && $body['rules'] !== '0';
+    if ($rules && $notify) return gn_err('rules_post', 'The league rules are not sent out as a post. Leave out notify.', 409);
     if ($notify) {
         // Everything that could stop the send is checked before the post is
         // made, so a refusal leaves nothing half done.
@@ -702,17 +711,62 @@ function gn_league_post_create(PDO $db, array $actor, int $league_id, array $bod
         if ($e = gn_confirm($db, $actor, 'notify_league_post', 'league:' . $league_id . ':new:' . hash('sha256', $title . "\0" . $clean), $body['confirm'] ?? null,
                 gn_league_post_notify_preview($title, (string)$l['name'], $aud))) return $e;
     }
-    $db->prepare('INSERT INTO posts (title, content, league_id, author_id, pinned, hidden, is_rules_post, created_at) VALUES (?, ?, ?, ?, 0, 0, 0, CURRENT_TIMESTAMP)')
-       ->execute([$title, $clean, $league_id, (int)$actor['id']]);
-    $pid = (int)$db->lastInsertId();
-    db_log_activity((int)$actor['id'], "created league post id=$pid league=$league_id");
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $db->prepare('INSERT INTO posts (title, content, league_id, author_id, pinned, hidden, is_rules_post, created_at) VALUES (?, ?, ?, ?, 0, 0, 0, CURRENT_TIMESTAMP)')
+           ->execute([$title, $clean, $league_id, (int)$actor['id']]);
+        $pid = (int)$db->lastInsertId();
+        $was = $rules ? league_post_set_rules($db, $league_id, $pid, true) : null;
+        $db->commit();
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+    db_log_activity((int)$actor['id'], "created league post id=$pid league=$league_id" . ($rules ? ' as the league rules' . ($was ? ' (replacing post id=' . (int)$was['id'] . ')' : '') : ''));
     $out = ['league_id' => $league_id, 'post_id' => $pid, 'title' => $title,
-            'url' => rtrim(get_site_url(), '/') . '/league.php?id=' . $league_id . '&tab=posts'];
+            'url' => rtrim(get_site_url(), '/') . '/league.php?id=' . $league_id . '&tab=' . ($rules ? 'rules' : 'posts')];
+    if ($rules) {
+        $out['rules'] = true;
+        if ($was) $out['replaced_rules'] = ['post_id' => (int)$was['id'], 'title' => (string)$was['title']];
+    }
     if ($notify) {
         $n = gn_league_post_notify($db, $actor, $league_id, $pid, [], true);
         if (!empty($n['ok'])) $out['notified'] = ['sent_to' => $n['sent_to'], 'accounts' => $n['accounts'], 'pending' => $n['pending'], 'unreachable' => $n['unreachable']];
         else $out['notify_error'] = (string)($n['message'] ?? 'The members were not told.');
     }
+    return gn_ok($out);
+}
+
+/**
+ * Make a post in the league's feed its rules, or with $post_id 0 have no
+ * rules post (owner or manager; issue 160). A league has one rules post, so
+ * setting one takes the flag off the one before, which goes back to the
+ * feed. The rules post is not in list_league_posts; get_league names it.
+ */
+function gn_league_rules_set(PDO $db, array $actor, int $league_id, int $post_id): array {
+    $l = gn_league_guard($db, $actor, $league_id, ['owner', 'manager']);
+    if (isset($l['ok'])) return $l;
+    $cur = $db->prepare('SELECT id, title FROM posts WHERE league_id = ? AND is_rules_post = 1');
+    $cur->execute([$league_id]);
+    $now = db_one($cur, PDO::FETCH_ASSOC);
+    if ($post_id <= 0) {
+        if (!$now) return gn_ok(['league_id' => $league_id, 'rules' => null, 'changed' => false]);
+        league_post_set_rules($db, $league_id, (int)$now['id'], false);
+        db_log_activity((int)$actor['id'], 'cleared rules flag post id=' . (int)$now['id']);
+        return gn_ok(['league_id' => $league_id, 'rules' => null, 'changed' => true,
+                      'was' => ['post_id' => (int)$now['id'], 'title' => (string)$now['title']]]);
+    }
+    $ps = $db->prepare('SELECT id, title, hidden FROM posts WHERE id = ? AND league_id = ?');
+    $ps->execute([$post_id, $league_id]);
+    $post = db_one($ps, PDO::FETCH_ASSOC);
+    if (!$post) return gn_err('post_not_found', 'No such post in this league.', 404);
+    if ((int)$post['hidden'] === 1) return gn_err('post_hidden', 'This post is hidden. Show it again before making it the rules.', 409);
+    $rules = ['post_id' => $post_id, 'title' => (string)$post['title']];
+    if ($now && (int)$now['id'] === $post_id) return gn_ok(['league_id' => $league_id, 'rules' => $rules, 'changed' => false]);
+    league_post_set_rules($db, $league_id, $post_id, true);
+    db_log_activity((int)$actor['id'], "set rules post id=$post_id league=$league_id" . ($now ? ' (replacing post id=' . (int)$now['id'] . ')' : ''));
+    $out = ['league_id' => $league_id, 'rules' => $rules, 'changed' => true];
+    if ($now) $out['was'] = ['post_id' => (int)$now['id'], 'title' => (string)$now['title']];
     return gn_ok($out);
 }
 

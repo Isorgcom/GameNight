@@ -6,6 +6,8 @@
  * Actions:
  *   create        — owner/manager/admin: insert a post with league_id + author_id
  *   update        — author / owner / manager / admin: update title + content
+ *                   (create and update take rules=1 / rules_field=1 from the
+ *                   editor's "League rules" switch, owner/manager/admin only)
  *   delete        — author / owner / manager / admin: hard delete + cascade comments
  *   set_rules     — owner/manager/admin: mark one post as the league's rules post
  *   clear_rules   — owner/manager/admin: unset the rules flag
@@ -84,6 +86,19 @@ function lp_notify_flash(array $n, bool $posted): void {
         . ((int)$n['unreachable'] > 0 ? ' ' . (int)$n['unreachable'] . ' not joined yet ' . ((int)$n['unreachable'] === 1 ? 'has' : 'have') . ' no way to be reached.' : '')];
 }
 
+/**
+ * Send a form save back to the league tab the post now belongs on: the Rules
+ * tab when it is the rules, the Posts tab when it is not (issue 160). Only a
+ * redirect to league.php is changed.
+ */
+function lp_redirect_tab(string $tab): void {
+    global $__redirect;
+    if ($__redirect === '' || !str_starts_with($__redirect, '/league.php?')) return;
+    $__redirect = preg_match('/[?&]tab=/', $__redirect)
+        ? preg_replace('/([?&]tab=)[a-z]+/', '${1}' . $tab, $__redirect)
+        : $__redirect . '&tab=' . $tab;
+}
+
 /** Load a post row or fail. */
 function load_post(PDO $db, int $post_id): array {
     $stmt = $db->prepare('SELECT * FROM posts WHERE id = ?');
@@ -105,11 +120,26 @@ switch ($action) {
         if (!user_can_author_league_post($db, $league_id, $uid, $isAdmin)) pfail('Not allowed', 403);
 
         $clean = sanitize_html($content);
-        $db->prepare('INSERT INTO posts (title, content, league_id, author_id, pinned, hidden, is_rules_post, created_at)
-                      VALUES (?, ?, ?, ?, 0, 0, 0, CURRENT_TIMESTAMP)')
-           ->execute([$title, $clean, $league_id, $uid]);
-        $pid = (int)$db->lastInsertId();
-        db_log_activity($uid, "created league post id=$pid league=$league_id");
+        // The editor's "League rules" switch (issue 160): the post is made and
+        // becomes the rules in one transaction.
+        $rules = !empty($_POST['rules']);
+        $db->exec('BEGIN IMMEDIATE');
+        try {
+            $db->prepare('INSERT INTO posts (title, content, league_id, author_id, pinned, hidden, is_rules_post, created_at)
+                          VALUES (?, ?, ?, ?, 0, 0, 0, CURRENT_TIMESTAMP)')
+               ->execute([$title, $clean, $league_id, $uid]);
+            $pid = (int)$db->lastInsertId();
+            $was = $rules ? league_post_set_rules($db, $league_id, $pid, true) : null;
+            $db->commit();
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            throw $e;
+        }
+        db_log_activity($uid, "created league post id=$pid league=$league_id" . ($rules ? ' as the league rules' . ($was ? ' (replacing post id=' . (int)$was['id'] . ')' : '') : ''));
+        if ($rules) {
+            lp_redirect_tab('rules');
+            pok(['post_id' => $pid, 'rules' => true]);
+        }
         // "Tell members by email or text" ticked (issue 174): the post is
         // made either way; a refusal (a sending limit, nobody to tell) says
         // so, and the post keeps its Send to members button.
@@ -144,10 +174,31 @@ switch ($action) {
         if (!user_can_edit_post($db, $p, $uid, $isAdmin)) pfail('Not allowed', 403);
 
         $clean = sanitize_html($content);
-        $db->prepare('UPDATE posts SET title = ?, content = ? WHERE id = ?')
-           ->execute([$title, $clean, $post_id]);
-        db_log_activity($uid, "edited league post id=$post_id");
-        pok();
+        // The "League rules" switch (issue 160) is in the form only for the
+        // owner, a manager or an admin; rules_field says it was there, so an
+        // unticked box means "not the rules" and a missing one means "leave it".
+        $league_id = (int)$p['league_id'];
+        $wasRules  = (int)($p['is_rules_post'] ?? 0) === 1;
+        $rules     = $wasRules;
+        if (!empty($_POST['rules_field'])) {
+            if (!user_can_author_league_post($db, $league_id, $uid, $isAdmin)) pfail('Not allowed', 403);
+            $rules = !empty($_POST['rules']);
+        }
+        $db->exec('BEGIN IMMEDIATE');
+        try {
+            $db->prepare('UPDATE posts SET title = ?, content = ? WHERE id = ?')
+               ->execute([$title, $clean, $post_id]);
+            $was = $rules !== $wasRules ? league_post_set_rules($db, $league_id, $post_id, $rules) : null;
+            $db->commit();
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            throw $e;
+        }
+        db_log_activity($uid, "edited league post id=$post_id" . ($rules === $wasRules ? '' : ($rules
+            ? ' and set it as the league rules' . ($was ? ' (replacing post id=' . (int)$was['id'] . ')' : '')
+            : ' and unset it as the league rules')));
+        lp_redirect_tab($rules ? 'rules' : 'posts');
+        pok(['rules' => $rules]);
     }
 
     case 'delete': {
@@ -171,10 +222,7 @@ switch ($action) {
         if ($league_id === 0) pfail('Not a league post', 400);
         if (!user_can_author_league_post($db, $league_id, $uid, $isAdmin)) pfail('Not allowed', 403);
 
-        // Partial unique index would reject a second rules row; clear the old one first.
-        $db->prepare('UPDATE posts SET is_rules_post = 0 WHERE league_id = ? AND is_rules_post = 1 AND id <> ?')
-           ->execute([$league_id, $post_id]);
-        $db->prepare('UPDATE posts SET is_rules_post = 1 WHERE id = ?')->execute([$post_id]);
+        league_post_set_rules($db, $league_id, $post_id, true);
         db_log_activity($uid, "set rules post id=$post_id league=$league_id");
         pok();
     }
@@ -187,7 +235,7 @@ switch ($action) {
         if ($league_id === 0) pfail('Not a league post', 400);
         if (!user_can_author_league_post($db, $league_id, $uid, $isAdmin)) pfail('Not allowed', 403);
 
-        $db->prepare('UPDATE posts SET is_rules_post = 0 WHERE id = ?')->execute([$post_id]);
+        league_post_set_rules($db, $league_id, $post_id, false);
         db_log_activity($uid, "cleared rules flag post id=$post_id");
         pok();
     }

@@ -224,7 +224,7 @@ function gn_mcp_tools(): array {
             'args' => ['league_id' => mcp_i('Only this league\'s groups.'), 'people' => mcp_b('True to list who is in each group.')],
             'run' => fn($db, $a, $x) => gn_groups_list($db, $a, (isset($x['league_id']) ? ['league_id' => (int)$x['league_id']] : ['all' => true]) + ['people' => !empty($x['people'])])],
         'get_league' => ['title' => 'Get a league', 'scope' => 'read', 'hints' => $ro, 'args' => ['league_id' => mcp_i('The league\'s id, from whoami.'), 'include_members' => mcp_b('Also list the members.')], 'required' => ['league_id'],
-            'description' => 'A league: its details and seasons, and optionally its roster. Owners and managers also see people who were added but have not joined yet.',
+            'description' => 'A league: its details, seasons and rules post (rules, null when there is none), and optionally its roster. Owners and managers also see people who were added but have not joined yet.',
             'run' => function ($db, $a, $x) {
                 $r = gn_league_get($db, $a, (int)$x['league_id']);
                 if (!empty($r['ok']) && !empty($x['include_members'])) $r['members'] = gn_league_members($db, $a, (int)$x['league_id'])['members'] ?? [];
@@ -445,13 +445,22 @@ function gn_mcp_tools(): array {
             'description' => 'League owner or manager. Put a post in the league\'s feed. Without notify nobody is told; members see it when they look. With notify true it also SENDS the post by email or text to every member (once), which needs the Messages permission and two steps: the first call posts nothing and returns who it would reach and a one-time confirm code; tell the person, and only if they agree call again with the same title, body and notify, and confirm set to that code.',
             'args' => ['league_id' => mcp_i('The league\'s id.'), 'title' => mcp_s('Headline.'), 'body' => mcp_s('The post, as plain text. Line breaks are kept.'),
                        'notify' => mcp_b('Also send it to the league\'s members by email or text. Leave out to post quietly.'),
+                       'rules' => mcp_b('Make this post the league\'s rules (shown on its Rules tab, not in the feed), in place of any rules post before. Not with notify: the rules are not sent out.'),
                        'confirm' => mcp_s('With notify: the one-time code from the first call\'s answer (cfm_...), sent only after the user has agreed.')],
             'run' => function ($db, $a, $x) {
                 $b = is_string($x['body'] ?? null) ? nl2br(htmlspecialchars($x['body'], ENT_QUOTES | ENT_SUBSTITUTE)) : '';
                 $body = ['title' => $x['title'] ?? '', 'body' => $b];
                 if (!empty($x['notify'])) $body += ['notify' => true, 'confirm' => $x['confirm'] ?? null];
+                if (!empty($x['rules'])) $body['rules'] = true;
                 return gn_league_post_create($db, $a, (int)$x['league_id'], $body);
             }],
+        'set_league_rules' => ['title' => 'Set a league\'s rules post', 'scope' => 'events', 'hints' => $wr, 'required' => ['league_id'],
+            'description' => 'League owner or manager. Make a post already in the league\'s feed (list_league_posts) its rules, or with clear true have no rules post. A league has one rules post: the one before goes back to the feed. Nobody is told. get_league shows the current rules post.',
+            'args' => ['league_id' => mcp_i('The league\'s id.'), 'post_id' => mcp_i('The post to make the rules, from list_league_posts.'),
+                       'clear' => mcp_b('True: the league has no rules post any more (leave out post_id).')],
+            'run' => fn($db, $a, $x) => !empty($x['clear']) ? gn_league_rules_set($db, $a, (int)$x['league_id'], 0)
+                : ((int)($x['post_id'] ?? 0) > 0 ? gn_league_rules_set($db, $a, (int)$x['league_id'], (int)$x['post_id'])
+                    : gn_err('bad_field', 'Give post_id, or clear true for no rules post.', 400))],
         'send_league_post' => ['title' => 'Send a league post to the members', 'scope' => 'messages', 'hints' => $wr + ['openWorldHint' => true], 'required' => ['league_id', 'post_id'],
             'description' => 'League owner or manager. SENDS a post already in the league\'s feed (list_league_posts) to every member by email or text, once per post: members with an account by their own preference (plus the bell), people added who have not joined by the details on file with a link to read it without signing in (the post gets a public link). Two steps: the first call sends nothing and returns how many it would reach and a one-time confirm code; tell the person, and only if they agree call again with confirm set to that code.',
             'args' => ['league_id' => mcp_i('The league\'s id.'), 'post_id' => mcp_i('The post\'s id, from list_league_posts.'),

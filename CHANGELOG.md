@@ -11,6 +11,10 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+### Added
+
+- **A league post can be made the league's rules from the post editor.** The rules used to take two steps: publish a post, find it in the feed and press **Set as rules**, and the editor gave no sign that the post being edited was the rules. The editor now has a **League rules** switch for the owner, managers and admins, on a new post and when editing one: on when the post is the rules, and saving with it on or off sets or unsets them in the same save (one transaction, so there is never a moment with two rules posts). If another post is the rules, the switch says which and saving asks before replacing it; the old one goes back to the feed. After saving you land on the Rules tab when the switch is on and the Posts tab when it is off. The empty Rules tab has a **Write the rules** button that opens the editor with the switch already on. The rules are not sent out as a post, so the switch hides "Also send it to the members". The **Set as rules** and **Unset rules flag** buttons stay as shortcuts. The personal API and the Claude connector can do the same: `rules` on creating a league post, `PUT` / `DELETE /api/v2/leagues/{id}/rules` and the `set_league_rules` tool, and `get_league` now shows the rules post. `league_post_set_rules()` in `www/_posts.php`, `gn_league_rules_set()` in `www/svc/leagues.php`. Closes issue 160.
+
 ## [v1.53.4] - 2026-12-18
 
 ### Added
