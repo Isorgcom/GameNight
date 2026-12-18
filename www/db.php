@@ -5209,6 +5209,7 @@ function auto_add_to_league(PDO $db, int $event_id, int $user_id): void {
         "INSERT OR IGNORE INTO league_members (league_id, user_id, role, joined_at)
          VALUES (?, ?, 'member', CURRENT_TIMESTAMP)"
     )->execute([(int)$lid, $user_id]);
+    league_fold_pending($db, $user_id, (int)$lid);   // an invitation or contact row for them (v1.53.1)
 }
 
 /**
@@ -5318,6 +5319,147 @@ function league_invite_account(PDO $db, int $league_id, int $user_id, string $ty
     }
     db_log_activity($invited_by, "invited user #$user_id to league id=$league_id");
     return 'invited';
+}
+
+/**
+ * Fold a pending league row (user_id NULL: a contact the host added, or an
+ * invitation to an account) into a member who has joined (v1.53.1, issue 153).
+ * The pending row goes; the name the host typed becomes the member's known-as
+ * name if they have none and it is not just their screen name; the row's
+ * group places move to the member. Nobody is told. Returns false when the
+ * two rows are not a pending row and a joined member of the same league.
+ */
+function league_fold_pending_into(PDO $db, int $pending_id, int $member_id): bool {
+    $p = $db->prepare('SELECT id, league_id, contact_name FROM league_members WHERE id = ? AND user_id IS NULL');
+    $p->execute([$pending_id]);
+    $pend = db_one($p);
+    $m = $db->prepare('SELECT lm.id, lm.league_id, u.username FROM league_members lm JOIN users u ON u.id = lm.user_id WHERE lm.id = ?');
+    $m->execute([$member_id]);
+    $mem = db_one($m);
+    if (!$pend || !$mem || (int)$pend['league_id'] !== (int)$mem['league_id']) return false;
+    $own = !$db->inTransaction();
+    if ($own) $db->exec('BEGIN IMMEDIATE');
+    try {
+        $db->prepare("UPDATE league_members
+                         SET known_as = COALESCE(known_as, CASE WHEN LOWER(TRIM(COALESCE(?, ''))) IN ('', LOWER(?)) THEN NULL ELSE TRIM(?) END)
+                       WHERE id = ?")
+           ->execute([(string)($pend['contact_name'] ?? ''), (string)$mem['username'], (string)($pend['contact_name'] ?? ''), $member_id]);
+        // A group the member is already in keeps its one row (OR IGNORE).
+        $db->prepare('UPDATE OR IGNORE people_group_members SET league_member_id = ? WHERE league_member_id = ?')->execute([$member_id, $pending_id]);
+        $db->prepare('DELETE FROM people_group_members WHERE league_member_id = ?')->execute([$pending_id]);
+        $db->prepare('DELETE FROM league_post_sends WHERE league_member_id = ?')->execute([$pending_id]);
+        $db->prepare('DELETE FROM league_members WHERE id = ? AND user_id IS NULL')->execute([$pending_id]);
+        if ($own) $db->commit();
+    } catch (Throwable $e) {
+        if ($own && $db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+    return true;
+}
+
+/**
+ * Give a pending league row to an account: it becomes their membership, or,
+ * when they are already a member of that league (they joined by the league's
+ * link first), it is folded into that membership. The second case used to be
+ * refused by the one-row-per-account index, silently in the sign-up claim and
+ * as an error page on the invitation link, and left the person listed twice.
+ * Returns 'linked', 'folded' or 'gone'.
+ */
+function league_link_pending(PDO $db, int $pending_id, int $user_id): string {
+    $p = $db->prepare('SELECT league_id FROM league_members WHERE id = ? AND user_id IS NULL');
+    $p->execute([$pending_id]);
+    $lid = (int)db_val($p);
+    if ($lid <= 0 || $user_id <= 0) return 'gone';
+    $m = $db->prepare('SELECT id FROM league_members WHERE league_id = ? AND user_id = ?');
+    $m->execute([$lid, $user_id]);
+    $mid = (int)db_val($m);
+    if ($mid > 0) return league_fold_pending_into($db, $pending_id, $mid) ? 'folded' : 'gone';
+    $un = $db->prepare('SELECT username FROM users WHERE id = ?');
+    $un->execute([$user_id]);
+    $username = (string)db_val($un);
+    // The typed name becomes the league's known-as name for the member,
+    // unless it is just the screen name.
+    $db->prepare("UPDATE league_members
+                     SET user_id = ?,
+                         known_as = COALESCE(known_as, CASE WHEN LOWER(COALESCE(contact_name, '')) IN ('', LOWER(?)) THEN NULL ELSE contact_name END),
+                         contact_name = NULL, contact_email = NULL, contact_phone = NULL, invite_token = NULL, invited_user_id = NULL, joined_at = CURRENT_TIMESTAMP
+                   WHERE id = ? AND user_id IS NULL")
+       ->execute([$user_id, $username, $pending_id]);
+    return 'linked';
+}
+
+/**
+ * After an account becomes a member of a league (or of any league, with
+ * $league_id 0), fold away the pending rows there that are plainly the same
+ * person: an invitation addressed to their account, or a contact whose email
+ * or phone the account has PROVEN (verified, or $proven_email / $proven_phone,
+ * the one just proven). A detail typed and never verified is not evidence;
+ * those rows are only shown to the host as "Same person as ...?"
+ * (league_pending_lookalikes()). Returns how many rows were folded.
+ */
+function league_fold_pending(PDO $db, int $user_id, int $league_id = 0, string $proven_email = '', string $proven_phone = ''): int {
+    if ($user_id <= 0) return 0;
+    $u = $db->prepare('SELECT email, phone, email_verified, phone_verified FROM users WHERE id = ?');
+    $u->execute([$user_id]);
+    $acct = db_one($u);
+    if (!$acct) return 0;
+    $emails = array_filter(array_unique([strtolower(trim($proven_email)), (int)$acct['email_verified'] === 1 ? strtolower(trim((string)$acct['email'])) : '']));
+    $phones = array_filter(array_unique([$proven_phone !== '' ? normalize_phone(trim($proven_phone)) : '', (int)$acct['phone_verified'] === 1 ? trim((string)$acct['phone']) : '']));
+    $where = ['p.invited_user_id = ?'];
+    $args  = [$user_id];
+    if ($emails) { $where[] = 'LOWER(p.contact_email) IN (' . implode(',', array_fill(0, count($emails), '?')) . ')'; array_push($args, ...array_values($emails)); }
+    if ($phones) { $where[] = 'p.contact_phone IN (' . implode(',', array_fill(0, count($phones), '?')) . ')'; array_push($args, ...array_values($phones)); }
+    $sql = 'SELECT p.id AS pid, m.id AS mid FROM league_members m
+              JOIN league_members p ON p.league_id = m.league_id AND p.user_id IS NULL
+             WHERE m.user_id = ?' . ($league_id > 0 ? ' AND m.league_id = ?' : '') . '
+               AND (p.invited_user_id IS NULL OR p.invited_user_id = ?)
+               AND (' . implode(' OR ', $where) . ')
+             ORDER BY p.id';
+    $st = $db->prepare($sql);
+    $st->execute(array_merge([$user_id], $league_id > 0 ? [$league_id] : [], [$user_id], $args));
+    $n = 0;
+    foreach ($st->fetchAll() as $r) {
+        if (league_fold_pending_into($db, (int)$r['pid'], (int)$r['mid'])) $n++;
+    }
+    if ($n > 0) db_log_activity($user_id, "folded $n pending league row(s) into their membership" . ($league_id > 0 ? " (league id=$league_id)" : ''));
+    return $n;
+}
+
+/**
+ * For the Members tab and the roster API: each pending row that looks like a
+ * member who has joined the same league, by an invitation to their account,
+ * the same phone, the same email or the same name. Only a suggestion for the
+ * owner or manager, who already sees every member's email and phone; merging
+ * is their call (gn_league_member_merge()). [pending id => [member_id,
+ * user_id, name, reason]], reason invited | phone | email | name.
+ */
+function league_pending_lookalikes(PDO $db, int $league_id): array {
+    $st = $db->prepare(
+        "SELECT p.id AS pid, m.id AS mid, m.user_id, u.username, m.known_as,
+                CASE WHEN p.invited_user_id = m.user_id THEN 'invited'
+                     WHEN COALESCE(p.contact_phone, '') <> '' AND p.contact_phone = u.phone THEN 'phone'
+                     WHEN COALESCE(p.contact_email, '') <> '' AND LOWER(p.contact_email) = LOWER(u.email) THEN 'email'
+                     ELSE 'name' END AS reason
+           FROM league_members p
+           JOIN league_members m ON m.league_id = p.league_id AND m.user_id IS NOT NULL
+           JOIN users u ON u.id = m.user_id
+          WHERE p.league_id = ? AND p.user_id IS NULL
+            AND (p.invited_user_id = m.user_id
+                 OR (COALESCE(p.contact_phone, '') <> '' AND p.contact_phone = u.phone)
+                 OR (COALESCE(p.contact_email, '') <> '' AND LOWER(p.contact_email) = LOWER(u.email))
+                 OR (TRIM(COALESCE(p.contact_name, '')) <> ''
+                     AND LOWER(TRIM(p.contact_name)) IN (LOWER(u.username), LOWER(COALESCE(m.known_as, '')))))
+          ORDER BY p.id, CASE reason WHEN 'invited' THEN 0 WHEN 'phone' THEN 1 WHEN 'email' THEN 2 ELSE 3 END, m.id");
+    $st->execute([$league_id]);
+    $out = [];
+    foreach ($st->fetchAll() as $r) {
+        $pid = (int)$r['pid'];
+        if (isset($out[$pid])) continue;
+        $out[$pid] = ['member_id' => (int)$r['mid'], 'user_id' => (int)$r['user_id'],
+                      'name' => (string)$r['username'], 'known_as' => ($r['known_as'] ?? '') !== '' ? (string)$r['known_as'] : null,
+                      'reason' => (string)$r['reason']];
+    }
+    return $out;
 }
 
 /**

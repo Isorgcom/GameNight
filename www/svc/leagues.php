@@ -87,8 +87,10 @@ function gn_league_members(PDO $db, array $actor, int $league_id): array {
                    CASE WHEN lm.user_id IS NULL THEN 1 ELSE 0 END,
                    LOWER(COALESCE(u.username, lm.contact_name))");
     $st->execute([$league_id]);
+    $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+    $alike = $manages ? league_pending_lookalikes($db, $league_id) : [];
     $out = [];
-    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+    foreach ($rows as $r) {
         $pending = $r['user_id'] === null;
         if ($pending && !$manages) continue;
         $name = trim((string)($pending ? $r['contact_name'] : $r['username']));
@@ -108,6 +110,10 @@ function gn_league_members(PDO $db, array $actor, int $league_id): array {
             $row['last_resent_via'] = $r['last_resent_via'] ?? null;   // email | text | both | whatsapp | failed
             $row['email'] = $r['contact_email'] ?: null;
             $row['phone'] = $r['contact_phone'] ?: null;
+            // Looks like a member who has joined (same phone, email, name, or
+            // an invitation to their account): merge_league_members folds it in.
+            $lk = $alike[(int)$r['member_id']] ?? null;
+            $row['looks_like'] = $lk ? ['member_id' => $lk['member_id'], 'name' => $lk['known_as'] ?? $lk['name'], 'reason' => $lk['reason']] : null;
         }
         $out[] = $row;
     }
@@ -222,9 +228,11 @@ function gn_league_member_add(PDO $db, array $actor, int $league_id, array $body
  * manager cannot remove another manager. A member with an account is told
  * and is signed out of the league's online tables; a pending contact is not
  * told (their invitation is simply withdrawn). $member_id is
- * league_members.id; $user_id is the older way to name a member.
+ * league_members.id; $user_id is the older way to name a member. With
+ * $notify false (v1.53.1) a member is removed without being told, which
+ * then needs no messages permission.
  */
-function gn_league_member_remove(PDO $db, array $actor, int $league_id, int $member_id, int $user_id = 0): array {
+function gn_league_member_remove(PDO $db, array $actor, int $league_id, int $member_id, int $user_id = 0, bool $notify = true): array {
     $l = gn_league_guard($db, $actor, $league_id, ['owner', 'manager']);
     if (isset($l['ok'])) return $l;
     if ($member_id > 0) {
@@ -241,7 +249,7 @@ function gn_league_member_remove(PDO $db, array $actor, int $league_id, int $mem
     if ($tRole === 'owner') return gn_err('cannot_remove_owner', 'Cannot remove the owner — transfer ownership first', 409);
     if ($l['_standing'] === 'manager' && $tRole === 'manager') return gn_err('forbidden', 'Managers cannot remove other managers', 403);
     // A member who has joined is told (v1.36.0: needs the messages scope).
-    if (!empty($row['user_id']) && ($e = gn_needs_messages($actor, 'Removing a league member'))) return $e;
+    if ($notify && !empty($row['user_id']) && ($e = gn_needs_messages($actor, 'Removing a league member'))) return $e;
 
     $db->prepare('DELETE FROM league_members WHERE id = ?')->execute([(int)$row['id']]);
     $linked = !empty($row['user_id']);
@@ -255,7 +263,7 @@ function gn_league_member_remove(PDO $db, array $actor, int $league_id, int $mem
         // Linked member: clean up any historic join-request rows and notify.
         $db->prepare('DELETE FROM league_join_requests WHERE league_id = ? AND user_id = ?')->execute([$league_id, (int)$row['user_id']]);
         $lname = (string)$l['name'];
-        if ($who) send_notification((string)($who['username'] ?? ''), (string)($who['email'] ?? ''), (string)($who['phone'] ?? ''), (string)($who['preferred_contact'] ?? 'email'),
+        if ($who && $notify) send_notification((string)($who['username'] ?? ''), (string)($who['email'] ?? ''), (string)($who['phone'] ?? ''), (string)($who['preferred_contact'] ?? 'email'),
             'Removed from ' . $lname,
             'You were removed from "' . $lname . '".',
             '<p>You were removed from the league <strong>' . htmlspecialchars($lname) . '</strong>.</p>'
@@ -265,8 +273,37 @@ function gn_league_member_remove(PDO $db, array $actor, int $league_id, int $mem
         require_once __DIR__ . '/../_finaltable.php';
         finaltable_sign_out_everywhere($db, (int)$row['user_id']);
     }
-    db_log_activity((int)$actor['id'], "removed member from league id=$league_id (member id=" . (int)$row['id'] . ($linked ? ', user #' . (int)$row['user_id'] : ', pending contact') . ')');
-    return gn_ok(['league_id' => $league_id, 'member_id' => (int)$row['id'], 'name' => $name, 'removed' => true, 'was_pending' => !$linked, 'told' => $linked]);
+    db_log_activity((int)$actor['id'], "removed member from league id=$league_id (member id=" . (int)$row['id'] . ($linked ? ', user #' . (int)$row['user_id'] . ($notify ? '' : ', not told') : ', pending contact') . ')');
+    return gn_ok(['league_id' => $league_id, 'member_id' => (int)$row['id'], 'name' => $name, 'removed' => true, 'was_pending' => !$linked, 'told' => $linked && $notify]);
+}
+
+/**
+ * Merge a pending row (someone added by contact who has not joined, or an
+ * invitation to an account) into a member who has joined the same league
+ * (owner or manager; v1.53.1, issue 153). For a person who joined by the
+ * league's link after the host had added them by hand, so the league listed
+ * them twice. The pending row goes, its groups move to the member, the name
+ * the host typed becomes their known-as name if they have none. Nobody is
+ * told. $pending_id and $into_id are league_members ids.
+ */
+function gn_league_member_merge(PDO $db, array $actor, int $league_id, int $pending_id, int $into_id): array {
+    $l = gn_league_guard($db, $actor, $league_id, ['owner', 'manager']);
+    if (isset($l['ok'])) return $l;
+    $rs = $db->prepare('SELECT id, user_id, contact_name FROM league_members WHERE id = ? AND league_id = ?');
+    $rs->execute([$pending_id, $league_id]);
+    $p = db_one($rs, PDO::FETCH_ASSOC);
+    $rs->execute([$into_id, $league_id]);
+    $m = db_one($rs, PDO::FETCH_ASSOC);
+    if (!$p) return gn_err('member_not_found', 'No such person on this league\'s roster.', 404);
+    if (!empty($p['user_id'])) return gn_err('not_pending', 'Only someone who has not joined can be merged into a member. Two accounts cannot be merged here.', 409);
+    if (!$m) return gn_err('into_not_found', 'The member to merge into is not on this league\'s roster.', 404);
+    if (empty($m['user_id'])) return gn_err('into_pending', 'Merge into a member who has joined, not into another pending contact.', 409);
+    if (!league_fold_pending_into($db, $pending_id, $into_id)) return gn_err('member_not_found', 'That row is gone.', 409);
+    db_log_activity((int)$actor['id'], "merged pending member id=$pending_id into member id=$into_id (user #" . (int)$m['user_id'] . ") in league id=$league_id");
+    $members = gn_league_members($db, $actor, $league_id);
+    $into = null;
+    foreach ($members['members'] ?? [] as $x) { if ($x['member_id'] === $into_id) { $into = $x; break; } }
+    return gn_ok(['league_id' => $league_id, 'merged' => true, 'removed_member_id' => $pending_id, 'into_member_id' => $into_id, 'member' => $into]);
 }
 
 /**
@@ -589,7 +626,10 @@ function gn_join_request_decide(PDO $db, array $actor, int $request_id, bool $ap
            ->execute([$lid, $target, $status, $request_id]);
         $db->prepare('UPDATE league_join_requests SET status = ?, decided_at = CURRENT_TIMESTAMP, decided_by = ? WHERE id = ?')
            ->execute([$status, (int)$actor['id'], $request_id]);
-        if ($approve) $db->prepare("INSERT OR IGNORE INTO league_members (league_id, user_id, role) VALUES (?, ?, 'member')")->execute([$lid, $target]);
+        if ($approve) {
+            $db->prepare("INSERT OR IGNORE INTO league_members (league_id, user_id, role) VALUES (?, ?, 'member')")->execute([$lid, $target]);
+            league_fold_pending($db, $target, $lid);   // a row the host added for them (v1.53.1)
+        }
         $db->commit();
     } catch (Throwable $e) { if ($db->inTransaction()) $db->rollBack(); throw $e; }
 

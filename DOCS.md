@@ -1894,7 +1894,8 @@ Changes. The permission each needs is in the second column.
 | `PATCH /leagues/{league_id}/members/{member_id}` | `events` | Owner or manager. A pending contact: `name`, `email`, `phone`, keeping at least an email or a phone. A member with an account: `known_as` only; their own details are theirs. Only what you send changes |
 | `POST /leagues/{league_id}/members/{member_id}/resend` | `messages` | Owner or manager. Send a pending contact their invitation again, with a fresh link |
 | `POST /leagues/{league_id}/members/resend` | `messages` | Owner or manager. Send the invitation again to every pending contact, or to `member_ids` (body), each with a fresh link. Leaves out anyone invited or reminded in the last 24 hours, a number that replied STOP with no email, and anyone with no email or phone. Takes a confirm code; the first answer lists `would_send` and `skipped`. Answers `sent`, `skipped`, `failed` (v1.52.0) |
-| `DELETE /leagues/{league_id}/members/{member_id}` | `events` | Owner or manager. Remove a member, or a person added by contact who has not joined. A member with an account is told; the owner cannot be removed (`409 cannot_remove_owner`) |
+| `DELETE /leagues/{league_id}/members/{member_id}` | `events` | Owner or manager. Remove a member, or a person added by contact who has not joined. A member with an account is told (which needs `messages` too), unless `notify=false` (query or body) removes them quietly; the owner cannot be removed (`409 cannot_remove_owner`) |
+| `POST /leagues/{league_id}/members/{member_id}/merge` | `events` | Owner or manager. For someone listed twice: merge the pending row `{member_id}` into the member who has joined, `into` (body, their member id). The pending row goes, its groups move to the member, its typed name becomes their `known_as` if they have none. Nobody is told. `409 not_pending` for a row that has joined, `409 into_pending` when `into` has not |
 | `POST /events` | `events` | Create an event. See below |
 | `PATCH /events/{id}` | `events` | *Host.* Change any of the create fields except `guests` |
 | `POST /events/{id}/cancel` | `events` | *Host.* Call it off and keep it: every guest is told, and it can still be duplicated |
@@ -2176,11 +2177,12 @@ The log and a player's ledger share one entry shape, newest first:
   "members": [
     { "member_id": 365, "user_id": 301, "name": "Sam", "known_as": "Sammy", "role": "owner", "pending": false, "joined_at": "2026-07-13T21:50:26Z" },
     { "member_id": 391, "user_id": null, "name": "Pat", "known_as": null, "role": "member", "pending": true,
-      "joined_at": null, "invited_at": "2026-11-17T20:58:40Z", "email": "pat@example.com", "phone": null }
+      "joined_at": null, "invited_at": "2026-11-17T20:58:40Z", "email": "pat@example.com", "phone": null,
+      "looks_like": { "member_id": 365, "name": "Sammy", "reason": "phone" } }
   ] }
 ```
 
-A `pending` member was added by contact and has not joined; only the owner and managers see those rows, with the contact details the league entered. `known_as` is the league's own name for a member, where it differs.
+A `pending` member was added by contact and has not joined; only the owner and managers see those rows, with the contact details the league entered. `known_as` is the league's own name for a member, where it differs. `looks_like` on a pending row names a member who has joined and seems to be the same person (`reason`: `invited`, an invitation to their account; `phone`; `email`; or `name`), or is null; `POST /leagues/{id}/members/{mid}/merge` folds the two together.
 
 #### `GET /api/v2/leagues/{id}/players/{key}`
 
@@ -2669,7 +2671,7 @@ Any other MCP client that speaks Streamable HTTP works the same way, by OAuth or
 | Permission | Tools |
 |---|---|
 | `read` | `whoami`, `list_events`, `get_event`, `list_guests`, `list_messages`, `list_contacts`, `list_groups`, `get_league`, `get_standings`, `get_player_history`, `list_league_posts`, `list_join_requests`, `get_game`, `get_results`, `get_game_log`, `list_game_presets` |
-| `events` | `create_event`, `update_event`, `cancel_event`, `delete_event`, `duplicate_event`, `set_invite_design`, `add_guests`, `update_guest`, `remove_guest`, `decide_guest`, `add_contacts`, `update_contact`, `delete_contact`, `save_group`, `delete_group`, `schedule_wave`, `update_league_member`, `remove_league_member`, `add_season`, `delete_season`, `create_league_post`, `decide_join_request` |
+| `events` | `create_event`, `update_event`, `cancel_event`, `delete_event`, `duplicate_event`, `set_invite_design`, `add_guests`, `update_guest`, `remove_guest`, `decide_guest`, `add_contacts`, `update_contact`, `delete_contact`, `save_group`, `delete_group`, `schedule_wave`, `update_league_member`, `remove_league_member`, `merge_league_members`, `add_season`, `delete_season`, `create_league_post`, `decide_join_request` |
 | `messages` | `send_invitations`, `send_wave`, `resend_invitation`, `nudge_guests`, `message_guests`, `add_league_member`, `resend_league_invite`, `resend_league_invites`, `send_league_post` |
 | `game` | `configure_game`, `apply_game_preset`, `set_blinds`, `apply_blind_schedule`, `set_timer_layout`, `set_payouts`, `game_status`, `add_walk_in`, `player_action`, `add_on_for_players`, `manage_tables`, `void_ledger_entry`, `clock` |
 

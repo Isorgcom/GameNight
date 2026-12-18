@@ -1415,27 +1415,34 @@ function claim_verified_contact(int $user_id, string $email = '', string $phone 
     $db    = get_db();
     $email = strtolower(trim($email));
     $phone = $phone !== '' ? normalize_phone(trim($phone)) : '';
+    // League rows, one at a time (v1.53.1): each becomes the account's
+    // membership of that league, or is folded into the membership it already
+    // has. This was one UPDATE per address, which the one-row-per-account
+    // index refused as a whole whenever the person had already joined one of
+    // the leagues by its link, so the host's row stayed beside the member and
+    // the league listed them twice (issue 153).
     try {
-        // The name the host typed becomes the league's known-as name for the
-        // member (league_members.known_as), unless it is just the screen name.
-        $un = $db->prepare('SELECT username FROM users WHERE id = ?');
-        $un->execute([$user_id]);
-        $username = (string)($un->fetchColumn() ?: '');
-        $un->closeCursor();
-        $carry = "known_as = COALESCE(known_as, CASE WHEN LOWER(COALESCE(contact_name, '')) IN ('', LOWER(?)) THEN NULL ELSE contact_name END)";
+        $where = []; $args = [];
+        if ($email !== '') { $where[] = 'LOWER(contact_email) = LOWER(?)'; $args[] = $email; }
+        if ($phone !== '') { $where[] = 'contact_phone = ?'; $args[] = $phone; }
+        if ($where) {
+            $st = $db->prepare('SELECT id FROM league_members
+                                 WHERE user_id IS NULL AND (invited_user_id IS NULL OR invited_user_id = ?)
+                                   AND (' . implode(' OR ', $where) . ') ORDER BY id');
+            $st->execute(array_merge([$user_id], $args));
+            foreach ($st->fetchAll() as $r) {
+                try { league_link_pending($db, (int)$r['id'], $user_id); }
+                catch (Throwable $e) { error_log('claim_verified_contact: league row ' . (int)$r['id'] . ' for user ' . $user_id . ': ' . $e->getMessage()); }
+            }
+            league_fold_pending($db, $user_id, 0, $email, $phone);
+        }
+    } catch (Throwable $e) { error_log('claim_verified_contact (leagues) for user ' . $user_id . ': ' . $e->getMessage()); }
+    try {
         if ($email !== '') {
-            $db->prepare("UPDATE league_members
-                          SET user_id = ?, $carry, contact_name = NULL, contact_email = NULL, contact_phone = NULL, invite_token = NULL
-                          WHERE user_id IS NULL AND LOWER(contact_email) = LOWER(?)
-                            AND (invited_user_id IS NULL OR invited_user_id = ?)")->execute([$user_id, $username, $email, $user_id]);
             $db->prepare("UPDATE user_contacts SET linked_user_id = ? WHERE linked_user_id IS NULL AND LOWER(contact_email) = LOWER(?)")
                ->execute([$user_id, $email]);
         }
         if ($phone !== '') {
-            $db->prepare("UPDATE league_members
-                          SET user_id = ?, $carry, contact_name = NULL, contact_email = NULL, contact_phone = NULL, invite_token = NULL
-                          WHERE user_id IS NULL AND contact_phone = ?
-                            AND (invited_user_id IS NULL OR invited_user_id = ?)")->execute([$user_id, $username, $phone, $user_id]);
             $db->prepare("UPDATE user_contacts SET linked_user_id = ? WHERE linked_user_id IS NULL AND contact_phone = ?")
                ->execute([$user_id, $phone]);
         }

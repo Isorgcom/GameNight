@@ -104,8 +104,10 @@ function v2_routes(): array {
         ['GET', '/leagues/{id}/players/{key}', 'read', 'One player\'s finished games in the league. {key} is a user id, or g_<name> for a guest without an account. Same range query as standings.',
             fn($a, $p, $q) => gn_player_history($db, $a, $p['id'], $p['key'], $q)],
 
-        ['DELETE', '/leagues/{id}/members/{mid}', 'events', 'Owner or manager. Remove someone from the league: a member, or a person added by contact who has not joined. A member with an account is told, which needs the messages scope too. The owner cannot be removed.',
-            fn($a, $p, $q, $b) => gn_league_member_remove($db, $a, $p['id'], $p['mid'])],
+        ['DELETE', '/leagues/{id}/members/{mid}', 'events', 'Owner or manager. Remove someone from the league: a member, or a person added by contact who has not joined. A member with an account is told, which needs the messages scope too, unless notify=false (query or body) removes them without telling them. The owner cannot be removed.',
+            fn($a, $p, $q, $b) => gn_league_member_remove($db, $a, $p['id'], $p['mid'], 0, v2_flag($b['notify'] ?? $q['notify'] ?? true))],
+        ['POST', '/leagues/{id}/members/{mid}/merge', 'events', 'Owner or manager. Merge a pending contact {mid} (pending in /leagues/{id}/members; looks_like names the member it resembles) into a member who has joined, for someone the league lists twice. Body: into (member_id of the member). The pending row is removed, its groups move to the member, its typed name becomes their known_as if they have none. Nobody is told.',
+            fn($a, $p, $q, $b) => gn_league_member_merge($db, $a, $p['id'], $p['mid'], (int)($b['into'] ?? 0))],
         ['PATCH', '/leagues/{id}/members/{mid}', 'events', 'Owner or manager. Change someone on the roster. A pending contact: name, email, phone (at least an email or a phone stays). A member with an account: known_as only. Only what you send changes.',
             fn($a, $p, $q, $b) => gn_league_member_update($db, $a, $p['id'], $p['mid'], $b)],
         ['POST', '/leagues/{id}/members/{mid}/resend', 'messages', 'Owner or manager. Send a pending contact their invitation to join again, with a fresh link.',
@@ -302,6 +304,12 @@ function v2_host_message(PDO $db, array $actor, int $event_id, array $b): array 
     foreach (['subject', 'body'] as $k) if (!is_string($b[$k] ?? null)) return gn_err('bad_field', "\"$k\" is required and must be text.", 400);
     $body = v2_text_or_html($b['body']);
     return gn_host_message_send($db, $actor, $event_id, ['subject' => $b['subject'], 'body' => $body, 'audience' => $b['audience'] ?? 'yes', 'confirm' => $b['confirm'] ?? null]);
+}
+
+/** A yes/no from a body (true/false) or a query string ("0", "false", "no" are no). */
+function v2_flag($v): bool {
+    if (is_bool($v)) return $v;
+    return !in_array(strtolower(trim((string)$v)), ['0', 'false', 'no', 'off'], true);
 }
 
 /** A body that uses formatting tags is HTML; anything else is plain text that keeps its line breaks. */
