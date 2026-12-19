@@ -1843,6 +1843,22 @@ JSON;
     // A picture on an event or post comment (v1.13.0): a basename under uploads/comments/.
     try { $pdo->exec("ALTER TABLE comments ADD COLUMN attachment TEXT"); } catch (Exception $e) {}
     try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_dm_msg_conv   ON dm_messages(conversation_id, id)"); } catch (Exception $e) {}
+    // Emoji reactions on a message (v1.54.0): one per person per message,
+    // from the allow-list in _dm.php (DM_REACTIONS). react_rev goes up on every
+    // add, swap or removal in a conversation, so the thread's 4-second poll can
+    // tell "nothing changed" from one number and fetch the reactions only then.
+    try { $pdo->exec("CREATE TABLE IF NOT EXISTS dm_reactions (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        message_id INTEGER NOT NULL,
+        user_id    INTEGER NOT NULL,
+        emoji      TEXT    NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (message_id, user_id),
+        FOREIGN KEY (message_id) REFERENCES dm_messages(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id)    REFERENCES users(id) ON DELETE CASCADE
+    )"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_dm_react_user ON dm_reactions(user_id, created_at)"); } catch (Exception $e) {}
+    try { $pdo->exec("ALTER TABLE dm_conversations ADD COLUMN react_rev INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
     // Event chat: a group conversation bound to an event. Membership is synced
     // from the roster (host + approved RSVP-yes registered guests + managers)
     // on open/send; one chat per event (partial unique index).

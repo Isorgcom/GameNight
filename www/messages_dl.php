@@ -285,7 +285,36 @@ switch ($action) {
                 'when'        => $when->format('M j g:ia'),
             ];
         }
-        ok(['messages' => $out]);
+        // Reactions come back only when the conversation's react_rev is not
+        // the one this screen already has, so a quiet poll stays a few bytes.
+        $rev = (int)$db->query('SELECT react_rev FROM dm_conversations WHERE id = ' . (int)$conv['id'])->fetchColumn();
+        $extra = ['react_rev' => $rev];
+        if (!isset($_POST['react_rev']) || (int)$_POST['react_rev'] !== $rev) {
+            $extra['reactions'] = (object)dm_reactions_for($db, (int)$conv['id'], (int)$me['cleared_before_id'], $uid);
+        }
+        ok(['messages' => $out] + $extra);
+    }
+
+    case 'react': {
+        // Put, swap or take off my emoji on one message (v1.54.0). Only someone
+        // in the conversation, only on a message they can still see, only an
+        // emoji from the list. Nobody is told: no bell, push, email or text.
+        [$conv, $other] = resolve_target($db, $current, $uid);
+        if (!$conv) fail('Unknown message.', 404);
+        $me = dm_participant($db, (int)$conv['id'], $uid);
+        if (!$me) fail('Unknown conversation.', 404);
+        $mid   = (int)($_POST['message_id'] ?? 0);
+        $emoji = (string)($_POST['emoji'] ?? '');
+        if ($emoji !== '' && !dm_reaction_allowed($emoji)) fail('That reaction is not available.');
+        $s = $db->prepare('SELECT id FROM dm_messages WHERE id = ? AND conversation_id = ? AND id > ?');
+        $s->execute([$mid, (int)$conv['id'], (int)$me['cleared_before_id']]);
+        if (!db_val($s)) fail('Unknown message.', 404);
+        $s = $db->prepare("SELECT COUNT(*) FROM dm_reactions WHERE user_id = ? AND created_at > datetime('now','-1 hour')");
+        $s->execute([$uid]);
+        if ($emoji !== '' && (int)db_val($s) >= DM_REACTIONS_PER_HOUR) fail('Slow down: you have hit the hourly reaction limit.', 429);
+        $what = dm_react($db, (int)$conv['id'], $uid, $mid, $emoji);
+        $map  = dm_reactions_for($db, (int)$conv['id'], (int)$me['cleared_before_id'], $uid, $mid);
+        ok(['result' => $what, 'message_id' => $mid, 'reactions' => $map[$mid] ?? []]);
     }
 
     case 'list_status': {
