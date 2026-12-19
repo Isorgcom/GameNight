@@ -63,6 +63,20 @@ if ($token === '' && $page_eid > 0) {
     $ev = $evq->fetch();
     $evq->closeCursor();
     if (!$ev) {
+        // A game its league lists on the league's public page (v1.54.2): the
+        // join view for it there, which shows only what that list shows.
+        // Anything else stays "not found", so this is no oracle for other events.
+        $siteToday = (new DateTime('now', new DateTimeZone(get_setting('timezone', 'UTC'))))->format('Y-m-d');
+        $pl = $db->prepare("SELECT l.slug FROM events e JOIN leagues l ON l.id = e.league_id
+                             WHERE e.id = ? AND l.public_page = 1 AND l.is_hidden = 0 AND l.slug IS NOT NULL AND l.slug <> ''
+                               AND e.visibility IN ('league', 'public') AND e.cancelled_at IS NULL
+                               AND COALESCE(NULLIF(e.end_date, ''), e.start_date) >= ?");
+        $pl->execute([$page_eid, $siteToday]);
+        $plSlug = (string)(db_val($pl) ?: '');
+        if ($plSlug !== '' && preg_match('/^[a-z0-9-]{1,60}$/', $plSlug)) {
+            header('Location: /league/' . $plSlug . '?event=' . $page_eid);
+            exit;
+        }
         http_response_code(404);
         ev_show_simple('Event not found', 'This event does not exist or you do not have access to it.');
         exit;

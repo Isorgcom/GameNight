@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.54.2] - 2026-12-19
+
+### Added
+
+- **A league's public page links its upcoming games.** Each game in "Upcoming events" on `/league/<slug>` is now a link (the whole row, with a hover and the keyboard focus ring). Someone who can already see the game (a member, an invitee, the host, or anyone signed in for a game marked public) goes straight to it. Anyone else gets a join view for that game at `/league/<slug>?event=<id>`: a card at the top with the game's title, date, time and venue (no more than the list already shows; never the description, address or who is coming), a line saying it is for the league's members, and the league's own Join, Request to join, or Log in / Create an account buttons. Signing in from there comes back to the same card; joining an open league lands on the game, and asking to join a league that approves says the game opens once they are let in. A game marked public sends a signed-out visitor to sign in and then straight to the game. A link to a game that is over, cancelled, invitees-only or not this league's shows the plain page with a note. `event.php` now sends a signed-in visitor without access to that join view instead of "Event not found", but only for a game its league's public page lists; anything else is still "not found". The shareable invite link is never used here. Closes issue 162.
+
 ## [v1.54.1] - 2026-12-19
 
 ### Changed
