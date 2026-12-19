@@ -143,21 +143,43 @@ $lastId = $messages ? (int)end($messages)['id'] : 0;
         .dt-members { font-size:.78rem; color:var(--fg-64748b, #64748b); margin:0 0 .9rem; }
         .dt-rm { font:inherit; font-weight:600; color:var(--fg-dc2626, #dc2626); background:none; border:0; padding:.1rem .2rem; cursor:pointer; text-decoration:underline; }
         .dt-msgs { display:flex; flex-direction:column; gap:.45rem; margin-bottom:1rem; }
-        /* A message is an item: the bubble and its react button on one line,
-           the reaction chips under it. Mine sit on the right, the button on
-           the bubble's inner side. */
+        /* A message is an item: the bubble on its line, the reaction chips
+           under it. Mine sit on the right. The picker opens on a right-click
+           or a long press on the bubble (v1.54.1); the react button beside it
+           is for the keyboard only, out of sight until it has keyboard focus. */
         .dt-item { position:relative; display:flex; flex-direction:column; align-items:flex-start; }
         .dt-item.mine { align-items:flex-end; }
-        .dt-line { display:flex; align-items:center; gap:.3rem; max-width:85%; min-width:0; }
-        .dt-item.mine .dt-line { flex-direction:row-reverse; }
-        .dt-react-btn { flex:none; width:32px; height:32px; border-radius:50%; border:1px solid var(--bd-e2e8f0, #e2e8f0); background:var(--bg-ffffff, #ffffff); font-size:1rem; line-height:1; cursor:pointer; opacity:0; transition:opacity .15s; padding:0; }
-        .dt-item:hover .dt-react-btn, .dt-item:focus-within .dt-react-btn, .dt-react-btn[aria-expanded="true"] { opacity:1; }
-        @media (hover: none) { .dt-react-btn { opacity:.6; } }
-        .dt-reacts { display:flex; flex-wrap:wrap; gap:.25rem; margin-top:.2rem; }
+        .dt-line { position:relative; display:flex; align-items:center; max-width:85%; min-width:0; }
+        .dt-react-btn { position:absolute; top:50%; left:calc(100% + .3rem); width:1px; height:1px; margin:0; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0; border-radius:50%; background:var(--bg-ffffff, #ffffff); font-size:1rem; line-height:1; cursor:pointer; }
+        .dt-item.mine .dt-react-btn { left:auto; right:calc(100% + .3rem); }
+        .dt-react-btn:focus-visible { width:32px; height:32px; margin-top:-16px; overflow:visible; clip-path:none; border:1px solid var(--bd-e2e8f0, #e2e8f0); }
+        /* Pressing and holding a bubble opens the picker on a touch screen, so
+           the phone's own text selection and callout stay out of its way
+           there (Copy in the picker stands in). Links and pictures keep theirs. */
+        @media (hover: none) {
+            .dt-bubble { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
+            .dt-bubble a, .dt-bubble img { -webkit-touch-callout:default; }
+        }
+        .dt-hint { margin:.4rem 0 0; font-size:.75rem; color:var(--fg-64748b, #64748b); }
+        .dt-hint-touch { display:none; }
+        @media (hover: none) { .dt-hint-mouse { display:none; } .dt-hint-touch { display:inline; } }
+        .dt-pick-copy { display:block; margin-top:.3rem; padding:.35rem .5rem; width:100%; border:0; border-top:1px solid var(--bd-e2e8f0, #e2e8f0); border-radius:0 0 10px 10px; background:none; font:inherit; font-size:.85rem; font-weight:600; color:var(--fg-334155, #334155); text-align:left; cursor:pointer; }
+        .dt-pick-copy:hover { background:var(--bg-f1f5f9, #f1f5f9); }
+        .dt-pick-copy[hidden] { display:none; }
+        /* Reactions sit on the bubble's top corner, as on an iPhone: the far
+           corner from the sender's side (top right on theirs, top left on
+           mine), a little over the edge, one round badge per emoji, each
+           overlapping the one before. The whole cluster is one button that
+           lists who reacted (v1.54.1). */
+        .dt-item.has-reacts { margin-top:.75rem; }
+        .dt-reacts { position:absolute; top:-1.1rem; right:-.55rem; z-index:2; }
+        .dt-item.mine .dt-reacts { right:auto; left:-.55rem; }
         .dt-reacts:empty { display:none; }
-        .dt-chip { font:inherit; font-size:.85rem; line-height:1.2; padding:.12rem .45rem; border-radius:999px; border:1px solid var(--bd-e2e8f0, #e2e8f0); background:var(--bg-f1f5f9, #f1f5f9); color:var(--fg-334155, #334155); cursor:pointer; min-height:28px; }
-        .dt-chip.mine { border-color:var(--bd-93c5fd, #93c5fd); background:var(--bg-eff6ff, #eff6ff); color:var(--fg-1d4ed8, #1d4ed8); }
-        .dt-chip-n { font-size:.75rem; font-weight:700; margin-left:.15rem; }
+        .dt-tap { display:flex; align-items:center; padding:0; margin:0; border:0; background:none; font:inherit; cursor:pointer; border-radius:999px; }
+        .dt-tap-e { display:inline-flex; align-items:center; justify-content:center; min-width:28px; height:28px; padding:0 .3rem; border-radius:999px; background:var(--bg-e2e8f0, #e2e8f0); color:var(--fg-334155, #334155); box-shadow:0 0 0 2px var(--bg, #f8fafc); font-size:.9rem; line-height:1; }
+        .dt-tap-e + .dt-tap-e { margin-left:-.3rem; }
+        .dt-tap-e.mine { background:var(--bg-dbeafe, #dbeafe); color:var(--fg-1d4ed8, #1d4ed8); box-shadow:0 0 0 2px var(--bg, #f8fafc), inset 0 0 0 1.5px var(--bd-93c5fd, #93c5fd); }
+        .dt-tap-n { font-size:.72rem; font-weight:700; margin-left:.12rem; }
         .dt-picker, .dt-who { position:absolute; z-index:30; background:var(--bg-ffffff, #ffffff); border:1px solid var(--bd-e2e8f0, #e2e8f0); border-radius:14px; box-shadow:0 6px 24px rgba(15,23,42,.16); padding:.3rem; }
         .dt-picker { bottom:100%; left:0; margin-bottom:.25rem; max-width:min(22rem, 100%); }
         .dt-item.mine .dt-picker { left:auto; right:0; }
@@ -252,7 +274,7 @@ $lastId = $messages ? (int)end($messages)['id'] : 0;
             try { $when = (new DateTime((string)$m['created_at'], $utc_tz))->setTimezone($viewer_tz)->format('M j g:ia'); }
             catch (Throwable $e) { $when = ''; }
         ?>
-        <div class="dt-item <?= $mine ? 'mine' : 'theirs' ?>" data-mid="<?= (int)$m['id'] ?>"><div class="dt-line"><div class="dt-bubble <?= $mine ? 'mine' : 'theirs' ?>"><?php if ($isGroup && !$mine): ?><div class="dt-sender"><?= avatar_html($m['username'], $m['avatar_path'] ?? null, 16) ?> <?= htmlspecialchars($m['username']) ?></div><?php endif; ?><?= dm_linkify($m['body']) ?><?= pictures_html(attachment_list($m['attachment'] ?? null), DM_UPLOAD_URL) ?><div class="dt-when"><?= htmlspecialchars($when) ?></div></div><button type="button" class="dt-react-btn" data-act="openReact" data-a1="<?= (int)$m['id'] ?>" data-a2="@self" aria-label="React to this message" aria-haspopup="true" aria-expanded="false">&#128578;</button></div><div class="dt-reacts"></div></div>
+        <div class="dt-item <?= $mine ? 'mine' : 'theirs' ?>" data-mid="<?= (int)$m['id'] ?>"><div class="dt-line"><div class="dt-bubble <?= $mine ? 'mine' : 'theirs' ?>"><?php if ($isGroup && !$mine): ?><div class="dt-sender"><?= avatar_html($m['username'], $m['avatar_path'] ?? null, 16) ?> <?= htmlspecialchars($m['username']) ?></div><?php endif; ?><?= dm_linkify($m['body']) ?><?= pictures_html(attachment_list($m['attachment'] ?? null), DM_UPLOAD_URL) ?><div class="dt-when"><?= htmlspecialchars($when) ?></div></div><button type="button" class="dt-react-btn" data-act="openReact" data-a1="<?= (int)$m['id'] ?>" data-a2="@self" aria-label="React to this message" aria-haspopup="true" aria-expanded="false">&#128578;</button><div class="dt-reacts"></div></div></div>
         <?php endforeach; endif; ?>
     </div>
 
@@ -265,6 +287,7 @@ $lastId = $messages ? (int)end($messages)['id'] : 0;
         <button class="btn btn-secondary" type="button" id="dtAttach" data-act="pickPicture" title="Attach a picture" aria-label="Attach a picture">&#128247;</button>
         <button class="btn" type="button" id="dtSend" data-act="sendMsg" data-a1="@self">Send</button>
     </div>
+    <p class="dt-hint" id="dtHint"><span class="dt-hint-mouse">Right-click a message to react or copy it.</span><span class="dt-hint-touch">Press and hold a message to react or copy it.</span></p>
 </div>
 <?php require __DIR__ . '/_footer.php'; ?>
 <script nonce="<?= csp_nonce() ?>">
@@ -331,7 +354,8 @@ function appendBubble(m) {
 // takes it off. Nobody is alerted. Everything here is built with DOM calls
 // and textContent; names come from other people.
 
-// The bubble inside its item: the react button beside it, the chips under it.
+// The bubble inside its item, with the (keyboard-only) react button and the
+// reactions on its corner.
 function messageItem(bubble, id, mine) {
     var item = document.createElement('div');
     item.className = 'dt-item ' + (mine ? 'mine' : 'theirs');
@@ -344,8 +368,8 @@ function messageItem(bubble, id, mine) {
         item.setAttribute('data-mid', String(id));
         line.appendChild(reactButton(id));
     }
+    line.appendChild(reacts);
     item.appendChild(line);
-    item.appendChild(reacts);
     return item;
 }
 function reactButton(id) {
@@ -368,27 +392,39 @@ function renderReacts(mid, list) {
     var item = itemFor(mid);
     if (!item) return;
     var box = item.querySelector('.dt-reacts');
+    var bubble = item.querySelector('.dt-bubble');
     box.replaceChildren();
-    (list || []).forEach(function (r) {
-        var c = document.createElement('button');
-        c.type = 'button';
-        c.className = 'dt-chip' + (r.mine ? ' mine' : '');
-        c.setAttribute('data-act', 'openWho');
-        c.setAttribute('data-a1', String(mid));
-        c.setAttribute('data-a2', '@self');
-        var names = (r.who || []).join(', ');
-        c.setAttribute('aria-label', emojiName(r.e) + ', ' + r.n + ': ' + names + '. Show who reacted');
-        c.title = names;
-        c.appendChild(document.createTextNode(r.e));
-        if (r.n > 1) {
-            var n = document.createElement('span');
-            n.className = 'dt-chip-n';
-            n.textContent = String(r.n);
-            c.appendChild(n);
-        }
-        box.appendChild(c);
-    });
-    item._reacts = list || [];
+    list = list || [];
+    item.classList.toggle('has-reacts', list.length > 0);
+    if (list.length) {
+        var tap = document.createElement('button');
+        tap.type = 'button';
+        tap.className = 'dt-tap';
+        tap.setAttribute('data-act', 'openWho');
+        tap.setAttribute('data-a1', String(mid));
+        tap.setAttribute('data-a2', '@self');
+        var said = [];
+        list.forEach(function (r) {
+            var names = (r.who || []).join(', ');
+            said.push(emojiName(r.e) + ' ' + r.n + ' (' + names + ')');
+            var e = document.createElement('span');
+            e.className = 'dt-tap-e' + (r.mine ? ' mine' : '');
+            e.title = names;
+            e.appendChild(document.createTextNode(r.e));
+            if (r.n > 1) {
+                var n = document.createElement('span');
+                n.className = 'dt-tap-n';
+                n.textContent = String(r.n);
+                e.appendChild(n);
+            }
+            tap.appendChild(e);
+        });
+        tap.setAttribute('aria-label', 'Reactions: ' + said.join(', ') + '. Show who reacted');
+        box.appendChild(tap);
+    }
+    // A short message is made wide enough to carry its reactions.
+    if (bubble) bubble.style.minWidth = list.length ? (box.offsetWidth + 4) + 'px' : '';
+    item._reacts = list;
 }
 function renderAllReactions(map) {
     map = map || {};
@@ -400,7 +436,7 @@ function renderAllReactions(map) {
     if (WHO_MID && itemFor(WHO_MID)) fillWho(WHO_MID);
 }
 
-var PICK_MID = 0, PICK_BTN = null, WHO_MID = 0, WHO_BTN = null;
+var PICK_MID = 0, PICK_BTN = null, PICK_BY_POINTER = false, WHO_MID = 0, WHO_BTN = null;
 var picker = null, whoBox = null;
 
 function pickButton(e, name) {
@@ -438,8 +474,34 @@ function buildPicker() {
     grid.id = 'dtPickGrid';
     grid.hidden = true;
     Object.keys(REACTIONS_MORE).forEach(function (e) { grid.appendChild(pickButton(e, REACTIONS_MORE[e])); });
+    var copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'dt-pick-copy';
+    copy.id = 'dtPickCopy';
+    copy.setAttribute('data-act', 'copyMessageText');
+    copy.textContent = '\u{1F4CB} Copy text';
     picker.appendChild(row);
     picker.appendChild(grid);
+    picker.appendChild(copy);
+}
+// The words of a message as its sender typed them: the bubble without the
+// sender's name, the pictures and the time. Links show their own text.
+function messageText(mid) {
+    var item = itemFor(mid);
+    var b = item && item.querySelector('.dt-bubble');
+    if (!b) return '';
+    var c = b.cloneNode(true);
+    c.querySelectorAll('.dt-sender, .dt-when, .pk-pics').forEach(function (n) { n.remove(); });
+    return c.textContent.trim();
+}
+function copyMessageText() {
+    var text = messageText(PICK_MID);
+    closeReactPopups(!PICK_BY_POINTER);
+    if (!text) return;
+    pkCopy(text).then(function (ok) {
+        if (typeof pkAnnounce === 'function') pkAnnounce(ok ? 'Message copied' : 'Could not copy the message');
+        if (!ok) pkAlert('Your browser would not let the page copy that. Select the text and copy it instead.');
+    });
 }
 function myReaction(mid) {
     var item = itemFor(mid), mine = '';
@@ -447,14 +509,18 @@ function myReaction(mid) {
     return mine;
 }
 
-function openReact(mid, btn) {
+// btn is the message's react button. byPointer: opened by a right-click or a
+// long press, so focus never goes back to that (hidden) button afterwards.
+function openReact(mid, btn, byPointer) {
+    mid = Number(mid);
     var again = PICK_MID === mid;
     closeReactPopups(false);
-    if (again) { btn.focus(); return; }
+    if (again) { if (!byPointer) btn.focus(); return; }
     var item = itemFor(mid);
     if (!item) return;
     if (!picker) buildPicker();
-    PICK_MID = mid; PICK_BTN = btn;
+    PICK_MID = mid; PICK_BTN = btn; PICK_BY_POINTER = !!byPointer;
+    picker.querySelector('#dtPickCopy').hidden = messageText(mid) === '';
     var mine = myReaction(mid);
     picker.querySelectorAll('.dt-pick[data-a1]').forEach(function (b) {
         b.setAttribute('aria-pressed', b.getAttribute('data-a1') === mine ? 'true' : 'false');
@@ -467,7 +533,7 @@ function openReact(mid, btn) {
     placePicker();
     btn.setAttribute('aria-expanded', 'true');
     var first = picker.querySelector('.dt-pick[aria-pressed="true"]') || picker.querySelector('.dt-pick');
-    if (first) first.focus();
+    if (first) first.focus({ preventScroll: true });
 }
 // Above the message, unless the site's sticky header (the first nav) would
 // cover it: then under it. Either way scrolled into view if it runs off.
@@ -486,9 +552,8 @@ function toggleMoreReactions() {
     if (!grid.hidden) { var f = grid.querySelector('.dt-pick'); if (f) f.focus(); }
 }
 function pickReaction(e) {
-    var mid = PICK_MID, btn = PICK_BTN;
-    closeReactPopups(false);
-    if (btn) btn.focus();
+    var mid = PICK_MID;
+    closeReactPopups(!PICK_BY_POINTER);
     sendReaction(mid, e);
 }
 function sendReaction(mid, e) {
@@ -556,29 +621,80 @@ function removeMyReaction() {
     var mid = WHO_MID, chip = WHO_BTN;
     closeReactPopups(false);
     sendReaction(mid, '');
-    var item = itemFor(mid);
-    var btn = item && item.querySelector('.dt-react-btn');
-    if (btn) btn.focus(); else if (chip) chip.focus();
+    if (chip && document.contains(chip)) chip.focus();
 }
 
 function closeReactPopups(refocus) {
     if (picker && picker.parentNode) picker.parentNode.removeChild(picker);
     if (whoBox && whoBox.parentNode) whoBox.parentNode.removeChild(whoBox);
     if (PICK_BTN) PICK_BTN.setAttribute('aria-expanded', 'false');
-    var back = PICK_BTN || WHO_BTN;
-    PICK_MID = 0; PICK_BTN = null; WHO_MID = 0; WHO_BTN = null;
+    var back = PICK_BY_POINTER ? WHO_BTN : (PICK_BTN || WHO_BTN);
+    PICK_MID = 0; PICK_BTN = null; PICK_BY_POINTER = false; WHO_MID = 0; WHO_BTN = null;
     if (refocus && back && document.contains(back)) back.focus();
 }
 // A press anywhere else closes them; the buttons that open them decide for
 // themselves (pressing the same one again closes it).
 document.addEventListener('pointerdown', function (e) {
     if (!(e.target instanceof Element)) return;
-    if (e.target.closest('.dt-picker, .dt-who, .dt-react-btn, .dt-chip')) return;
+    if (e.target.closest('.dt-picker, .dt-who, .dt-react-btn, .dt-tap')) return;
     if (PICK_MID || WHO_MID) closeReactPopups(false);
 });
 document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && (PICK_MID || WHO_MID)) { e.preventDefault(); closeReactPopups(true); }
 });
+
+// Right-click a bubble, or press and hold it on a touch screen, to open the
+// picker (v1.54.1). The browser keeps its own menu on a link or a picture,
+// with text selected, and with Shift held.
+function bubbleTarget(e) {
+    var t = e.target;
+    if (!(t instanceof Element)) return null;
+    var bubble = t.closest('.dt-bubble');
+    var item = bubble && bubble.closest('.dt-item[data-mid]');
+    if (!item || t.closest('a, img, video')) return null;
+    return item;
+}
+function openFromBubble(item) {
+    var mid = Number(item.getAttribute('data-mid'));
+    if (PICK_MID === mid) return;
+    openReact(mid, item.querySelector('.dt-react-btn'), true);
+}
+var dtMsgs = document.getElementById('dtMsgs');
+dtMsgs.addEventListener('contextmenu', function (e) {
+    var item = bubbleTarget(e);
+    if (!item || e.shiftKey) return;
+    var sel = window.getSelection();
+    if (sel && !sel.isCollapsed && item.contains(sel.anchorNode)) return;
+    e.preventDefault();
+    openFromBubble(item);
+});
+var PRESS = null;   // { timer, x, y, fired }
+function pressCancel() {
+    if (PRESS && PRESS.timer) clearTimeout(PRESS.timer);
+    if (PRESS && !PRESS.fired) PRESS = null;
+}
+dtMsgs.addEventListener('pointerdown', function (e) {
+    pressCancel();
+    if (e.pointerType !== 'touch' || !e.isPrimary) return;
+    var item = bubbleTarget(e);
+    if (!item) return;
+    PRESS = { x: e.clientX, y: e.clientY, fired: false, timer: setTimeout(function () {
+        if (!PRESS) return;
+        PRESS.fired = true; PRESS.timer = 0;
+        if (navigator.vibrate) { try { navigator.vibrate(10); } catch (err) {} }
+        openFromBubble(item);
+        // The tap that ends this press is not a tap.
+        setTimeout(function () { PRESS = null; }, 800);
+    }, 500) };
+});
+dtMsgs.addEventListener('pointermove', function (e) {
+    if (PRESS && !PRESS.fired && Math.hypot(e.clientX - PRESS.x, e.clientY - PRESS.y) > 10) pressCancel();
+});
+['pointerup', 'pointercancel'].forEach(function (t) { dtMsgs.addEventListener(t, pressCancel); });
+window.addEventListener('scroll', pressCancel, { passive: true, capture: true });
+dtMsgs.addEventListener('click', function (e) {
+    if (PRESS && PRESS.fired) { e.preventDefault(); e.stopPropagation(); PRESS = null; }
+}, true);
 
 renderAllReactions(REACTIONS_INITIAL);
 
