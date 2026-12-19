@@ -120,6 +120,11 @@ if ($conv && ($isEventChat || count($members) < MAX_DM_GROUP_MEMBERS)) {
     foreach ($members as $p) unset($addable[(int)$p['user_id']]);
 }
 
+// Reactions on what this viewer can see, drawn by the same script that keeps
+// them current (renderAllReactions), and the number the poll compares.
+$reactMap = $conv ? dm_reactions_for($db, (int)$conv['id'], $mark, $uid) : [];
+$reactRev = $conv ? (int)$db->query('SELECT react_rev FROM dm_conversations WHERE id = ' . (int)$conv['id'])->fetchColumn() : 0;
+
 $viewer_tz = new DateTimeZone(display_timezone($uid));
 $utc_tz    = new DateTimeZone('UTC');
 $lastId = $messages ? (int)end($messages)['id'] : 0;
@@ -138,7 +143,39 @@ $lastId = $messages ? (int)end($messages)['id'] : 0;
         .dt-members { font-size:.78rem; color:var(--fg-64748b, #64748b); margin:0 0 .9rem; }
         .dt-rm { font:inherit; font-weight:600; color:var(--fg-dc2626, #dc2626); background:none; border:0; padding:.1rem .2rem; cursor:pointer; text-decoration:underline; }
         .dt-msgs { display:flex; flex-direction:column; gap:.45rem; margin-bottom:1rem; }
-        .dt-bubble { max-width:78%; padding:.5rem .8rem; border-radius:12px; font-size:.9rem; white-space:pre-wrap; word-wrap:break-word; }
+        /* A message is an item: the bubble and its react button on one line,
+           the reaction chips under it. Mine sit on the right, the button on
+           the bubble's inner side. */
+        .dt-item { position:relative; display:flex; flex-direction:column; align-items:flex-start; }
+        .dt-item.mine { align-items:flex-end; }
+        .dt-line { display:flex; align-items:center; gap:.3rem; max-width:85%; min-width:0; }
+        .dt-item.mine .dt-line { flex-direction:row-reverse; }
+        .dt-react-btn { flex:none; width:32px; height:32px; border-radius:50%; border:1px solid var(--bd-e2e8f0, #e2e8f0); background:var(--bg-ffffff, #ffffff); font-size:1rem; line-height:1; cursor:pointer; opacity:0; transition:opacity .15s; padding:0; }
+        .dt-item:hover .dt-react-btn, .dt-item:focus-within .dt-react-btn, .dt-react-btn[aria-expanded="true"] { opacity:1; }
+        @media (hover: none) { .dt-react-btn { opacity:.6; } }
+        .dt-reacts { display:flex; flex-wrap:wrap; gap:.25rem; margin-top:.2rem; }
+        .dt-reacts:empty { display:none; }
+        .dt-chip { font:inherit; font-size:.85rem; line-height:1.2; padding:.12rem .45rem; border-radius:999px; border:1px solid var(--bd-e2e8f0, #e2e8f0); background:var(--bg-f1f5f9, #f1f5f9); color:var(--fg-334155, #334155); cursor:pointer; min-height:28px; }
+        .dt-chip.mine { border-color:var(--bd-93c5fd, #93c5fd); background:var(--bg-eff6ff, #eff6ff); color:var(--fg-1d4ed8, #1d4ed8); }
+        .dt-chip-n { font-size:.75rem; font-weight:700; margin-left:.15rem; }
+        .dt-picker, .dt-who { position:absolute; z-index:30; background:var(--bg-ffffff, #ffffff); border:1px solid var(--bd-e2e8f0, #e2e8f0); border-radius:14px; box-shadow:0 6px 24px rgba(15,23,42,.16); padding:.3rem; }
+        .dt-picker { bottom:100%; left:0; margin-bottom:.25rem; max-width:min(22rem, 100%); }
+        .dt-item.mine .dt-picker { left:auto; right:0; }
+        .dt-picker.below { bottom:auto; top:100%; margin:.25rem 0 0; }
+        .dt-pick-row { display:flex; flex-wrap:wrap; gap:.1rem; }
+        .dt-pick-grid { display:grid; grid-template-columns:repeat(auto-fill, 2.4rem); gap:.1rem; margin-top:.3rem; padding-top:.3rem; border-top:1px solid var(--bd-e2e8f0, #e2e8f0); max-height:12rem; overflow-y:auto; }
+        .dt-pick-grid[hidden] { display:none; }
+        .dt-pick { width:2.4rem; height:2.4rem; border:0; border-radius:10px; background:none; font-size:1.35rem; line-height:1; cursor:pointer; padding:0; }
+        .dt-pick:hover, .dt-pick[aria-pressed="true"] { background:var(--bg-eff6ff, #eff6ff); }
+        .dt-pick[aria-pressed="true"] { box-shadow:inset 0 0 0 2px var(--bd-93c5fd, #93c5fd); }
+        .dt-pick-more { font-size:1.1rem; font-weight:700; color:var(--fg-64748b, #64748b); }
+        .dt-who { top:100%; left:0; margin-top:.25rem; min-width:12rem; max-width:min(20rem, 100%); padding:.5rem .7rem; font-size:.85rem; color:var(--fg-1e293b, #1e293b); }
+        .dt-item.mine .dt-who { left:auto; right:0; }
+        .dt-who ul { list-style:none; margin:0; padding:0; max-height:12rem; overflow-y:auto; }
+        .dt-who li { display:flex; gap:.5rem; align-items:center; padding:.15rem 0; }
+        .dt-who-e { font-size:1.1rem; width:1.5rem; text-align:center; }
+        .dt-who-rm { margin-top:.4rem; font:inherit; font-size:.8rem; font-weight:600; color:var(--fg-dc2626, #dc2626); background:none; border:0; padding:.2rem 0; cursor:pointer; text-decoration:underline; }
+        .dt-bubble { max-width:100%; min-width:0; padding:.5rem .8rem; border-radius:12px; font-size:.9rem; white-space:pre-wrap; word-wrap:break-word; }
         .dt-bubble.theirs { background:var(--bg-f1f5f9, #f1f5f9); color:var(--fg-1e293b, #1e293b); align-self:flex-start; border-bottom-left-radius:4px; }
         .dt-bubble.mine { background:#2563eb; color:#fff; align-self:flex-end; border-bottom-right-radius:4px; }
         .dt-bubble a { color:inherit; text-decoration:underline; word-break:break-all; }
@@ -215,7 +252,7 @@ $lastId = $messages ? (int)end($messages)['id'] : 0;
             try { $when = (new DateTime((string)$m['created_at'], $utc_tz))->setTimezone($viewer_tz)->format('M j g:ia'); }
             catch (Throwable $e) { $when = ''; }
         ?>
-        <div class="dt-bubble <?= $mine ? 'mine' : 'theirs' ?>"><?php if ($isGroup && !$mine): ?><div class="dt-sender"><?= avatar_html($m['username'], $m['avatar_path'] ?? null, 16) ?> <?= htmlspecialchars($m['username']) ?></div><?php endif; ?><?= dm_linkify($m['body']) ?><?= pictures_html(attachment_list($m['attachment'] ?? null), DM_UPLOAD_URL) ?><div class="dt-when"><?= htmlspecialchars($when) ?></div></div>
+        <div class="dt-item <?= $mine ? 'mine' : 'theirs' ?>" data-mid="<?= (int)$m['id'] ?>"><div class="dt-line"><div class="dt-bubble <?= $mine ? 'mine' : 'theirs' ?>"><?php if ($isGroup && !$mine): ?><div class="dt-sender"><?= avatar_html($m['username'], $m['avatar_path'] ?? null, 16) ?> <?= htmlspecialchars($m['username']) ?></div><?php endif; ?><?= dm_linkify($m['body']) ?><?= pictures_html(attachment_list($m['attachment'] ?? null), DM_UPLOAD_URL) ?><div class="dt-when"><?= htmlspecialchars($when) ?></div></div><button type="button" class="dt-react-btn" data-act="openReact" data-a1="<?= (int)$m['id'] ?>" data-a2="@self" aria-label="React to this message" aria-haspopup="true" aria-expanded="false">&#128578;</button></div><div class="dt-reacts"></div></div>
         <?php endforeach; endif; ?>
     </div>
 
@@ -236,6 +273,10 @@ var CONV = <?= $conv ? (int)$conv['id'] : 0 ?>;
 var OTHER = <?= $other ? (int)$other['id'] : 0 ?>;
 var IS_GROUP = <?= $isGroup ? 'true' : 'false' ?>;
 var LAST_ID = <?= $lastId ?>;
+var REACT_REV = <?= $reactRev ?>;
+var REACTIONS_QUICK = <?= js_json(DM_REACTIONS_QUICK) ?>;
+var REACTIONS_MORE = <?= js_json(DM_REACTIONS_MORE) ?>;
+var REACTIONS_INITIAL = <?= js_json((object)$reactMap) ?>;
 
 function post(data) {
     var fd = new FormData();
@@ -280,9 +321,266 @@ function appendBubble(m) {
     w.className = 'dt-when';
     w.textContent = m.when || '';
     d.appendChild(w);
-    document.getElementById('dtMsgs').appendChild(d);
-    d.scrollIntoView({ block: 'nearest' });
+    var item = messageItem(d, m.id, m.mine);
+    document.getElementById('dtMsgs').appendChild(item);
+    item.scrollIntoView({ block: 'nearest' });
 }
+
+// ── Reactions (v1.54.0) ─────────────────────────────────────────────────────
+// One per person per message: picking another swaps it, picking the same one
+// takes it off. Nobody is alerted. Everything here is built with DOM calls
+// and textContent; names come from other people.
+
+// The bubble inside its item: the react button beside it, the chips under it.
+function messageItem(bubble, id, mine) {
+    var item = document.createElement('div');
+    item.className = 'dt-item ' + (mine ? 'mine' : 'theirs');
+    var line = document.createElement('div');
+    line.className = 'dt-line';
+    line.appendChild(bubble);
+    var reacts = document.createElement('div');
+    reacts.className = 'dt-reacts';
+    if (id) {
+        item.setAttribute('data-mid', String(id));
+        line.appendChild(reactButton(id));
+    }
+    item.appendChild(line);
+    item.appendChild(reacts);
+    return item;
+}
+function reactButton(id) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'dt-react-btn';
+    b.setAttribute('data-act', 'openReact');
+    b.setAttribute('data-a1', String(id));
+    b.setAttribute('data-a2', '@self');
+    b.setAttribute('aria-label', 'React to this message');
+    b.setAttribute('aria-haspopup', 'true');
+    b.setAttribute('aria-expanded', 'false');
+    b.textContent = '\u{1F642}';
+    return b;
+}
+function itemFor(mid) { return document.querySelector('.dt-item[data-mid="' + Number(mid) + '"]'); }
+function emojiName(e) { return REACTIONS_QUICK[e] || REACTIONS_MORE[e] || 'Reaction'; }
+
+function renderReacts(mid, list) {
+    var item = itemFor(mid);
+    if (!item) return;
+    var box = item.querySelector('.dt-reacts');
+    box.replaceChildren();
+    (list || []).forEach(function (r) {
+        var c = document.createElement('button');
+        c.type = 'button';
+        c.className = 'dt-chip' + (r.mine ? ' mine' : '');
+        c.setAttribute('data-act', 'openWho');
+        c.setAttribute('data-a1', String(mid));
+        c.setAttribute('data-a2', '@self');
+        var names = (r.who || []).join(', ');
+        c.setAttribute('aria-label', emojiName(r.e) + ', ' + r.n + ': ' + names + '. Show who reacted');
+        c.title = names;
+        c.appendChild(document.createTextNode(r.e));
+        if (r.n > 1) {
+            var n = document.createElement('span');
+            n.className = 'dt-chip-n';
+            n.textContent = String(r.n);
+            c.appendChild(n);
+        }
+        box.appendChild(c);
+    });
+    item._reacts = list || [];
+}
+function renderAllReactions(map) {
+    map = map || {};
+    document.querySelectorAll('.dt-item[data-mid]').forEach(function (item) {
+        var mid = item.getAttribute('data-mid');
+        renderReacts(mid, map[mid] || []);
+    });
+    // A list that is open follows the change.
+    if (WHO_MID && itemFor(WHO_MID)) fillWho(WHO_MID);
+}
+
+var PICK_MID = 0, PICK_BTN = null, WHO_MID = 0, WHO_BTN = null;
+var picker = null, whoBox = null;
+
+function pickButton(e, name) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'dt-pick';
+    b.setAttribute('data-act', 'pickReaction');
+    b.setAttribute('data-a1', e);
+    b.setAttribute('aria-label', name);
+    b.setAttribute('aria-pressed', 'false');
+    b.title = name;
+    b.textContent = e;
+    return b;
+}
+function buildPicker() {
+    picker = document.createElement('div');
+    picker.className = 'dt-picker';
+    picker.id = 'dtPicker';
+    picker.setAttribute('role', 'group');
+    picker.setAttribute('aria-label', 'Pick a reaction');
+    var row = document.createElement('div');
+    row.className = 'dt-pick-row';
+    Object.keys(REACTIONS_QUICK).forEach(function (e) { row.appendChild(pickButton(e, REACTIONS_QUICK[e])); });
+    var more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'dt-pick dt-pick-more';
+    more.id = 'dtPickMore';
+    more.setAttribute('data-act', 'toggleMoreReactions');
+    more.setAttribute('aria-label', 'More reactions');
+    more.setAttribute('aria-expanded', 'false');
+    more.textContent = '+';
+    row.appendChild(more);
+    var grid = document.createElement('div');
+    grid.className = 'dt-pick-grid';
+    grid.id = 'dtPickGrid';
+    grid.hidden = true;
+    Object.keys(REACTIONS_MORE).forEach(function (e) { grid.appendChild(pickButton(e, REACTIONS_MORE[e])); });
+    picker.appendChild(row);
+    picker.appendChild(grid);
+}
+function myReaction(mid) {
+    var item = itemFor(mid), mine = '';
+    ((item && item._reacts) || []).forEach(function (r) { if (r.mine) mine = r.e; });
+    return mine;
+}
+
+function openReact(mid, btn) {
+    var again = PICK_MID === mid;
+    closeReactPopups(false);
+    if (again) { btn.focus(); return; }
+    var item = itemFor(mid);
+    if (!item) return;
+    if (!picker) buildPicker();
+    PICK_MID = mid; PICK_BTN = btn;
+    var mine = myReaction(mid);
+    picker.querySelectorAll('.dt-pick[data-a1]').forEach(function (b) {
+        b.setAttribute('aria-pressed', b.getAttribute('data-a1') === mine ? 'true' : 'false');
+    });
+    // The grid opens by itself when my reaction lives in it.
+    var inMore = mine !== '' && !REACTIONS_QUICK[mine];
+    picker.querySelector('#dtPickGrid').hidden = !inMore;
+    picker.querySelector('#dtPickMore').setAttribute('aria-expanded', inMore ? 'true' : 'false');
+    item.appendChild(picker);
+    placePicker();
+    btn.setAttribute('aria-expanded', 'true');
+    var first = picker.querySelector('.dt-pick[aria-pressed="true"]') || picker.querySelector('.dt-pick');
+    if (first) first.focus();
+}
+// Above the message, unless the site's sticky header (the first nav) would
+// cover it: then under it. Either way scrolled into view if it runs off.
+function placePicker() {
+    picker.classList.remove('below');
+    var nav = document.querySelector('nav');
+    var limit = nav ? Math.max(0, nav.getBoundingClientRect().bottom) : 0;
+    if (picker.getBoundingClientRect().top < limit + 8) picker.classList.add('below');
+    picker.scrollIntoView({ block: 'nearest' });
+}
+function toggleMoreReactions() {
+    var grid = picker.querySelector('#dtPickGrid');
+    grid.hidden = !grid.hidden;
+    picker.querySelector('#dtPickMore').setAttribute('aria-expanded', grid.hidden ? 'false' : 'true');
+    placePicker();
+    if (!grid.hidden) { var f = grid.querySelector('.dt-pick'); if (f) f.focus(); }
+}
+function pickReaction(e) {
+    var mid = PICK_MID, btn = PICK_BTN;
+    closeReactPopups(false);
+    if (btn) btn.focus();
+    sendReaction(mid, e);
+}
+function sendReaction(mid, e) {
+    post({ action: 'react', message_id: mid, emoji: e }).then(function (j) {
+        if (!j.ok) { pkAlert(j.error || 'That did not go through.'); return; }
+        renderReacts(mid, j.reactions);
+        if (WHO_MID === mid) fillWho(mid);
+        if (typeof pkAnnounce === 'function') {
+            pkAnnounce(j.result === 'removed' ? 'Reaction removed' : 'Reacted ' + emojiName(e));
+        }
+    }, function () { pkAlert('That did not go through. Check your connection and try again.'); });
+}
+
+function openWho(mid, chip) {
+    var again = WHO_MID === mid;
+    closeReactPopups(false);
+    if (again) { chip.focus(); return; }
+    var item = itemFor(mid);
+    if (!item) return;
+    if (!whoBox) {
+        whoBox = document.createElement('div');
+        whoBox.className = 'dt-who';
+        whoBox.id = 'dtWho';
+        whoBox.setAttribute('role', 'dialog');
+        whoBox.setAttribute('aria-label', 'Who reacted');
+        whoBox.tabIndex = -1;
+    }
+    WHO_MID = mid; WHO_BTN = chip;
+    item.appendChild(whoBox);
+    fillWho(mid);
+    whoBox.scrollIntoView({ block: 'nearest' });
+    whoBox.focus({ preventScroll: true });
+}
+function fillWho(mid) {
+    var item = itemFor(mid);
+    var list = (item && item._reacts) || [];
+    if (!list.length) { closeReactPopups(false); return; }
+    var ul = document.createElement('ul');
+    var mine = false;
+    list.forEach(function (r) {
+        if (r.mine) mine = true;
+        (r.who || []).forEach(function (name) {
+            var li = document.createElement('li');
+            var e = document.createElement('span');
+            e.className = 'dt-who-e';
+            e.textContent = r.e;
+            e.setAttribute('aria-label', emojiName(r.e));
+            var n = document.createElement('span');
+            n.textContent = name;
+            li.appendChild(e); li.appendChild(n);
+            ul.appendChild(li);
+        });
+    });
+    whoBox.replaceChildren(ul);
+    if (mine) {
+        var rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'dt-who-rm';
+        rm.setAttribute('data-act', 'removeMyReaction');
+        rm.textContent = 'Remove your reaction';
+        whoBox.appendChild(rm);
+    }
+}
+function removeMyReaction() {
+    var mid = WHO_MID, chip = WHO_BTN;
+    closeReactPopups(false);
+    sendReaction(mid, '');
+    var item = itemFor(mid);
+    var btn = item && item.querySelector('.dt-react-btn');
+    if (btn) btn.focus(); else if (chip) chip.focus();
+}
+
+function closeReactPopups(refocus) {
+    if (picker && picker.parentNode) picker.parentNode.removeChild(picker);
+    if (whoBox && whoBox.parentNode) whoBox.parentNode.removeChild(whoBox);
+    if (PICK_BTN) PICK_BTN.setAttribute('aria-expanded', 'false');
+    var back = PICK_BTN || WHO_BTN;
+    PICK_MID = 0; PICK_BTN = null; WHO_MID = 0; WHO_BTN = null;
+    if (refocus && back && document.contains(back)) back.focus();
+}
+// A press anywhere else closes them; the buttons that open them decide for
+// themselves (pressing the same one again closes it).
+document.addEventListener('pointerdown', function (e) {
+    if (!(e.target instanceof Element)) return;
+    if (e.target.closest('.dt-picker, .dt-who, .dt-react-btn, .dt-chip')) return;
+    if (PICK_MID || WHO_MID) closeReactPopups(false);
+});
+document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && (PICK_MID || WHO_MID)) { e.preventDefault(); closeReactPopups(true); }
+});
+
+renderAllReactions(REACTIONS_INITIAL);
 
 // Pictures ride with a message (up to six): picked with the 📷 button, or
 // pasted into the box (a screenshot, say). They show as thumbnails INSIDE the
@@ -350,7 +648,7 @@ function sendMsg(btn) {
     };
     var p = post(data).then(function(j) {
         if (!j.ok) { putBack(j.error || 'Send failed.'); return; }
-        appendBubble({ mine: true, body: body, attachments: j.attachments || [], when: 'now' });
+        appendBubble({ id: j.id || 0, mine: true, body: body, attachments: j.attachments || [], when: 'now' });
         if (j.id) LAST_ID = Math.max(LAST_ID, j.id);
         if (j.conv_id && !CONV) CONV = j.conv_id;
     }, function () {
@@ -415,7 +713,7 @@ document.getElementById('dtBody').addEventListener('keydown', function(e) {
 setInterval(function() {
     if (document.hidden) return;
     if (!CONV && !OTHER) return;
-    post({ action: 'since', after_id: LAST_ID }).then(function(j) {
+    post({ action: 'since', after_id: LAST_ID, react_rev: REACT_REV }).then(function(j) {
         if (!j.ok || !j.messages) return;
         var incoming = false;
         j.messages.forEach(function(m) {
@@ -423,6 +721,9 @@ setInterval(function() {
             LAST_ID = m.id;
             if (!m.mine) { appendBubble(m); incoming = true; }
         });
+        // Only sent when something changed since REACT_REV. A reaction never chimes.
+        if (j.reactions) renderAllReactions(j.reactions);
+        if (typeof j.react_rev === 'number') REACT_REV = j.react_rev;
         if (incoming && typeof window.gnChime === 'function') window.gnChime();
     }).catch(function() {});
 }, 4000);

@@ -336,6 +336,99 @@ function dm_linkify(string $text): string {
     );
 }
 
+/**
+ * Emoji reactions (v1.54.0). The only emoji a reaction can be: the quick six
+ * shown in the bar, then the "more" grid. Each maps to the name a screen
+ * reader says. Anything not in this list is refused, so a reaction can never
+ * carry free text.
+ */
+const DM_REACTIONS_QUICK = [
+    '👍' => 'Thumbs up', '❤️' => 'Heart', '😂' => 'Laughing', '😮' => 'Surprised',
+    '😢' => 'Sad', '🎉' => 'Party',
+];
+const DM_REACTIONS_MORE = [
+    '👎' => 'Thumbs down', '🔥' => 'Fire', '💯' => 'Hundred', '👏' => 'Clapping',
+    '🙌' => 'Raised hands', '🙏' => 'Thank you', '💪' => 'Flexed arm', '🤞' => 'Fingers crossed',
+    '👀' => 'Eyes', '🤔' => 'Thinking', '😎' => 'Cool', '😅' => 'Phew',
+    '🤣' => 'Rolling on the floor', '😍' => 'Heart eyes', '😬' => 'Grimace', '😡' => 'Angry',
+    '🤯' => 'Mind blown', '🥳' => 'Celebrating', '😴' => 'Sleepy', '🤑' => 'Money face',
+    '🃏' => 'Joker', '♠️' => 'Spades', '♥️' => 'Hearts', '♦️' => 'Diamonds',
+    '♣️' => 'Clubs', '🎲' => 'Dice', '💰' => 'Money bag', '💸' => 'Money flying away',
+    '🏆' => 'Trophy', '🐟' => 'Fish', '🦈' => 'Shark', '🍕' => 'Pizza',
+    '🍺' => 'Beer', '🥃' => 'Whisky', '⏰' => 'Alarm clock', '✅' => 'Yes',
+];
+const DM_REACTIONS_PER_HOUR = 300;
+
+function dm_reaction_allowed(string $emoji): bool {
+    return isset(DM_REACTIONS_QUICK[$emoji]) || isset(DM_REACTIONS_MORE[$emoji]);
+}
+
+/**
+ * The reactions on a conversation's messages newer than $after (the viewer's
+ * cleared_before_id), grouped for the thread: message id => list of
+ * ['e' => emoji, 'n' => count, 'who' => [names], 'mine' => bool], in the order
+ * each emoji first appeared. The viewer is named "You" and listed first.
+ * $only_mid limits it to one message.
+ */
+function dm_reactions_for(PDO $db, int $conv_id, int $after, int $viewer, int $only_mid = 0): array {
+    $sql = 'SELECT r.message_id, r.emoji, r.user_id, u.username
+              FROM dm_reactions r
+              JOIN dm_messages m ON m.id = r.message_id
+              JOIN users u ON u.id = r.user_id
+             WHERE m.conversation_id = ? AND m.id > ?' . ($only_mid ? ' AND m.id = ?' : '') . '
+             ORDER BY r.message_id, r.id';
+    $q = $db->prepare($sql);
+    $q->execute($only_mid ? [$conv_id, $after, $only_mid] : [$conv_id, $after]);
+    $rows = $q->fetchAll();
+    $out = [];
+    foreach ($rows as $r) {
+        $mid = (int)$r['message_id'];
+        $e   = (string)$r['emoji'];
+        $me  = (int)$r['user_id'] === $viewer;
+        if (!isset($out[$mid][$e])) $out[$mid][$e] = ['e' => $e, 'n' => 0, 'who' => [], 'mine' => false];
+        $out[$mid][$e]['n']++;
+        if ($me) { $out[$mid][$e]['mine'] = true; array_unshift($out[$mid][$e]['who'], 'You'); }
+        else     { $out[$mid][$e]['who'][] = (string)$r['username']; }
+    }
+    foreach ($out as $mid => $byEmoji) $out[$mid] = array_values($byEmoji);
+    return $out;
+}
+
+/**
+ * Set, swap or take off $uid's reaction on a message (one per person per
+ * message). The same emoji as the one already there, or '', takes it off.
+ * Bumps the conversation's react_rev when anything changed. Tells nobody:
+ * a reaction writes no bell row and queues no alert. Returns 'added',
+ * 'changed', 'removed' or 'none'. The caller has checked the person is in the
+ * conversation, the message is theirs to see, and the emoji is allowed.
+ */
+function dm_react(PDO $db, int $conv_id, int $uid, int $message_id, string $emoji): string {
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $cur = $db->prepare('SELECT emoji FROM dm_reactions WHERE message_id = ? AND user_id = ?');
+        $cur->execute([$message_id, $uid]);
+        $was = $cur->fetchColumn();
+        $cur->closeCursor();
+        $was = $was === false ? null : (string)$was;
+        if ($emoji === '' || $emoji === $was) {
+            if ($was === null) { $db->exec('ROLLBACK'); return 'none'; }
+            $db->prepare('DELETE FROM dm_reactions WHERE message_id = ? AND user_id = ?')->execute([$message_id, $uid]);
+            $what = 'removed';
+        } else {
+            $db->prepare('INSERT INTO dm_reactions (message_id, user_id, emoji) VALUES (?, ?, ?)
+                          ON CONFLICT (message_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = CURRENT_TIMESTAMP')
+               ->execute([$message_id, $uid, $emoji]);
+            $what = $was === null ? 'added' : 'changed';
+        }
+        $db->prepare('UPDATE dm_conversations SET react_rev = react_rev + 1 WHERE id = ?')->execute([$conv_id]);
+        $db->commit();
+        return $what;
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+}
+
 /** The bell/thread link for a conversation from a given recipient's seat. */
 function dm_thread_link(array $conv, int $sender_id): string {
     return !empty($conv['is_group'])
