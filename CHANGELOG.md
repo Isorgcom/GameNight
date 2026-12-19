@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.54.1] - 2026-12-19
+
 ### Changed
 
 - **Reactions open from the message itself, and a message's text can be copied.** On a computer, right-click a message in a chat to react to it; on a phone, press and hold it for half a second. The 🙂 button beside each message is gone from view: it is still there for someone using the keyboard, and shows itself when Tab reaches it. The browser keeps its own right-click menu on a link or a picture, when text in the message is selected, and when Shift is held. The picker has a new **Copy text** button, which copies the words of the message without the sender's name or the time; on a phone it stands in for selecting the text, which is turned off in chat bubbles there so that pressing and holding opens the picker instead of the phone's selection handles. A line under the message box says how ("Right-click a message" or "Press and hold a message"). Reactions now sit on the message's top corner as on an iPhone, a little over its edge (top right on other people's messages, top left on your own), one round badge per emoji, overlapping side by side, with a count when more than one person picked it; your own is light blue. Tapping them lists who reacted. All in `www/message_thread.php`; nothing changes on the server.
