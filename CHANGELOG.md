@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.54.0] - 2026-12-19
+
 ### Added
 
 - **Emoji reactions in chats.** A message in a direct message, a group or an event chat can now get an emoji instead of a reply: hover over it (or tap the small face beside it on a phone) and pick 👍 ❤️ 😂 😮 😢 🎉, or **+** for a grid of thirty-six more, poker suits and chips included. Each person has one reaction per message, as in Messenger: picking another swaps it, and picking the same one again takes it off. The reactions show as chips under the message with a count, and tapping a chip lists who reacted, with **Remove your reaction** on your own. Other screens see them within the chat's usual four seconds, without a reload. A reaction tells nobody: no bell, push, email or text, so a busy chat stays quiet. Only people in the conversation can react, only to messages they can still see, and only with emoji from the site's list (`DM_REACTIONS_QUICK` and `DM_REACTIONS_MORE` in `www/_dm.php`), at most 300 an hour. New table `dm_reactions` (one row per person per message, removed with the message or the account) and column `dm_conversations.react_rev`, which the four-second check compares so that a quiet chat still sends no reactions back; action `react` in `www/messages_dl.php`. Not in the API or the Claude connector yet. Closes issue 157.
