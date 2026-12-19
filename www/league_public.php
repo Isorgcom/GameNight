@@ -188,6 +188,51 @@ $ev = $db->prepare(
 $ev->execute([$league_id, $today]);
 $events = $ev->fetchAll();
 
+// Each row links somewhere the viewer may go (v1.54.2): the event itself when
+// they can already see it, otherwise this page's join view for that game
+// (?event=<id>), which shows only what the row shows. event.php still does
+// its own check either way.
+$canSee = [];
+if ($user && $events) {
+    $vis = event_visibility_sql('e', (int)$user['id']);
+    $ids = array_map('intval', array_column($events, 'id'));
+    $cs = $db->prepare('SELECT e.id FROM events e WHERE e.id IN (' . implode(',', $ids) . ") AND {$vis['sql']}");
+    $cs->execute($vis['params']);
+    foreach ($cs->fetchAll(PDO::FETCH_COLUMN) as $cid) $canSee[(int)$cid] = true;
+}
+
+// The join view for one game: same allow-list and the same rules as the list
+// above, looked up on its own so a game past the first twenty still opens.
+// Someone who can see it goes straight to it; a game that is no longer listed
+// (over, cancelled, made invitees-only) falls back to the plain page with a note.
+$focus = null;
+$focusGone = false;
+$focusId = (int)($_GET['event'] ?? 0);
+if ($focusId > 0) {
+    $fq = $db->prepare(
+        "SELECT e.id, e.title, e.start_date, e.end_date, e.start_time, e.end_time, e.venue_name, e.visibility
+           FROM events e
+          WHERE e.id = ? AND e.league_id = ? AND e.visibility IN ('league', 'public')
+            AND e.cancelled_at IS NULL
+            AND COALESCE(NULLIF(e.end_date, ''), e.start_date) >= ?"
+    );
+    $fq->execute([$focusId, $league_id, $today]);
+    $focus = $fq->fetch() ?: null;
+    $fq->closeCursor();
+    if (!$focus) {
+        $focusGone = true;
+    } elseif ($user) {
+        $vis = event_visibility_sql('e', (int)$user['id']);
+        $fv = $db->prepare("SELECT 1 FROM events e WHERE e.id = ? AND {$vis['sql']}");
+        $fv->execute(array_merge([$focusId], $vis['params']));
+        $see = db_val($fv);
+        if ($see) {
+            header('Location: /event.php?id=' . $focusId);
+            exit;
+        }
+    }
+}
+
 // Stats teaser: collapsed version of the league.php all-time leaderboard.
 // Names are truncated to "First L." and money columns are deliberately absent.
 // The same ranked rows as the league's own stats tab, cut to the top five;
@@ -217,7 +262,8 @@ $icsUrl   = $pubUrl . '.ics';
 // Subscribe action uses webcal and the plain https URL is offered separately
 // for Google Calendar (which wants it pasted into "From URL") and downloads.
 $webcalUrl = preg_replace('#^https?://#i', 'webcal://', $icsUrl);
-$joinRet  = $pubPath . '?join=1';
+$focusQs  = $focus ? '?event=' . (int)$focus['id'] : '';
+$joinRet  = $pubPath . ($focus ? $focusQs . '&join=1' : '?join=1');
 $allowReg = get_setting('allow_registration', '1') === '1';
 $ogDesc   = trim(mb_substr(strip_tags((string)($league['description'] ?? '')), 0, 200));
 if ($ogDesc === '') $ogDesc = 'Upcoming events for ' . $league['name'] . ' on ' . $site_name . '.';
@@ -259,7 +305,7 @@ $autoJoin = $user && $myRole === null && !$pending && ($_GET['join'] ?? '') === 
                 'eventAttendanceMode' => 'https://schema.org/OfflineEventAttendanceMode',
                 'eventStatus'         => 'https://schema.org/EventScheduled',
                 'organizer'           => ['@id' => $pubUrl . '#org'],
-                'url'                 => $pubUrl,
+                'url'                 => $pubUrl . '?event=' . (int)$evRow['id'],
             ];
             $ed = trim((string)($evRow['end_date'] ?? ''));
             $et = trim((string)($evRow['end_time'] ?? ''));
@@ -294,6 +340,17 @@ $autoJoin = $user && $myRole === null && !$pending && ($_GET['join'] ?? '') === 
         .lp-section { margin: 0 0 2rem; }
         .lp-section h2 { font-size: 1.15rem; font-weight: 700; color: var(--fg-0f172a, #0f172a); margin-bottom: .8rem; display: flex; align-items: center; gap: .5rem; }
         .lp-ev { display: flex; gap: 1rem; align-items: baseline; padding: .7rem .9rem; border: 1px solid var(--bd-e2e8f0, #e2e8f0); border-radius: 10px; background: var(--bg-ffffff, #ffffff); margin-bottom: .55rem; flex-wrap: wrap; }
+        /* A row is a link to the game (v1.54.2): the whole row, with a hover and
+           the site's focus ring; the arrow says it goes somewhere. */
+        a.lp-ev { text-decoration: none; color: inherit; transition: border-color .15s, background-color .15s; }
+        a.lp-ev:hover { border-color: var(--bd-93c5fd, #93c5fd); background: var(--bg-eff6ff, #eff6ff); }
+        .lp-ev-go { color: var(--fg-2563eb, #2563eb); font-weight: 700; }
+        .lp-focus { border: 2px solid var(--bd-93c5fd, #93c5fd); background: var(--bg-eff6ff, #eff6ff); border-radius: 12px; padding: 1rem 1.15rem; margin: .5rem 0 1.5rem; }
+        .lp-focus h2 { font-size: 1.15rem; font-weight: 800; color: var(--fg-0f172a, #0f172a); margin: 0 0 .35rem; }
+        .lp-focus-when { display: flex; gap: .4rem 1rem; flex-wrap: wrap; color: var(--fg-334155, #334155); font-size: .92rem; margin-bottom: .6rem; }
+        .lp-focus-why { color: var(--fg-334155, #334155); font-size: .92rem; margin: 0 0 .9rem; }
+        .lp-focus .lp-join { margin-bottom: 0; }
+        .lp-gone { color: var(--fg-92400e, #92400e); background: var(--bg-fffbeb, #fffbeb); border: 1px solid var(--bd-f59e0b, #f59e0b); border-radius: 10px; padding: .7rem .9rem; margin: .5rem 0 1.25rem; font-size: .9rem; }
         .lp-ev-date { font-weight: 700; color: var(--fg-1e40af, #1e40af); white-space: nowrap; font-size: .9rem; }
         .lp-ev-title { font-weight: 600; color: var(--fg-0f172a, #0f172a); }
         .lp-ev-meta { color: var(--fg-64748b, #64748b); font-size: .85rem; }
@@ -341,6 +398,27 @@ $autoJoin = $user && $myRole === null && !$pending && ($_GET['join'] ?? '') === 
 </nav>
 <?php endif; ?>
 
+<?php
+$renderJoin = function () use ($myRole, $pending, $user, $league, $league_id, $joinRet, $allowReg) { ?>
+    <div class="lp-join" id="lp-join">
+        <?php if ($myRole !== null): ?>
+            <a class="lp-btn" href="/league.php?id=<?= $league_id ?>">Open league</a>
+            <span class="lp-note">You're a member of this league.</span>
+        <?php elseif ($pending): ?>
+            <span class="lp-pill">&#8987; Request pending</span>
+            <span class="lp-note">The league owner has your join request.</span>
+        <?php elseif ($user): ?>
+            <button class="lp-btn" id="lp-join-btn" type="button"><?= $league['approval_mode'] === 'auto' ? 'Join this league' : 'Request to join' ?></button>
+            <span class="lp-note" id="lp-join-note"></span>
+        <?php else: ?>
+            <a class="lp-btn" href="/login.php?redirect=<?= urlencode($joinRet) ?>">Log in to join</a>
+            <?php if ($allowReg): ?>
+                <a class="lp-btn secondary" href="/register.php?redirect=<?= urlencode($joinRet) ?>">Create an account</a>
+            <?php endif; ?>
+        <?php endif; ?>
+    </div>
+<?php };
+?>
 <div class="lp-layout" role="main">
     <?php if ($banner !== ''): ?>
     <div class="lp-hero<?= ($league['banner_fit'] ?? 'cover') === 'contain' ? ' fit' : '' ?>"><img src="<?= htmlspecialchars($banner) ?>" alt="<?= htmlspecialchars($league['name']) ?>"></div>
@@ -373,27 +451,50 @@ $autoJoin = $user && $myRole === null && !$pending && ($_GET['join'] ?? '') === 
         </div>
     </div>
 
+    <?php if ($focusGone): ?>
+    <div class="lp-gone" role="status">That game is no longer on this league's schedule: it may be over, or the host may have changed it.</div>
+    <?php endif; ?>
+
+    <?php if ($focus):
+        $flbl = event_public_time_labels($focus['start_date'], $focus['start_time'] ?: null, $focus['end_time'] ?: null, $user ? (int)$user['id'] : null);
+    ?>
+    <section class="lp-focus" aria-labelledby="lp-focus-title">
+        <h2 id="lp-focus-title"><?= htmlspecialchars($focus['title']) ?></h2>
+        <div class="lp-focus-when">
+            <span>&#128197; <?= htmlspecialchars($flbl['date_lbl']) ?></span>
+            <?php if ($flbl['time_lbl'] !== ''): ?><span>&#128336; <?= $flbl['time_lbl'] ?></span><?php endif; ?>
+            <?php if (trim((string)$focus['venue_name']) !== ''): ?><span>&#128205; <?= htmlspecialchars($focus['venue_name']) ?></span><?php endif; ?>
+        </div>
+        <?php if ($focus['visibility'] === 'public' && !$user):
+            // Open to anyone with an account: sign in and land on the game.
+            $evRet = '/event.php?id=' . (int)$focus['id']; ?>
+        <p class="lp-focus-why">Log in or create an account to see the details and sign up.</p>
+        <div class="lp-join" id="lp-join">
+            <a class="lp-btn" href="/login.php?redirect=<?= urlencode($evRet) ?>">Log in</a>
+            <?php if ($allowReg): ?>
+                <a class="lp-btn secondary" href="/register.php?redirect=<?= urlencode($evRet) ?>">Create an account</a>
+            <?php endif; ?>
+        </div>
+        <?php else: ?>
+        <p class="lp-focus-why">
+            <?php if ($pending): ?>
+                This game is for members of <?= htmlspecialchars($league['name']) ?>. Once the league owner lets you in, you can open it and sign up.
+            <?php elseif ($user): ?>
+                This game is for members of <?= htmlspecialchars($league['name']) ?>. <?= $league['approval_mode'] === 'auto' ? 'Join the league to see the details and sign up.' : 'Ask to join the league; once you are in, you can see the details and sign up.' ?>
+            <?php else: ?>
+                This game is for members of <?= htmlspecialchars($league['name']) ?>. Log in or create an account, then join the league to see the details and sign up.
+            <?php endif; ?>
+        </p>
+        <?php $renderJoin(); ?>
+        <?php endif; ?>
+    </section>
+    <?php endif; ?>
+
     <?php if (trim((string)$league['description']) !== ''): ?>
     <div class="lp-desc"><?= nl2br(htmlspecialchars($league['description'])) ?></div>
     <?php endif; ?>
 
-    <div class="lp-join" id="lp-join">
-        <?php if ($myRole !== null): ?>
-            <a class="lp-btn" href="/league.php?id=<?= $league_id ?>">Open league</a>
-            <span class="lp-note">You're a member of this league.</span>
-        <?php elseif ($pending): ?>
-            <span class="lp-pill">&#8987; Request pending</span>
-            <span class="lp-note">The league owner has your join request.</span>
-        <?php elseif ($user): ?>
-            <button class="lp-btn" id="lp-join-btn" type="button"><?= $league['approval_mode'] === 'auto' ? 'Join this league' : 'Request to join' ?></button>
-            <span class="lp-note" id="lp-join-note"></span>
-        <?php else: ?>
-            <a class="lp-btn" href="/login.php?redirect=<?= urlencode($joinRet) ?>">Log in to join</a>
-            <?php if ($allowReg): ?>
-                <a class="lp-btn secondary" href="/register.php?redirect=<?= urlencode($joinRet) ?>">Create an account</a>
-            <?php endif; ?>
-        <?php endif; ?>
-    </div>
+    <?php if (!$focus) $renderJoin(); ?>
 
     <div class="lp-section">
         <h2>&#128197; Upcoming events</h2>
@@ -402,12 +503,14 @@ $autoJoin = $user && $myRole === null && !$pending && ($_GET['join'] ?? '') === 
         <?php else: foreach ($events as $e):
             $lbl = event_public_time_labels($e['start_date'], $e['start_time'] ?: null, $e['end_time'] ?: null, $user ? (int)$user['id'] : null);
         ?>
-            <div class="lp-ev">
+            <?php $eid = (int)$e['id']; $href = isset($canSee[$eid]) ? '/event.php?id=' . $eid : $pubPath . '?event=' . $eid; ?>
+            <a class="lp-ev" href="<?= htmlspecialchars($href) ?>"<?= $focus && (int)$focus['id'] === $eid ? ' aria-current="page"' : '' ?>>
                 <span class="lp-ev-date"><?= htmlspecialchars($lbl['date_lbl']) ?></span>
                 <span class="lp-ev-title"><?= htmlspecialchars($e['title']) ?></span>
                 <?php if ($lbl['time_lbl'] !== ''): ?><span class="lp-ev-meta">&#128336; <?= $lbl['time_lbl'] ?></span><?php endif; ?>
                 <?php if (trim((string)$e['venue_name']) !== ''): ?><span class="lp-ev-meta">&#128205; <?= htmlspecialchars($e['venue_name']) ?></span><?php endif; ?>
-            </div>
+                <span class="lp-ev-go" aria-hidden="true">&rsaquo;</span>
+            </a>
         <?php endforeach; endif; ?>
     </div>
 
@@ -491,10 +594,10 @@ function lpCopyCal() {
         fetch('/leagues_dl.php', { method: 'POST', body: fd })
             .then(function (r) { return r.json(); })
             .then(function (j) {
-                if (j && j.joined) { window.location.href = '/league.php?id=<?= $league_id ?>'; return; }
+                if (j && j.joined) { window.location.href = <?= js_json($focus ? '/event.php?id=' . (int)$focus['id'] : '/league.php?id=' . $league_id) ?>; return; }
                 if (j && (j.requested || j.ok)) {
                     btn.style.display = 'none';
-                    note.textContent = 'Request sent. The league owner will review it.';
+                    note.textContent = <?= js_json($focus ? 'Request sent. Once the league owner lets you in, you can open the game.' : 'Request sent. The league owner will review it.') ?>;
                     return;
                 }
                 btn.disabled = false;
@@ -508,7 +611,7 @@ function lpCopyCal() {
     // them, but joining takes their own click (v1.35.0). Firing it on load let
     // any link with ?join=1 put a signed-in visitor into a league, whose owner
     // then saw their email and phone.
-    history.replaceState(null, '', <?= js_json($pubPath) ?>);
+    history.replaceState(null, '', <?= js_json($pubPath . $focusQs) ?>);
     btn.scrollIntoView({ block: 'center' });
     btn.focus();
     if (note) note.textContent = 'You are signed in. Press Join to send your request.';
