@@ -270,10 +270,49 @@ function shorten_url(string $url): string {
  */
 function sms_with_optout(string $body, string $optout): string {
     $body = rtrim($body);
-    if (preg_match('#^(.*?)\s*((?:\b[A-Za-z][A-Za-z ]{0,20}: ?)?https?://\S+)$#s', $body, $m) && trim($m[1]) !== '') {
-        return rtrim($m[1]) . "\n" . $optout . "\n" . $m[2];
+    if (preg_match('#^(.*?)\s*(https?://\S+)$#s', $body, $m) && trim($m[1]) !== '') {
+        $text = rtrim($m[1]);
+        $link = $m[2];
+        // A short label in front of the link ("Details:", "Tap to read:")
+        // moves down with it, but only one that starts its own sentence or
+        // line. "...sent you a message on Game Night: https://..." keeps its
+        // words together; until 1.54.4 the opt-out line split that sentence.
+        if (preg_match('#^(.*[.!?)\n])\s*([A-Za-z][A-Za-z ]{0,20}:)$#s', $text, $l)) {
+            $text = rtrim($l[1]);
+            $link = $l[2] . ' ' . $link;
+        }
+        // A text of more than one line (_sms_blocks()) keeps a blank line
+        // between its last block and the opt-out line.
+        $gap = str_contains($text, "\n") ? "\n\n" : "\n";
+        return $text . $gap . $optout . "\n" . $link;
     }
-    return $body . "\n" . $optout;
+    return $body . (str_contains($body, "\n") ? "\n\n" : "\n") . $optout;
+}
+
+/**
+ * Who a text is from. The site's number is in nobody's contacts, so a text
+ * that does not say who sent it reads as spam. The event dispatcher writes
+ * the host's name into the texts it sends a guest ("Dana invited you to
+ * ...") and says so here for the length of that send; every other text the
+ * site sends on its own starts with the site's name, unless its first line
+ * already names the site outside a quoted event title.
+ */
+function sms_sender_named(?bool $set = null): bool {
+    static $named = false;
+    if ($set !== null) $named = $set;
+    return $named;
+}
+
+function sms_sign(string $body): string {
+    if (sms_sender_named()) return $body;
+    $site = trim((string)get_setting('site_name', 'Game Night'));
+    if ($site === '') return $body;
+    // The first line is where a text names its sender; an event title
+    // (on a line of its own since 1.54.4, or in quotes before it) does not count.
+    $first   = strtok($body, "\n");
+    $outside = (string)preg_replace('/"[^"]*"/u', '', $first === false ? $body : $first);
+    if (mb_stripos($outside, $site) !== false) return $body;
+    return $site . ': ' . ltrim($body);
 }
 
 /**
@@ -301,6 +340,12 @@ function send_sms(string $to, string $body, bool $append_optout = true, bool $an
     // replies pass $append_optout=false so their conversational responses stay
     // clean. COMMANDS (not HELP) because SMS platforms intercept the reserved
     // HELP keyword with their own auto-reply before it reaches our webhook.
+    // A text the site sends on its own says who it is from. A reply to a
+    // text the person just sent (or a host's reply in a conversation, which
+    // passes no opt-out line) does not need it.
+    if ($append_optout && !$answering) {
+        $body = sms_sign($body);
+    }
     if ($append_optout) {
         $body = sms_with_optout($body, 'Reply STOP to unsubscribe, COMMANDS for options.');
     }

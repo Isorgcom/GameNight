@@ -3324,7 +3324,7 @@ function notify_creator_of_pending(int $event_id, string $signup_username): void
     if (!$row) return;
     $month  = substr($row['start_date'], 0, 7);
     $url    = get_site_url() . '/calendar.php?m=' . urlencode($month) . '&open=' . $event_id . '&date=' . urlencode($row['start_date']);
-    $smsBody = "$signup_username is waiting for approval to join \"{$row['title']}\" on {$row['start_date']}. Review: $url";
+    $smsBody = "$signup_username is waiting for your approval to join:\n{$row['title']}\nWhen: " . date('D, M j', strtotime((string)$row['start_date'])) . "\n\nReview: $url";
     $htmlBody = '<p><strong>' . htmlspecialchars($signup_username) . '</strong> is waiting for your approval to join '
               . '<em>' . htmlspecialchars($row['title']) . '</em> on ' . htmlspecialchars($row['start_date']) . '.</p>'
               . '<p style="margin-top:1.5rem"><a href="' . htmlspecialchars($url) . '" style="background:#2563eb;color:#fff;padding:.5rem 1.2rem;border-radius:6px;text-decoration:none;font-weight:600">Review Pending Signups</a></p>';

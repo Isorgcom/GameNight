@@ -11,6 +11,10 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Texts say who they are from, and are laid out to be read on a phone.** The site's number is in nobody's contacts, so a text that opened "You've been invited to ..." gave a guest no way to tell who had sent it, and every text was one long run-on line. A text a guest gets about an event now opens with the host, the account that created the event ("Dana invited you to:", "Friendly reminder from Dana:", "Reminder from Dana: in 3 hours", "Good news from Dana: a seat opened up. You're in!", "Dana approved you for:", "Dana updated:", "Dana cancelled:"), then the event's title on a line of its own, then "When:" and "Where:" lines (and the seat, when there is one), then what to do, with a blank line between each part; "any other reply goes to" names the host too. A host's message says "New message from Dana about:". Host notices (replies, waves, approval requests, comments) get the same layout. Every other text the site sends on its own starts with the site's name, "Game Night: ", unless its first line already names the site; a reply to a text the person has just sent, and a host's reply in a text conversation, are left as they are. A poll lists one answer to a line ("1 = Pizza"). The opt-out line sits after a blank line and above the closing link, so a phone still shows the link's preview card, and it no longer lands in the middle of a sentence ("admin sent you a" / "Reply STOP ..." / "message on Game Night: <link>"). No emoji or curly quotes were added: either makes a provider bill a text in 70-character parts instead of 160. `_sms_blocks()` and the templates in `www/_notifications.php`, `sms_sign()` and `sms_with_optout()` in `www/sms.php`, `poll_question_text()` in `www/_polls.php`, the approval request in `www/db.php` and the waiting-list texts in `www/_public_join.php`; the event's History page (`www/_event_history.php`) reads both the old wording and the new.
+
 ## [v1.54.3] - 2026-12-20
 
 ### Fixed

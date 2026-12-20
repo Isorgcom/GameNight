@@ -171,19 +171,31 @@ function eh_offset_from_text(string $body): ?int {
     }
 }
 
+/**
+ * A text's wording without the site's name in front: since 1.54.4 send_sms()
+ * puts it there on texts that do not name their sender (sms_sign()), and the
+ * patterns below are written against the wording after it.
+ */
+function eh_unsign(string $body): string {
+    $site = trim((string)get_setting('site_name', 'Game Night'));
+    if ($site === '' || stripos($body, $site . ': ') !== 0) return $body;
+    return substr($body, strlen($site) + 2);
+}
+
 /** Details read off the wording when the row's type is known but its payload is not. */
 function eh_body_meta(string $type, string $body, array $ctx): array {
     $meta = [];
+    $body = eh_unsign($body);
     if ($type === 'reminder') {
         $o = eh_offset_from_text($body);
         if ($o !== null) $meta['offset'] = $o;
     } elseif ($type === 'rsvp_to_creator') {
-        if (preg_match('/^(.+?) replied (YES|NO|MAYBE) to /', $body, $m)) {
+        if (preg_match('/^(.+?) replied (YES|NO|MAYBE) to\b/', $body, $m)) {
             $meta['responder'] = $m[1]; $meta['rsvp'] = strtolower($m[2]);
-            if (strpos($body, '(waiting list)') !== false) $meta['via'] = 'waitlist';
+            if (strpos($body, '(waiting list)') !== false || strpos($body, 'so they are number') !== false || strpos($body, 'so they are on the waiting list') !== false) $meta['via'] = 'waitlist';
         }
         elseif (preg_match('/^(.+?) (?:got the open seat at|was next on the waiting list)/', $body, $m)) { $meta['responder'] = $m[1]; $meta['rsvp'] = 'yes'; $meta['via'] = 'seat'; }
-        elseif (preg_match('/^(.+?) joined ".*" from your invite link/s', $body, $m)) { $meta['responder'] = $m[1]; $meta['rsvp'] = 'yes'; $meta['via'] = 'share'; }
+        elseif (preg_match('/^(.+?) joined (?:".*" (?:on \S+ )?)?from your invite link/s', $body, $m)) { $meta['responder'] = $m[1]; $meta['rsvp'] = 'yes'; $meta['via'] = 'share'; }
     } elseif ($type === 'wave_notice') {
         if (preg_match('/^Wave (\d+) of .* (went out to|was not sent|was due to go out)/s', $body, $m)) {
             $meta['wave'] = (int)$m[1]; $meta['wave_kind'] = $m[2] === 'went out to' ? 'sent' : 'skipped';
@@ -275,23 +287,28 @@ function eh_heuristic(array $r, array $ctx): array {
     // message whose subject starts "Reminder:".
     $k = strtolower(trim($b));
     if ($ch === 'email' && isset($ctx['subjects'][$k])) return ['type' => 'event_message', 'meta' => ['message_id' => $ctx['subjects'][$k]]];
-    if (preg_match('/: new message from .+ about "/', $b) || preg_match('/^From .+ \xC2\xB7 /u', $b)) {
+    if (preg_match('/: new message from .+ about "/', $b) || preg_match('/^From .+ \xC2\xB7 /u', $b) || preg_match('/^(?:[^\n]+: )?New message from [^\n]+ about:\n/', $b)) {
         return ['type' => 'event_message', 'meta' => eh_nearest_message($r, $ctx)];
     }
-    if (preg_match('/You\'ve been invited to "|^You\'re invited: /', $b))              return ['type' => 'invite', 'meta' => []];
-    if (preg_match('/^Still deciding\? |Friendly reminder: you haven\'t RSVPed/', $b))   return ['type' => 'rsvp_nudge', 'meta' => []];
-    if (preg_match('/^(.+?) replied (YES|NO|MAYBE) to /', $b, $m))                       return ['type' => 'rsvp_to_creator', 'meta' => ['responder' => $m[1], 'rsvp' => strtolower($m[2])]];
+    $b = eh_unsign($b);
+    // Each pattern takes the wording before 1.54.4 (one line, the title in
+    // quotes) and after it (_sms_blocks(): the host's name, then the title on
+    // its own line): "Dana invited you to:", "Reminder from Dana: in 3 hours".
+    if (preg_match('/You\'ve been invited to "|^You\'re invited: |^You\'re invited to:\n|^[^"\n]+ invited you to:\n/', $b)) return ['type' => 'invite', 'meta' => []];
+    if (preg_match('/^Still deciding\? |Friendly reminder(?: from [^\n]+?)?: you haven\'t RSVPed/', $b)) return ['type' => 'rsvp_nudge', 'meta' => []];
+    if (preg_match('/^(.+?) replied (YES|NO|MAYBE) to\b/', $b, $m))                     return ['type' => 'rsvp_to_creator', 'meta' => ['responder' => $m[1], 'rsvp' => strtolower($m[2])]];
     if (preg_match('/^Wave (\d+) of .* (went out to|was not sent|was due to go out)/s', $b, $m)) return ['type' => 'wave_notice', 'meta' => ['wave' => (int)$m[1], 'wave_kind' => $m[2] === 'went out to' ? 'sent' : 'skipped']];
-    if (preg_match('/^Reminder: /', $b)) { $o = eh_offset_from_text($b); return ['type' => 'reminder', 'meta' => $o !== null ? ['offset' => $o] : []]; }
-    if (preg_match('/ occurrence of ".+" has been cancelled/', $b))                       return ['type' => 'cancel_occurrence', 'meta' => []];
-    if (preg_match('/has been cancelled|^Cancelled: /', $b))                              return ['type' => 'cancel_event', 'meta' => []];
-    if (preg_match('/has been updated|^Updated: /', $b))                                  return ['type' => 'event_updated', 'meta' => []];
-    if (preg_match('/^Poll: |: Poll for "/', $b))                                         return ['type' => 'event_poll', 'meta' => []];
-    if (preg_match('/ commented on "/', $b))                                              return ['type' => 'event_comment', 'meta' => []];
-    if (preg_match('/A seat opened up/', $b))                                             return ['type' => 'waitlist_promoted', 'meta' => []];
-    if (preg_match('/^Moved to waitlist: |moved to the waitlist/', $b))                   return ['type' => 'rsvp_deadline_demoted', 'meta' => []];
-    if (preg_match('/^Approved for |You\'re approved for "/', $b))                        return ['type' => 'poker_approved', 'meta' => []];
-    if (preg_match('/^Your table for |is played online at /', $b))                        return ['type' => 'online_table', 'meta' => []];
+    if (preg_match('/^Reminder(?: from [^"\n]+?)?: /', $b)) { $o = eh_offset_from_text($b); return ['type' => 'reminder', 'meta' => $o !== null ? ['offset' => $o] : []]; }
+    if (preg_match('/ occurrence of ".+" has been cancelled|^One date cancelled:\n|^[^"\n]+ cancelled one date of:\n/', $b)) return ['type' => 'cancel_occurrence', 'meta' => []];
+    if (preg_match('/has been cancelled|^Cancelled:\s|^[^"\n]+ cancelled:\n/', $b))     return ['type' => 'cancel_event', 'meta' => []];
+    if (preg_match('/has been updated|^Updated:\s|^[^"\n]+ updated:\n/', $b))           return ['type' => 'event_updated', 'meta' => []];
+    if (preg_match('/^Poll: |^Poll for "|^A poll for:\n|^[^"\n]+ has a poll for:\n/', $b)) return ['type' => 'event_poll', 'meta' => []];
+    if (preg_match('/ commented on "|^[^"\n]+ commented on:\n/', $b))                   return ['type' => 'event_comment', 'meta' => []];
+    if (preg_match('/a seat opened up/i', $b))                                            return ['type' => 'waitlist_promoted', 'meta' => []];
+    if (preg_match('/^Moved to waitlist: |moved to the waitlist|you\'re now on the waiting list for:/', $b)) return ['type' => 'rsvp_deadline_demoted', 'meta' => []];
+    if (preg_match('/^Approved for |You\'re approved for "|^You\'re approved for:\n|^[^"\n]+ approved you for:\n/', $b)) return ['type' => 'poker_approved', 'meta' => []];
+    if (preg_match('/^Your table for |is played online at |^Played online at /', $b))    return ['type' => 'online_table', 'meta' => []];
+    if (preg_match('/^You\'re on (?:the|[^"\n]+\'s) list for[: ]/', $b))                return ['type' => 'joined_event', 'meta' => []];
     return ['type' => 'message', 'meta' => []];
 }
 

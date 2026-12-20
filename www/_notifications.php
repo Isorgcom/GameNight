@@ -827,12 +827,32 @@ function _first_yes_seat_line(PDO $db, int $event_id, array $event, bool $left):
  * replying directly is the primary path now that the webhook handles both
  * RSVP keywords and free-text conversation.)
  */
-function _rsvp_links_sms(string $site_url, string $rsvp_token, bool $allowMaybe): string {
+function _rsvp_links_sms(string $site_url, string $rsvp_token, bool $allowMaybe, string $who = ''): string {
     $opts = $allowMaybe ? 'YES, NO or MAYBE' : 'YES or NO';
     $link = $rsvp_token !== ''
         ? $site_url . '/event.php?token=' . urlencode($rsvp_token)
         : $site_url;
-    return "Reply $opts to RSVP - any other reply goes to your host.\nDetails: $link";
+    $to = $who !== '' ? $who : 'your host';
+    return "Reply $opts to RSVP. Any other reply goes to $to.\nDetails: $link";
+}
+
+/**
+ * A text laid out to be read on a phone (1.54.4): blocks of lines with a
+ * blank line between them, the event's title on a line of its own, "When:"
+ * and "Where:" lines. Empty lines and empty blocks are dropped, so an
+ * optional line ($locLine, a seat line) is passed as it is. No emoji or
+ * curly quotes: either would make the provider bill the text in 70-character
+ * parts instead of 160 (an event title can still carry its own).
+ * sms_with_optout() puts the opt-out line in the last block's place, above
+ * a closing "Details: <link>".
+ */
+function _sms_blocks(array ...$blocks): string {
+    $out = [];
+    foreach ($blocks as $lines) {
+        $lines = array_values(array_filter(array_map(fn($l) => trim((string)$l), $lines), fn($l) => $l !== ''));
+        if ($lines) $out[] = implode("\n", $lines);
+    }
+    return implode("\n\n", $out);
 }
 
 // Remove the PDFs attached to the host messages a WHERE clause selects, before
@@ -1028,6 +1048,20 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
 
     $title  = $event['title'];
     $start  = $occ_date ?: $event['start_date'];
+    // The host's name opens the texts a guest gets about the event ("Dana
+    // invited you to ..."): the site's number is in nobody's contacts, so the
+    // name is how they know who it is from. The event's creator, as their
+    // account is named; none (an event without one, or a text to the creator
+    // themselves) leaves the old wording, and send_sms() puts the site's name
+    // in front instead (sms_sign()).
+    $host = '';
+    $hostId = (int)($event['created_by'] ?? 0);
+    if ($hostId > 0 && $hostId !== (int)($user['id'] ?? 0)) {
+        $hq = $db->prepare('SELECT username FROM users WHERE id = ?');
+        $hq->execute([$hostId]);
+        $host = trim((string)db_val($hq));
+    }
+    $hostNamed = false;
     $pretty_time = '';
     if (!empty($event['start_time'])) {
         $dt = new DateTime($start . ' ' . $event['start_time'], $site_tz);
@@ -1049,7 +1083,8 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
     $addr    = trim((string)($event['location'] ?? ''));
     $loc     = trim($venue . ($venue !== '' && $addr !== '' ? ', ' : '') . $addr);
     $mapsQ   = $addr !== '' ? $addr : $loc;
-    $locSms  = $loc !== '' ? " Where: $loc." : '';
+    $locLine = $loc !== '' ? "Where: $loc" : '';
+    $whenLine = "When: $when";
     $locHtml = $loc !== ''
         ? '<p style="color:#475569">&#128205; ' . htmlspecialchars($loc)
           . ' &middot; <a href="https://www.google.com/maps/search/?api=1&query=' . urlencode($mapsQ) . '">Open in Maps</a></p>'
@@ -1066,14 +1101,15 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             // First to say yes: being invited holds no seat, so the
             // invitation says how many there are and how they are given.
             $seatLine = _first_yes_seat_line($db, $event_id, $event, false);
-            $seatSms  = $seatLine !== '' ? ' ' . $seatLine : '';
+            $head = $host !== '' ? "$host invited you to:" : "You're invited to:";
             $rsvpButtons = '';
             if ($rsvp_token !== '') {
-                $smsBody = "You've been invited to \"$title\" on $when.$locSms$seatSms " . _rsvp_links_sms($site_url, $rsvp_token, $allowMaybe);
+                $smsBody = _sms_blocks([$head, $title], [$whenLine, $locLine, $seatLine], [_rsvp_links_sms($site_url, $rsvp_token, $allowMaybe, $host)]);
                 $rsvpButtons = '<p style="margin-top:1.5rem">RSVP now:</p>' . _rsvp_buttons_html($site_url, $rsvp_token, $allowMaybe);
             } else {
-                $smsBody = "You've been invited to \"$title\" on $when.$locSms$seatSms Reply YES, NO, or MAYBE to RSVP. View: $url";
+                $smsBody = _sms_blocks([$head, $title], [$whenLine, $locLine, $seatLine], ['Reply YES, NO or MAYBE to RSVP.', "Details: $url"]);
             }
+            $hostNamed = $host !== '';
             $desc = $event['description'] ?? '';
             // The token-based public page lets invitees view details + RSVP without logging in.
             // Falls back to the login-gated calendar link for legacy invites that have no token.
@@ -1108,14 +1144,15 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             $subject = 'Still deciding? ' . $title . ' (' . $when . ')';
             // First to say yes: how many seats are left is the reason to answer.
             $seatLine = _first_yes_seat_line($db, $event_id, $event, true);
-            $seatSms  = $seatLine !== '' ? ' ' . $seatLine : '';
+            $head = 'Friendly reminder' . ($host !== '' ? " from $host" : '') . ": you haven't RSVPed for:";
             $rsvpButtons = '';
             if ($rsvp_token !== '') {
-                $smsBody = "Friendly reminder: you haven't RSVPed for \"$title\" on $when.$locSms$seatSms " . _rsvp_links_sms($site_url, $rsvp_token, $allowMaybe);
+                $smsBody = _sms_blocks([$head, $title], [$whenLine, $locLine, $seatLine], [_rsvp_links_sms($site_url, $rsvp_token, $allowMaybe, $host)]);
                 $rsvpButtons = _rsvp_buttons_html($site_url, $rsvp_token, $allowMaybe);
             } else {
-                $smsBody = "Friendly reminder: you haven't RSVPed for \"$title\" on $when.$locSms$seatSms Reply YES, NO, or MAYBE. View: $url";
+                $smsBody = _sms_blocks([$head, $title], [$whenLine, $locLine, $seatLine], ['Reply YES, NO or MAYBE to RSVP.', "Details: $url"]);
             }
+            $hostNamed = $host !== '';
             $htmlBody = '<p>Hi ' . htmlspecialchars($user['username']) . ',</p>'
                       . '<p>Just a friendly nudge &mdash; the host is still waiting on your RSVP for <strong>'
                       . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($when) . '.</p>'
@@ -1134,9 +1171,11 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             $event_link = $rsvp_token !== '' ? ($site_url . '/event.php?token=' . urlencode($rsvp_token)) : $url;
 
             $subject  = "Reminder: $title in $label";
+            $head     = 'Reminder' . ($host !== '' ? " from $host" : '') . ": in $label";
             $smsBody  = $rsvp_token !== ''
-                ? "Reminder: \"$title\" is in $label ($start).$locSms " . _rsvp_links_sms($site_url, $rsvp_token, $allowMaybe)
-                : "Reminder: \"$title\" is in $label ($start).$locSms RSVP: $url";
+                ? _sms_blocks([$head, $title], [$whenLine, $locLine], [_rsvp_links_sms($site_url, $rsvp_token, $allowMaybe, $host)])
+                : _sms_blocks([$head, $title], [$whenLine, $locLine], ["RSVP: $url"]);
+            $hostNamed = $host !== '';
             $htmlBody = '<p>This is a reminder that <strong>' . htmlspecialchars($title) . '</strong>'
                       . ' is coming up in <strong>' . $label . '</strong>'
                       . ' on <strong>' . htmlspecialchars($start) . '</strong>.</p>';
@@ -1150,13 +1189,15 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
 
         case 'cancel_event':
             $subject = 'Cancelled: ' . $title;
-            $smsBody = "\"$title\" on $start has been cancelled.";
+            $smsBody = _sms_blocks([$host !== '' ? "$host cancelled:" : 'Cancelled:', $title], [$whenLine]);
+            $hostNamed = $host !== '';
             $htmlBody = '<p>The event <strong>' . htmlspecialchars($title) . '</strong> scheduled for ' . htmlspecialchars($start) . ' has been cancelled.</p>';
             break;
 
         case 'cancel_occurrence':
             $subject = 'Cancelled: ' . $title . ' on ' . $start;
-            $smsBody = "The $start occurrence of \"$title\" has been cancelled.";
+            $smsBody = _sms_blocks([$host !== '' ? "$host cancelled one date of:" : 'One date cancelled:', $title], [$whenLine], ['Other dates are still on.']);
+            $hostNamed = $host !== '';
             $htmlBody = '<p>The <strong>' . htmlspecialchars($start) . '</strong> occurrence of <strong>' . htmlspecialchars($title) . '</strong> has been cancelled. Other dates are unaffected.</p>';
             break;
 
@@ -1165,7 +1206,8 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             $rsvp_token = _invitee_rsvp_token($db, $event_id, $username);
             $event_link = $rsvp_token !== '' ? ($site_url . '/event.php?token=' . urlencode($rsvp_token)) : $url;
             $subject = 'Updated: ' . $title;
-            $smsBody = "\"$title\" on $start has been updated. View: $event_link";
+            $smsBody = _sms_blocks([$host !== '' ? "$host updated:" : 'Updated:', $title], [$whenLine], ["See what changed: $event_link"]);
+            $hostNamed = $host !== '';
             $htmlBody = '<p>Details for <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . ' have been updated.</p>'
                       . '<p style="margin-top:1rem"><a href="' . htmlspecialchars($event_link) . '">View the latest details</a></p>';
             break;
@@ -1180,10 +1222,13 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             // The game and betting ("Omaha Hi-Lo · Pot-limit"), when the setup
             // said; a table set up before there was a pick names none.
             $ftGameLabel = (string)($payload['game'] ?? '');
-            $ftGameText  = $ftGameLabel !== '' ? " \u{2014} $ftGameLabel" : '';
             $site_name = get_setting('site_name', 'Game Night');
             $subject  = "Your table for $title is on $ftApp";
-            $smsBody  = "\"$title\" on $when is played online at $ftApp$ftGameText. Your seat: $ftJoin (sign in there with your $site_name account).";
+            $smsBody  = _sms_blocks(
+                [($host !== '' ? "$host's game is played online at $ftApp:" : "Played online at $ftApp:"), $title],
+                [$whenLine, $ftGameLabel !== '' ? "Game: $ftGameLabel" : ''],
+                ["Sign in there with your $site_name account.", "Your seat: $ftJoin"]);
+            $hostNamed = $host !== '';
             $htmlBody = '<p><strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($when)
                       . ' is played online at <strong>' . htmlspecialchars($ftApp) . '</strong>'
                       . ($ftGameLabel !== '' ? ' &mdash; ' . htmlspecialchars($ftGameLabel) : '') . '.</p>'
@@ -1199,14 +1244,14 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             if (($payload['via'] ?? '') === 'share') {
                 // Joined through the host's shared invite link (invite.php).
                 $subject = "$responder joined \"$title\" from your invite link";
-                $smsBody = "$responder joined \"$title\" on $start from your invite link.";
+                $smsBody = _sms_blocks(["$responder joined from your invite link:", $title], [$whenLine]);
                 $htmlBody = '<p><strong>' . htmlspecialchars($responder) . '</strong> joined <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . ' from your invite link.</p>';
                 break;
             }
             if (($payload['via'] ?? '') === 'seat') {
                 // First to say yes: a waiting guest took a seat that opened.
                 $subject = "$responder got the open seat at \"$title\"";
-                $smsBody = "$responder was next on the waiting list and now has a seat at \"$title\" on $start.";
+                $smsBody = _sms_blocks(["$responder was next on the waiting list and now has a seat at:", $title], [$whenLine]);
                 $htmlBody = '<p><strong>' . htmlspecialchars($responder) . '</strong> was next on the waiting list and now has a seat at <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . '.</p>'
                           . '<p><a href="' . htmlspecialchars($url) . '">View event</a></p>';
                 break;
@@ -1216,14 +1261,14 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
                 $n    = (int)($payload['place'] ?? 0);
                 $line = $n > 0 ? "number $n on the waiting list" : 'on the waiting list';
                 $subject = "$responder replied YES to \"$title\" (waiting list)";
-                $smsBody = "$responder replied YES to \"$title\" on $start. It is full, so they are $line.";
+                $smsBody = _sms_blocks(["$responder replied YES to:", $title], [$whenLine], ["It is full, so they are $line."]);
                 $htmlBody = '<p><strong>' . htmlspecialchars($responder) . '</strong> replied <strong>YES</strong> to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . '.</p>'
                           . '<p>It is full, so they are ' . htmlspecialchars($line) . '.</p>'
                           . '<p><a href="' . htmlspecialchars($url) . '">View event</a></p>';
                 break;
             }
             $subject = "$responder replied $rsvp to \"$title\"";
-            $smsBody = "$responder replied $rsvp to \"$title\" on $start.";
+            $smsBody = _sms_blocks(["$responder replied $rsvp to:", $title], [$whenLine]);
             $htmlBody = '<p><strong>' . htmlspecialchars($responder) . '</strong> replied <strong>' . htmlspecialchars($rsvp) . '</strong> to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . '.</p>';
             break;
 
@@ -1237,7 +1282,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
                 $open = $payload['open'] ?? null;
                 $openLine = $open === null ? '' : ((int)$open === 1 ? ' 1 seat is open.' : ' ' . (int)$open . ' seats are open.');
                 $subject  = "Wave $wv of \"$title\" went out to $ppl";
-                $smsBody  = "Wave $wv of the invitations to \"$title\" on $start went out to $ppl." . $openLine;
+                $smsBody  = _sms_blocks(["Wave $wv of your invitations went out to $ppl:", $title], [$whenLine, trim($openLine)]);
                 $htmlBody = '<p>Wave ' . $wv . ' of the invitations to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start)
                           . ' went out to ' . $ppl . '.' . htmlspecialchars($openLine) . '</p>'
                           . '<p><a href="' . htmlspecialchars($url) . '">View event</a></p>';
@@ -1256,7 +1301,8 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
                 default          => 'see the event page',
             };
             $subject  = "Wave $wv of \"$title\" was not sent: $short";
-            $smsBody  = "Wave $wv of the invitations to \"$title\" on $start was due to go out, but $why, so its $ppl " . ($cnt !== 1 ? 'were' : 'was') . " not invited. You can send it yourself from the event page.";
+            $smsBody  = _sms_blocks(["Wave $wv of your invitations was not sent:", $title], [$whenLine],
+                                    ["It was due to go out, but $why, so its $ppl " . ($cnt !== 1 ? 'were' : 'was') . ' not invited. You can send it yourself from the event page.']);
             $htmlBody = '<p>Wave ' . $wv . ' of the invitations to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start)
                       . ' was due to go out, but ' . htmlspecialchars($why) . ', so its ' . $ppl . ' ' . ($cnt !== 1 ? 'were' : 'was') . ' not invited.</p>'
                       . '<p>You can send it yourself from the event page.</p>'
@@ -1301,8 +1347,8 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
                       . $attLine
                       . '<p style="margin-top:1.25rem"><a href="' . htmlspecialchars($viewUrl) . '" style="color:#2563eb">View this message in your browser</a></p>';
             // SMS: who + event + link only (link on its own line). Plain ASCII to stay GSM-7.
-            $smsBody  = $site . ': new message from ' . $sender . ' about "' . $title . '".'
-                      . "\n" . 'Tap to read: ' . $shortUrl;
+            $smsBody  = _sms_blocks(["New message from $sender about:", $title], ["Tap to read: $shortUrl"]);
+            $hostNamed = ($msg['sender'] ?? '') !== '';
             // WhatsApp: "From <sender> · <event>" header, then full message as plain text + link.
             $plain    = strip_tags(str_replace(['</p>', '<br>', '<br/>', '<br />', '</div>', '</li>'], "\n", $msg['body_html']));
             $plain    = trim(preg_replace('/\n{3,}/', "\n\n", html_entity_decode($plain, ENT_QUOTES)));
@@ -1344,10 +1390,12 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
                       . '<p style="color:#64748b;font-size:.8rem">Answers show as counts only — nobody sees who picked what.</p>';
 
             // SMS/WhatsApp: poll header + Q1 with numbered options + link fallback.
-            $smsBody = $site . ': Poll for "' . $title . '" - ' . $poll['title']
-                     . ($qCount > 1 ? " ($qCount questions)" : '') . "\n"
-                     . poll_question_text($poll, 0) . "\n"
-                     . 'Or vote online: ' . $pollUrl;
+            $smsBody = _sms_blocks(
+                [($host !== '' ? "$host has a poll for:" : 'A poll for:'), $title],
+                [$poll['title'] . ($qCount > 1 ? " ($qCount questions)" : '')],
+                [poll_question_text($poll, 0)],
+                ["Or vote online: $pollUrl"]);
+            $hostNamed = $host !== '';
             $waBody  = $smsBody;
 
             // Seed the reply-by-number conversation when this recipient can
@@ -1378,7 +1426,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             // Plain ASCII truncation marker to stay GSM-7 on the SMS channel.
             $snippet   = mb_substr($body, 0, 120) . (mb_strlen($body) > 120 ? '...' : '');
             $subject  = "$commenter commented on \"$title\"";
-            $smsBody  = $site . ": $commenter commented on \"$title\": $snippet\nView: $url";
+            $smsBody  = _sms_blocks(["$commenter commented on:", $title], ['"' . $snippet . '"'], ["View: $url"]);
             $htmlBody = '<p><strong>' . htmlspecialchars($commenter) . '</strong> commented on <strong>' . htmlspecialchars($title) . '</strong> (' . htmlspecialchars($when) . '):</p>'
                       . '<blockquote style="margin:.75rem 0;padding:.5rem .9rem;border-left:3px solid #cbd5e1;color:#475569">' . nl2br(htmlspecialchars($body)) . '</blockquote>'
                       . '<p style="margin-top:1rem"><a href="' . htmlspecialchars($url) . '" style="display:inline-block;padding:.5rem 1.2rem;border-radius:6px;text-decoration:none;font-weight:600;background:#2563eb;color:#fff">View event</a></p>';
@@ -1391,7 +1439,8 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             $rsvp_token = _invitee_rsvp_token($db, $event_id, $username);
             $event_link = $rsvp_token !== '' ? ($site_url . '/event.php?token=' . urlencode($rsvp_token)) : $url;
             $subject = "A seat opened up: $title";
-            $smsBody = "A seat opened up for \"$title\" on $start. You're in! View: $event_link";
+            $smsBody = _sms_blocks([($host !== '' ? "Good news from $host: a seat opened up. You're in!" : "A seat opened up. You're in!"), $title], [$whenLine, $locLine], ["Details: $event_link"]);
+            $hostNamed = $host !== '';
             $htmlBody = '<p>Good news — a seat has opened up for <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . '. You are now approved.</p>'
                       . '<p style="margin-top:1rem"><a href="' . htmlspecialchars($event_link) . '">View event &amp; RSVP</a></p>';
             break;
@@ -1402,7 +1451,11 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             $rsvp_token = _invitee_rsvp_token($db, $event_id, $username);
             $event_link = $rsvp_token !== '' ? ($site_url . '/event.php?token=' . urlencode($rsvp_token)) : $url;
             $subject = "Moved to waitlist: $title";
-            $smsBody = "You didn't RSVP by the deadline for \"$title\" - you've been moved to the waitlist. Still want in? RSVP: $event_link";
+            $smsBody = _sms_blocks(
+                [($host !== '' ? "You didn't answer $host's invitation in time, so you're now on the waiting list for:" : "You didn't RSVP in time, so you're now on the waiting list for:"), $title],
+                [$whenLine],
+                ['Still want in? Use the link below.', "RSVP: $event_link"]);
+            $hostNamed = $host !== '';
             $htmlBody = '<p>The RSVP deadline for <strong>' . htmlspecialchars($title) . '</strong> passed without a response, so you have been moved to the waitlist. You can still RSVP if a seat opens up.</p>'
                       . '<p style="margin-top:1rem"><a href="' . htmlspecialchars($event_link) . '">View event &amp; RSVP</a></p>';
             break;
@@ -1416,7 +1469,8 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             $rsvp_token = _invitee_rsvp_token($db, $event_id, $username);
             $event_link = $rsvp_token !== '' ? ($site_url . '/event.php?token=' . urlencode($rsvp_token)) : $url;
             $subject = "Approved for $title";
-            $smsBody = "You're approved for \"$title\" on $when.$seatLabel$locSms Details: $event_link";
+            $smsBody = _sms_blocks([($host !== '' ? "$host approved you for:" : "You're approved for:"), $title], [$whenLine, ($table && $seat) ? "Seat: Table $table, Seat $seat" : '', $locLine], ["Details: $event_link"]);
+            $hostNamed = $host !== '';
             $htmlBody = '<p>You have been approved for <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($when) . '.' . htmlspecialchars($seatLabel) . '</p>'
                       . $locHtml
                       . '<p style="margin-top:1rem"><a href="' . htmlspecialchars($event_link) . '" style="display:inline-block;padding:.5rem 1.5rem;border-radius:6px;text-decoration:none;font-weight:600;background:#2563eb;color:#fff">Event Details</a></p>';
@@ -1428,7 +1482,8 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             $rsvp_token = _invitee_rsvp_token($db, $event_id, $username);
             $event_link = $rsvp_token !== '' ? ($site_url . '/event.php?token=' . urlencode($rsvp_token)) : $url;
             $subject = "You're on the list: $title ($when)";
-            $smsBody = "You're on the list for \"$title\" on $when.$locSms Details: $event_link";
+            $smsBody = _sms_blocks([($host !== '' ? "You're on $host's list for:" : "You're on the list for:"), $title], [$whenLine, $locLine], ["Details: $event_link"]);
+            $hostNamed = $host !== '';
             $htmlBody = '<p>Hi ' . htmlspecialchars($user['username']) . ',</p>'
                       . '<p>You are on the list for <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($when) . '.</p>'
                       . $locHtml
@@ -1455,6 +1510,8 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
         // parked email retries) with the event, the recipient and the kind of
         // notification being sent.
         notif_log_context($event_id, $username, $type);
+        require_once __DIR__ . '/sms.php';
+        sms_sender_named($hostNamed);
         // A host's message or poll: note where sms_log stands, so the texts this
         // one send produced can be added to the host's usage (host_sends.texts).
         $hs_id = in_array($type, ['event_message', 'event_poll'], true) ? (int)($payload['host_send_id'] ?? 0) : 0;
@@ -1465,6 +1522,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             $user['preferred_contact'] ?? 'email',
             $subject, $smsBody, $htmlBody, $waBody, $attachments
         );
+        sms_sender_named(false);
         notif_log_context(null, null);
         if ($hs_id > 0) {
             try {
