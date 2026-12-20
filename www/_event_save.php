@@ -273,7 +273,8 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
 
     // Who has a seat once the guest list is stored. $cap is seats x tables for
     // poker, max_guests for the rest (0 = no limit).
-    $apply_seating = function (int $eid, int $cap, bool $waitlist_on) use ($db, &$seat_mode): void {
+    // Returns the names maybe_promote_waitlisted() seated (and told).
+    $apply_seating = function (int $eid, int $cap, bool $waitlist_on) use ($db, &$seat_mode): array {
         // A guest held for a later wave needs first-to-say-yes seating, however
         // they came to be held (the editor, the API, an earlier save).
         if ($seat_mode !== 'first_yes') {
@@ -286,8 +287,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         if ($seat_mode === 'first_yes') {
             // Everyone on the list is invited and a Yes takes the seat, so
             // nobody waits because of where they sit in the list.
-            event_seating_apply_first_yes($db, $eid, $waitlist_on);
-            return;
+            return event_seating_apply_first_yes($db, $eid, $waitlist_on);
         }
         // List order: guests beyond capacity wait, by their place in the list.
         if ($waitlist_on && $cap > 0) {
@@ -295,12 +295,13 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
                 "UPDATE event_invites SET approval_status = 'waitlisted'
                  WHERE event_id = ? AND occurrence_date IS NULL AND sort_order > ? AND approval_status = 'approved'"
             )->execute([$eid, $cap]);
-            maybe_promote_waitlisted($db, $eid);
+            return maybe_promote_waitlisted($db, $eid);
         } elseif (!$waitlist_on) {
             // Waitlist disabled: approve everyone
             $db->prepare("UPDATE event_invites SET approval_status = 'approved' WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'waitlisted'")
                ->execute([$eid]);
         }
+        return [];
     };
     // The timers of the later waves, as the editor posted them: wave => a
     // date and time in the host's own timezone, or '' for none. A time that
@@ -643,6 +644,14 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
             }
         }
         $notify_eid = $id;
+        // Who is waiting for a seat before this save: list order seats by
+        // place, so the save can move them up, and they are told below.
+        $was_waiting = [];
+        if (!$keep_invites && !$invite_occ_date) {
+            $ww = $db->prepare("SELECT LOWER(username) FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'waitlisted'");
+            $ww->execute([$id]);
+            $was_waiting = array_flip($ww->fetchAll(PDO::FETCH_COLUMN));
+        }
         if (!$keep_invites) { $save_invites($id, $new_invitee_usernames); $apply_wave_times($id); }
         // Guests dropped from the list lose their unsent reminders and invitations.
         require_once __DIR__ . '/_notifications.php';
@@ -666,7 +675,8 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         // The same seating rule as a new event. (It used to run for poker
         // only, so a non-poker event with a guest limit lost its waiting list
         // on every save.)
-        $apply_seating($id, $is_poker ? ($poker_tables * $poker_seats) : (int)($max_guests ?? 0), (bool)$waitlist_enabled);
+        $seated_now = $apply_seating($id, $is_poker ? ($poker_tables * $poker_seats) : (int)($max_guests ?? 0), (bool)$waitlist_enabled);
+        if ($was_waiting) event_tell_seated_by_save($db, $id, $was_waiting, $seated_now);
         db_log_activity($current['id'], "edited event id: $id");
     }
 

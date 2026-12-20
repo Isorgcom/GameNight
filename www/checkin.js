@@ -1333,9 +1333,14 @@ function payoutWarningsHtml() {
     // Pot-integrity check: a player with rebuys/add-ons but NO buy-in means the
     // pool is understated — exactly the anomaly that put a real game's payout
     // math $40 off. Surface it where the host looks at payout time.
+    // Checked in with no buy-in counts only once the game has started: marked
+    // active or finished, or anyone has bought in. Add player checks a walk-in
+    // in, so a host adding names days ahead saw this on an empty pool.
+    var started = (SESSION && SESSION.status && SESSION.status !== 'setup')
+        || (PLAYERS || []).some(function(p) { return !parseInt(p.removed) && parseInt(p.bought_in) > 0; });
     var anomalies = (PLAYERS || []).filter(function(p) {
         return !parseInt(p.bought_in)
-            && (parseInt(p.rebuys) > 0 || parseInt(p.addons) > 0 || parseInt(p.checked_in));
+            && (parseInt(p.rebuys) > 0 || parseInt(p.addons) > 0 || (started && parseInt(p.checked_in)));
     });
     if (anomalies.length) {
         h += '<div style="background:var(--bg-fef2f2, #fef2f2);border:1px solid var(--bd-fecaca, #fecaca);border-radius:6px;padding:.45rem .6rem;margin-bottom:.6rem;font-size:.78rem;color:var(--fg-991b1b, #991b1b);font-weight:600">'
