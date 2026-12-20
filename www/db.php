@@ -4747,10 +4747,13 @@ function maybe_promote_waitlisted(PDO $db, int $event_id): array {
     $openSeats = (int)$cap['open'];
     if ($openSeats <= 0) return []; // no open seats
 
-    // Promote the top N waitlisted invitees
+    // Promote the top N waitlisted invitees. One who has said No is not
+    // coming, so a seat is never spent on them (and they are not told
+    // "you're in"); in list order such a row can still be waiting.
     $waitlist = $db->prepare(
         "SELECT id, username, email, phone FROM event_invites
          WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'waitlisted'
+           AND (rsvp IS NULL OR rsvp <> 'no')
          ORDER BY COALESCE(sort_order, 999999) ASC, id ASC
          LIMIT ?"
     );
@@ -4851,9 +4854,10 @@ function event_holdable_invites(PDO $db, int $event_id): array {
  * everyone on it is invited and a Yes takes the seat, so nobody waits because
  * of where they sit in the list. A guest who said Yes and is waiting stays on
  * the waiting list (unless the waitlist is off), and a seat that is open goes
- * to the head of it. Called inside the caller's transaction.
+ * to the head of it. Called inside the caller's transaction. Returns the
+ * names seated (maybe_promote_waitlisted() tells them).
  */
-function event_seating_apply_first_yes(PDO $db, int $event_id, bool $waitlist_on): void {
+function event_seating_apply_first_yes(PDO $db, int $event_id, bool $waitlist_on): array {
     $db->prepare("UPDATE events SET seat_mode = 'first_yes' WHERE id = ?")->execute([$event_id]);
     $db->prepare("UPDATE event_invites SET approval_status = 'approved'
                   WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'waitlisted'
@@ -4863,7 +4867,7 @@ function event_seating_apply_first_yes(PDO $db, int $event_id, bool $waitlist_on
                       WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'waitlisted'")->execute([$event_id]);
     }
     recompact_sort_order($db, $event_id);
-    maybe_promote_waitlisted($db, $event_id);
+    return maybe_promote_waitlisted($db, $event_id);
 }
 
 /**
@@ -5053,16 +5057,60 @@ function event_invite_id_by_name(PDO $db, int $event_id, string $name): ?int {
 
 /**
  * A guest left the list or lost their place by something other than an answer
- * (removed, denied, took themselves off). First to say yes: the seat goes to
- * the head of the waiting list at once, and the hosts are told. List order:
- * nothing, as before; the waiting list there moves on a No and on a save.
- * Returns the names seated.
+ * (removed, denied, took themselves off). The seat they held goes to the head
+ * of the waiting list at once, who is told "a seat opened up"; in first to
+ * say yes the hosts are told too. Both seatings: in list order the removed
+ * guest held a seat by their place on the list, just as one who says No does
+ * (until v1.54.3 list order moved nobody up here, and a host who removed two
+ * guests who never answered saw two Yes guests stay on the waiting list until
+ * the next save of the editor). Returns the names seated.
  */
 function event_seat_freed(PDO $db, int $event_id): array {
     if ($event_id <= 0) return [];
-    $cap = event_capacity($db, $event_id);
-    if (($cap['mode'] ?? 'list') !== 'first_yes') return [];
     return maybe_promote_waitlisted($db, $event_id);
+}
+
+/**
+ * Tell the guests an editor save seated off the waiting list. In list order
+ * the save puts everyone back by their place on the list, so a host who
+ * removes a guest there, or drags a waiting guest up, seats someone without
+ * maybe_promote_waitlisted() (which tells them itself). $wasWaiting is the
+ * lowercase names that were waiting before the save; $alreadyTold the names
+ * maybe_promote_waitlisted() seated during it. Only a guest who knows of the
+ * event is told: they answered (not No) or were sent something. A guest
+ * below the cut who was never invited gets the plain invitation instead.
+ * Returns the names told.
+ */
+function event_tell_seated_by_save(PDO $db, int $event_id, array $wasWaiting, array $alreadyTold = []): array {
+    if (!$wasWaiting) return [];
+    $mode = $db->prepare('SELECT seat_mode FROM events WHERE id = ?');
+    $mode->execute([$event_id]);
+    // First to say yes: a seat there is taken only by a Yes, and every such
+    // move goes through maybe_promote_waitlisted(). A row the save turns from
+    // waiting to approved is an invited guest, not a seated one.
+    if ((string)db_val($mode) === 'first_yes') return [];
+    $skip = [];
+    foreach ($alreadyTold as $n) $skip[strtolower((string)$n)] = true;
+    $q = $db->prepare("SELECT username, user_id, rsvp FROM event_invites
+                       WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'approved'
+                         AND (rsvp IS NULL OR rsvp <> 'no')");
+    $q->execute([$event_id]);
+    $rows = $q->fetchAll(PDO::FETCH_ASSOC);
+    $told = null;
+    if (!function_exists('queue_event_notification')) @require_once __DIR__ . '/_notifications.php';
+    $out = [];
+    foreach ($rows as $r) {
+        $n = strtolower((string)$r['username']);
+        if (!isset($wasWaiting[$n]) || isset($skip[$n])) continue;
+        if ((string)($r['rsvp'] ?? '') === '') {
+            $told ??= event_told_guests($db, $event_id);
+            $uid = $r['user_id'] !== null ? (int)$r['user_id'] : 0;
+            if (!isset($told['names'][$n]) && !($uid > 0 && isset($told['ids'][$uid]))) continue;
+        }
+        if (function_exists('queue_event_notification')) queue_event_notification($db, $event_id, (string)$r['username'], 'waitlist_promoted');
+        $out[] = (string)$r['username'];
+    }
+    return $out;
 }
 
 /**
