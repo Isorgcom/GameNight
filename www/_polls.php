@@ -156,10 +156,12 @@ function poll_question_text(array $poll, int $idx): string {
     $q = $poll['questions'][$idx];
     $n = count($poll['questions']);
     $txt = 'Q' . ($idx + 1) . ' of ' . $n . ': ' . $q['question'] . "\n";
+    // One option to a line (1.54.4): "1 = Pizza" reads better on a phone
+    // than "1=Pizza 2=Tacos" run together.
     foreach ($q['options'] as $i => $opt) {
-        $txt .= ($i + 1) . '=' . $opt['label'] . ' ';
+        $txt .= ($i + 1) . ' = ' . $opt['label'] . "\n";
     }
-    return rtrim($txt) . "\nReply with a number.";
+    return $txt . 'Reply with a number.';
 }
 
 /** The recipient's personal answer-page link (shortened when enabled). */

@@ -156,12 +156,12 @@ function public_join_notify(PDO $db, array $event, int $uid, string $username, s
         $when  = public_join_when($event);
         $title = (string)$event['title'];
         if ($status === 'pending') {
-            $sms  = "You're on the waiting list for \"$title\" on $when. The host will approve your registration shortly.";
+            $sms  = "You're on the waiting list for:\n$title\nWhen: $when\n\nThe host will approve your registration shortly.";
             $html = '<p>You are on the waiting list for <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($when) . '.</p>'
                   . '<p style="color:#64748b">The host will approve your registration shortly. You will receive another notification when approved.</p>';
             $subj = 'Waiting list: ' . $title;
         } else {
-            $sms  = "\"$title\" on $when is full, so you're on the waiting list. We'll tell you if a seat opens up.";
+            $sms  = "You're on the waiting list for:\n$title\nWhen: $when\n\nIt's full. We'll tell you if a seat opens up.";
             $html = '<p><strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($when) . ' is full, so you are on the waiting list.</p>'
                   . '<p style="color:#64748b">We will tell you if a seat opens up.</p>';
             $subj = 'Waiting list: ' . $title;
