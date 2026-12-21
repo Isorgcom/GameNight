@@ -1954,6 +1954,7 @@ Running a game. Every one of these is for the host and needs the `game` permissi
 | `POST /events/{id}/game/tables/{n}/break-up` | Break up table `n` |
 | `POST /events/{id}/game/ledger/{entry_id}/void` | Void one money entry |
 | `POST /events/{id}/game/clock` | `{"command": "..."}` |
+| `PUT /events/{id}/game/cash-box` | Any of `starting_cash_cents`, `tips_cents`, `counted_cents` (`null` clears the count) |
 
 #### `POST /api/v2/events`
 
@@ -2564,6 +2565,12 @@ Finishing records the results and payouts, issues entry tickets, banks jackpot m
 
 The answer is the `clock`. Every screen showing the timer follows within a few seconds.
 
+#### The cash box
+
+`GET .../game` carries `cash_box`, for a tournament or a cash game: `starting_cash_cents` (the cash in the box before the game), `taken_in_cents`, `paid_out_cents`, `tips_cents`, `expected_cents` (starting cash + taken in - paid out + tips), `counted_cents` and `over_short_cents` (both `null` until a count is saved). In a tournament, taken in is buy-ins, paid rebuys and add-ons and optional bounty and jackpot money, less any buy-in a ticket paid (`paid_by_tickets_cents`); paid out is the prizes and bounty cash of the places decided so far; `jackpot_in_box_cents` and `tickets_in_box_cents` say how much of the box is jackpot money and money held for the tickets the game gives out. In a cash game, taken in and paid out are the cash-ins and cash-outs.
+
+`PUT .../game/cash-box` sets any of `starting_cash_cents`, `tips_cents` and `counted_cents` and answers with the `cash_box`. A new game starts with the starting cash its host saved last.
+
 #### A cash game
 
 Set `{"game_type": "cash"}` in the setup. Buy-in marks a player as sitting down; `cash-in` adds to what they have put on the table and `cash-out` records what they left with, which cannot be more than is left on the table. Rebuys, add-ons, knockouts, blinds, payouts and the clock belong to tournaments and answer `409 not_a_tournament`.
@@ -2680,7 +2687,7 @@ Any other MCP client that speaks Streamable HTTP works the same way, by OAuth or
 | `read` | `whoami`, `list_events`, `get_event`, `list_guests`, `list_messages`, `list_contacts`, `list_groups`, `get_league`, `get_standings`, `get_player_history`, `list_league_posts`, `list_join_requests`, `get_game`, `get_results`, `get_game_log`, `list_game_presets` |
 | `events` | `create_event`, `update_event`, `cancel_event`, `delete_event`, `duplicate_event`, `set_invite_design`, `add_guests`, `update_guest`, `remove_guest`, `decide_guest`, `add_contacts`, `update_contact`, `delete_contact`, `save_group`, `delete_group`, `schedule_wave`, `update_league_member`, `remove_league_member`, `merge_league_members`, `add_season`, `delete_season`, `create_league_post`, `set_league_rules`, `decide_join_request` |
 | `messages` | `send_invitations`, `send_wave`, `resend_invitation`, `nudge_guests`, `message_guests`, `add_league_member`, `resend_league_invite`, `resend_league_invites`, `send_league_post` |
-| `game` | `configure_game`, `apply_game_preset`, `set_blinds`, `apply_blind_schedule`, `set_timer_layout`, `set_payouts`, `game_status`, `add_walk_in`, `player_action`, `add_on_for_players`, `manage_tables`, `void_ledger_entry`, `clock` |
+| `game` | `configure_game`, `apply_game_preset`, `set_blinds`, `apply_blind_schedule`, `set_timer_layout`, `set_payouts`, `game_status`, `add_walk_in`, `player_action`, `add_on_for_players`, `manage_tables`, `void_ledger_entry`, `clock`, `set_cash_box` |
 
 Seating, groups and waves work by name, the way a host talks: "make a group called Backups with Dave and Erin", "add the Backups to Friday's game in wave 2", "send wave 2", "send wave 3 on Thursday at six if there are seats", "give Dave a seat". `add_guests` takes a `group` and a `wave`; `update_guest` takes `wave` and `give_seat`; `create_event` and `update_event` take `seating`. `schedule_wave` needs the **messages** permission to set a time, since the site sends later, and none to clear one. A guest listed as `held` has not been invited, and Claude is told not to count them as invited or as not having answered.
 

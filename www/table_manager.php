@@ -282,6 +282,7 @@ $title     = (string)$event['title'];
         -moz-appearance:textfield; appearance:textfield; }
     .gd-cb-input::-webkit-outer-spin-button, .gd-cb-input::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
     .gd-cb-rule { border-top:1px solid var(--bd-e2e8f0, #e2e8f0); margin:.25rem 0; }
+    .gd-cb-note { font-size:.8rem; color:var(--fg-64748b, #64748b); padding:.1rem .2rem .3rem; }
     .gd-sheet-close { width:100%; border:none; background:var(--bg-f1f5f9, #f1f5f9); color:var(--fg-334155, #334155); border-radius:10px;
         min-height:46px; font-weight:800; margin-top:.6rem; cursor:pointer; }
 
@@ -367,9 +368,7 @@ $title     = (string)$event['title'];
 <div class="gd-foot">
     <div class="gd-foot-row">
         <button type="button" data-act="gdAddWalkin">+ Walk-in</button>
-        <?php if ($is_cash): ?>
-        <button type="button" class="gd-foot-alt" data-act="gdCashBox" title="Cash box: tips and the counted total">&#129534; Box</button>
-        <?php endif; ?>
+        <button type="button" class="gd-foot-alt" data-act="gdCashBox" title="Cash box: starting cash, tips and the counted total">&#129534; Box</button>
     </div>
 </div>
 

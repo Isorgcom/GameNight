@@ -216,6 +216,7 @@ function gn_game_state(PDO $db, array $actor, int $event_id): array {
         'clock'   => $type === 'tournament' ? gn_clock_shape($db, $sid, $blinds) : null,
         'rebuy_level' => $type === 'tournament' ? pk_timer_blind_level($db, $sid) : 0,
         'timer'   => $type === 'tournament' ? gn_timer_shape($db, $sid) : null,
+        'cash_box' => gn_cash_box_shape($pool, $type),
     ];
     if ($league_id && pk_can_manage_league_money($db, $league_id, (int)$actor['id'], (bool)$actor['is_admin'])) {
         $game['jackpot'] = [
@@ -443,6 +444,59 @@ function gn_game_after(PDO $db, int $event_id, ?int $player_id): array {
     }
     $out['pool'] = gn_pool_shape(calc_pool($db, (int)$s['id']), $type);
     return $out;
+}
+
+/**
+ * The cash box as the API shows it: what should be in it (starting cash, plus
+ * what came in, less what went out, plus tips) and what the host counted.
+ */
+function gn_cash_box_shape(array $pool, string $game_type): array {
+    $counted = $pool['box_counted'] ?? null;
+    $out = [
+        'starting_cash_cents' => (int)$pool['box_float'],
+        'taken_in_cents'      => (int)$pool['box_in'],
+        'paid_out_cents'      => (int)$pool['box_out'],
+        'tips_cents'          => (int)$pool['box_tips'],
+        'expected_cents'      => (int)$pool['box_expected'],
+        'counted_cents'       => $counted === null ? null : (int)$counted,
+        'over_short_cents'    => $counted === null ? null : (int)$counted - (int)$pool['box_expected'],
+    ];
+    if ($game_type === 'tournament') {
+        $out += [
+            'paid_by_tickets_cents' => (int)$pool['box_tickets_paid'],
+            'jackpot_in_box_cents'  => (int)$pool['box_jackpot'],
+            'tickets_in_box_cents'  => (int)$pool['box_tickets'],
+        ];
+    }
+    return $out;
+}
+
+/**
+ * Set the cash box: starting_cash_cents, tips_cents, counted_cents (null
+ * clears the count). Only what is sent changes. The starting cash is also
+ * remembered as the host's, for their next game.
+ */
+function gn_game_cash_box_set(PDO $db, array $actor, int $event_id, array $body): array {
+    $ev = gn_event_guard($db, $actor, $event_id);
+    if (isset($ev['ok'])) return $ev;
+    if ((int)$ev['is_poker'] !== 1) return gn_err('not_a_poker_event', 'This event is not a poker game.', 409);
+    $s = gn_game_session($db, $event_id);
+    if (!$s) return gn_err('game_not_set_up', 'This event has no game set up yet. Set it up first.', 404);
+    $keys = ['starting_cash_cents' => 'float', 'tips_cents' => 'tips', 'counted_cents' => 'counted'];
+    $bad = array_diff(array_keys($body), array_keys($keys));
+    if ($bad) return gn_err('unknown_field', 'Unknown field: ' . implode(', ', $bad) . '.', 400);
+    if (!$body) return gn_err('nothing_to_change', 'Send starting_cash_cents, tips_cents or counted_cents.', 400);
+    $f = [];
+    foreach ($body as $k => $v) {
+        if ($v === null && $k === 'counted_cents') { $f['counted'] = null; continue; }
+        if (!is_int($v) || $v < 0 || $v > 100000000) {
+            return gn_err('bad_field', "\"$k\" must be a whole number of cents" . ($k === 'counted_cents' ? ', or null to clear the count.' : '.'), 400);
+        }
+        $f[$keys[$k]] = $v;
+    }
+    pk_cash_box_save($db, (int)$s['id'], (int)$actor['id'], $f);
+    $type = (string)($s['game_type'] ?? 'tournament');
+    return gn_ok(['event_id' => $event_id, 'cash_box' => gn_cash_box_shape(calc_pool($db, (int)$s['id']), $type), 'changed' => true]);
 }
 
 /** The actions gn_game_act() knows. */

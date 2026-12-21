@@ -396,8 +396,36 @@ function get_session_from_player($db, $player_id) {
 }
 
 // Calculate pool stats for a session
+/**
+ * Save the cash box: any of float (starting cash), tips and counted (null
+ * clears the count), all in cents. Only the keys given change. A starting
+ * cash is also remembered as the user's, for their next game.
+ */
+function pk_cash_box_save(PDO $db, int $session_id, int $user_id, array $f): void {
+    $set = []; $vals = [];
+    foreach (['float' => 'cash_float', 'tips' => 'tips', 'counted' => 'cash_counted'] as $k => $col) {
+        if (!array_key_exists($k, $f)) continue;
+        $v = $f[$k];
+        if ($v === null && $k !== 'counted') $v = 0;
+        $set[] = "$col = ?"; $vals[] = $v === null ? null : max(0, min(100000000, (int)$v));
+    }
+    if (!$set) return;
+    $vals[] = $session_id;
+    $db->exec('BEGIN IMMEDIATE');
+    try {
+        $db->prepare('UPDATE poker_sessions SET ' . implode(', ', $set) . ' WHERE id = ?')->execute($vals);
+        if (array_key_exists('float', $f)) {
+            $db->prepare('UPDATE users SET last_cash_float = ? WHERE id = ?')->execute([max(0, min(100000000, (int)$f['float'])), $user_id]);
+        }
+        $db->commit();
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+}
+
 function calc_pool($db, $session_id) {
-    $sess = $db->prepare('SELECT buyin_amount, rebuy_amount, addon_amount, rebuys_included, addons_included, addons_share_rebuys, starting_chips, addon_chips, game_type, bounty_amount, jackpot_amount, bounty_optional, jackpot_optional, payout_round FROM poker_sessions WHERE id = ?');
+    $sess = $db->prepare('SELECT buyin_amount, rebuy_amount, addon_amount, rebuys_included, addons_included, addons_share_rebuys, starting_chips, addon_chips, game_type, bounty_amount, jackpot_amount, bounty_optional, jackpot_optional, payout_round, cash_float, tips, cash_counted FROM poker_sessions WHERE id = ?');
     $sess->execute([$session_id]);
     $s = $sess->fetch();
     $sess->closeCursor();
@@ -429,7 +457,9 @@ function calc_pool($db, $session_id) {
         SUM(COALESCE(cash_in, 0)) as total_cash_in,
         SUM(COALESCE(jackpot_in, 0)) as jackpot_entries,
         SUM(COALESCE(bounty_in, 0)) as bounty_entries,
-        SUM(COALESCE(bounty_cash_banked, 0)) as bounty_consumed
+        SUM(COALESCE(bounty_cash_banked, 0)) as bounty_consumed,
+        SUM(COALESCE(payout, 0)) as prizes_out,
+        SUM(COALESCE(bounty_cash, 0)) as bounties_out
     FROM poker_players WHERE session_id = ? AND removed = 0');
     // Bound as integers: PDO's default is text, and SQLite ranks any integer
     // below any text, so MIN(rebuys, '2') would return the rebuys every time.
@@ -445,6 +475,7 @@ function calc_pool($db, $session_id) {
     $jackpot_baked_withheld = 0;
     $ticket_withheld        = 0;
     $ticket_in              = 0;
+    $ticket_cover           = 0;
     $free_rebuys            = 0;
     $paid_rebuys            = 0;
     $free_addons            = 0;
@@ -481,11 +512,19 @@ function calc_pool($db, $session_id) {
             $tw->execute([$session_id]);
             $ticket_withheld = (int)$tw->fetchColumn();
             $tw->closeCursor();
-            $ti = $db->prepare("SELECT COALESCE(SUM(CASE WHEN value_cents > ? THEN value_cents - ? ELSE 0 END), 0)
+            // ticket_cover: the part of those buy-ins a ticket paid, so no cash
+            // came into the box for it (the money is in the box of the game
+            // that won the ticket).
+            $ti = $db->prepare("SELECT COALESCE(SUM(CASE WHEN value_cents > ? THEN value_cents - ? ELSE 0 END), 0),
+                                       COALESCE(SUM(MIN(value_cents, ?)), 0)
                                 FROM poker_entry_tickets WHERE redeemed_session_id = ? AND status = 'redeemed'");
-            $ti->execute([(int)$s['buyin_amount'], (int)$s['buyin_amount'], $session_id]);
-            $ticket_in = (int)$ti->fetchColumn();
+            $bi = (int)$s['buyin_amount'];
+            foreach ([1 => $bi, 2 => $bi, 3 => $bi, 4 => (int)$session_id] as $k => $v) $ti->bindValue($k, $v, PDO::PARAM_INT);
+            $ti->execute();
+            $trow = $ti->fetch(PDO::FETCH_NUM);
             $ti->closeCursor();
+            $ticket_in    = (int)($trow[0] ?? 0);
+            $ticket_cover = (int)($trow[1] ?? 0);
         } catch (Exception $e) { /* pre-migration DB */ }
 
         $pool_total = $pool_gross - $bounty_withheld - $jackpot_baked_withheld - $ticket_withheld + $ticket_in;
@@ -497,6 +536,28 @@ function calc_pool($db, $session_id) {
     // so they stay in the side-pot totals.
     $bounty_entries  = (int)($r['bounty_entries'] ?? 0)
         + ((int)($s['bounty_optional'] ?? 0) ? (int)($r['bounty_consumed'] ?? 0) : 0);
+
+    // The cash box: what should be in it right now. Starting cash, plus the
+    // cash that came in, less the cash that went out, plus the host's tips.
+    // A cash game: chips bought and cashed out. A tournament: buy-ins, paid
+    // rebuys and add-ons, and optional bounty and jackpot money, less what a
+    // ticket paid; out go the prizes and bounty cash of places decided so far.
+    // Jackpot and ticket money stay in the box (box_jackpot, box_tickets).
+    $is_cash = $s['game_type'] === 'cash';
+    if ($is_cash) {
+        $box_in  = (int)$r['total_cash_in'];
+        $box_out = (int)$r['total_cash_out'];
+        $box_jackpot = 0;
+    } else {
+        $box_in  = $buyin_total - $ticket_cover + $rebuy_total + $addon_total
+                 + ((int)($s['bounty_optional'] ?? 0) ? $bounty_entries * (int)($s['bounty_amount'] ?? 0) : 0)
+                 + ((int)($s['jackpot_optional'] ?? 1) ? $jackpot_entries * (int)($s['jackpot_amount'] ?? 0) : 0);
+        $box_out = (int)($r['prizes_out'] ?? 0) + (int)($r['bounties_out'] ?? 0);
+        $box_jackpot = $jackpot_baked_withheld
+                 + ((int)($s['jackpot_optional'] ?? 1) ? $jackpot_entries * (int)($s['jackpot_amount'] ?? 0) : 0);
+    }
+    $box_float = (int)($s['cash_float'] ?? 0);
+    $box_tips  = (int)($s['tips'] ?? 0);
     return [
         'pool_gross'        => $pool_gross,
         'bounty_withheld'   => $bounty_withheld,
@@ -528,6 +589,15 @@ function calc_pool($db, $session_id) {
         // Rides with the pool so every screen that turns a percentage into
         // dollars has the rounding step beside the number it applies to.
         'payout_round'   => pk_payout_round_clean($s['payout_round'] ?? 0),
+        'box_float'      => $box_float,
+        'box_in'         => $box_in,
+        'box_out'        => $box_out,
+        'box_tickets_paid' => $ticket_cover,
+        'box_jackpot'    => $box_jackpot,
+        'box_tickets'    => $ticket_withheld,
+        'box_tips'       => $box_tips,
+        'box_expected'   => $box_float + $box_in - $box_out + $box_tips,
+        'box_counted'    => ($s['cash_counted'] ?? null) === null ? null : (int)$s['cash_counted'],
         'cashed_out'     => (int)$r['cashed_out'],
         'total_cash_out' => (int)$r['total_cash_out'],
         'total_cash_in'  => (int)$r['total_cash_in'],

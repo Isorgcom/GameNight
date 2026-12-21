@@ -753,6 +753,19 @@ function db_init(PDO $pdo): void {
     // counted in the box at wrap-up (cents, NULL until counted).
     try { $pdo->exec("ALTER TABLE poker_sessions ADD COLUMN tips INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
     try { $pdo->exec("ALTER TABLE poker_sessions ADD COLUMN cash_counted INTEGER"); } catch (Exception $e) {}
+    // The cash box's starting cash (cents): what the host had in it before the
+    // first buy-in, kept on hand to make change and pay out. A new game starts
+    // with the last amount its host saved (users.last_cash_float), copied in by
+    // the trigger so every place that creates a game gets it.
+    try { $pdo->exec("ALTER TABLE poker_sessions ADD COLUMN cash_float INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
+    try { $pdo->exec("ALTER TABLE users ADD COLUMN last_cash_float INTEGER"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE TRIGGER IF NOT EXISTS trg_poker_sessions_cash_float
+        AFTER INSERT ON poker_sessions
+        BEGIN
+            UPDATE poker_sessions SET cash_float = COALESCE((SELECT u.last_cash_float FROM events e JOIN users u ON u.id = e.created_by
+                                                             WHERE e.id = NEW.event_id), 0)
+            WHERE id = NEW.id;
+        END"); } catch (Exception $e) {}
 
     // One-shot: convert poker_players.addons from cents to a count.
     // Old semantics: each non-zero row held dollars (cents) of add-on taken.

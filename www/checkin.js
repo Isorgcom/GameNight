@@ -540,11 +540,9 @@ function renderDashboard() {
     // cash host is the one most likely to be standing at the table with a phone.
     h += '<a class="pk-btn-settings" href="/table_manager.php?event_id=' + CHECKIN_EVENT_ROW_ID + '" style="text-decoration:none" title="Table Manager: phone-first table console" aria-label="Table Manager">&#128242;<span class="pk-act-label"> Table Mgr</span></a>';
     h += '<a class="pk-btn-settings" href="/walkin_display.php?event_id=' + CHECKIN_EVENT_ROW_ID + '" target="_blank" style="text-decoration:none" title="QR Registration" aria-label="QR registration">&#128241;<span class="pk-act-label"> QR</span></a>';
-    if (isTourney()) {
-        // The deal-split calculator moved into the view switcher as "Chop".
-    } else {
-        h += '<button class="pk-btn-settings" data-act="openCashBox" title="Cash box: record tips and square the box" aria-label="Cash Box">&#129534;<span class="pk-act-label"> Cash Box</span></button>';
-    }
+    // The deal-split calculator is in the view switcher as "Chop". The cash box
+    // is for either kind of game: a tournament has a box of buy-ins too.
+    h += '<button class="pk-btn-settings" data-act="openCashBox" title="Cash box: starting cash, tips and the count" aria-label="Cash Box">&#129534;<span class="pk-act-label"> Cash Box</span></button>';
     // League jackpots: record a bad-beat / royal hit from the table.
     if (JACKPOTS.league_id) {
         h += '<button class="pk-btn-settings" data-act="openJackpotModal" title="League jackpots: view funds and record a hit" aria-label="Jackpot">💎<span class="pk-act-label"> Jackpot</span></button>';
@@ -4556,12 +4554,21 @@ function closeLedger() {
     closeModal('ledgerModal');
 }
 
-// ─── Cash box reconciliation (cash games) ───
+// ─── Cash box (either kind of game) ───
+// The sums come from the server (POOL.box_*); the three typed fields are
+// read live so the expected total follows the typing.
+function cbSetCents(id, c) { document.getElementById(id).value = c ? c / 100 : ''; }
+
 function openCashBox() {
-    document.getElementById('cbTips').value = (parseInt(SESSION.tips) || 0) ? ((parseInt(SESSION.tips)) / 100) : '';
+    cbSetCents('cbFloat', parseInt(SESSION.cash_float) || 0);
+    cbSetCents('cbTips', parseInt(SESSION.tips) || 0);
     document.getElementById('cbCounted').value = (SESSION.cash_counted !== null && SESSION.cash_counted !== undefined && SESSION.cash_counted !== '') ? (parseInt(SESSION.cash_counted) / 100) : '';
+    var t = isTourney();
+    document.getElementById('cbInLabel').textContent = t ? 'Taken in (buy-ins, rebuys, add-ons)' : 'Total bought in';
+    document.getElementById('cbOutLabel').textContent = t ? 'Prizes and bounties paid' : 'Total cashed out';
+    document.getElementById('cbOnTableRow').style.display = t ? 'none' : '';
     cashBoxRecompute();
-    openModal('cashBoxModal', '#cbTips');
+    openModal('cashBoxModal', '#cbFloat');
 }
 
 function closeCashBox() {
@@ -4570,15 +4577,26 @@ function closeCashBox() {
 
 function cashBoxOnTable() { return (parseInt(POOL.total_cash_in) || 0) - (parseInt(POOL.total_cash_out) || 0); }
 function cashBoxCents(id) { var v = document.getElementById(id).value; return v === '' ? null : Math.round((parseFloat(v) || 0) * 100); }
+// The box before tips: starting cash, plus what came in, less what went out.
+function cashBoxBeforeTips() {
+    return (cashBoxCents('cbFloat') || 0) + (parseInt(POOL.box_in) || 0) - (parseInt(POOL.box_out) || 0);
+}
 
 function cashBoxRecompute() {
-    var onTable = cashBoxOnTable();
     var tips = cashBoxCents('cbTips') || 0;
-    var expected = onTable + tips;
-    document.getElementById('cbCashIn').textContent = formatMoney(parseInt(POOL.total_cash_in) || 0);
-    document.getElementById('cbCashOut').textContent = formatMoney(parseInt(POOL.total_cash_out) || 0);
-    document.getElementById('cbOnTable').textContent = formatMoney(onTable);
+    var expected = cashBoxBeforeTips() + tips;
+    document.getElementById('cbCashIn').textContent = formatMoney(parseInt(POOL.box_in) || 0);
+    document.getElementById('cbCashOut').textContent = formatMoney(parseInt(POOL.box_out) || 0);
+    document.getElementById('cbOnTable').textContent = formatMoney(cashBoxOnTable());
     document.getElementById('cbExpected').textContent = formatMoney(expected);
+    var tk = parseInt(POOL.box_tickets_paid) || 0;
+    document.getElementById('cbTicketRow').style.display = tk ? '' : 'none';
+    document.getElementById('cbTicketNote').textContent = tk ? 'Not counted: ' + formatMoney(tk) + ' of buy-ins paid with tickets won in an earlier game.' : '';
+    var jp = parseInt(POOL.box_jackpot) || 0, tw = parseInt(POOL.box_tickets) || 0, stays = [];
+    if (jp) stays.push(formatMoney(jp) + ' is jackpot money');
+    if (tw) stays.push(formatMoney(tw) + ' is held for the tickets this game gives out');
+    document.getElementById('cbStaysRow').style.display = stays.length ? '' : 'none';
+    document.getElementById('cbStaysNote').textContent = stays.length ? 'Of that, ' + stays.join(' and ') + '.' : '';
 
     var counted = cashBoxCents('cbCounted');
     var os = document.getElementById('cbOverShort');
@@ -4599,17 +4617,18 @@ function cashBoxRecompute() {
 function cashBoxTipSurplus() {
     var counted = cashBoxCents('cbCounted');
     if (counted === null) return;
-    var newTips = counted - cashBoxOnTable();      // tips that make expected == counted
+    var newTips = counted - cashBoxBeforeTips();      // tips that make expected == counted
     if (newTips < 0) newTips = 0;
     document.getElementById('cbTips').value = newTips / 100;
     cashBoxRecompute();
 }
 
 function saveCashBox() {
-    var tips = cashBoxCents('cbTips') || 0;
     var countedC = cashBoxCents('cbCounted');
-    postAction('set_cash_reconcile', { session_id: SESSION.id, tips: tips, counted: countedC === null ? '' : countedC }, function(j) {
+    postAction('set_cash_reconcile', { session_id: SESSION.id, float: cashBoxCents('cbFloat') || 0, tips: cashBoxCents('cbTips') || 0,
+                                       counted: countedC === null ? '' : countedC }, function(j) {
         if (j.session) SESSION = j.session;
+        if (j.pool) POOL = j.pool;
         renderDashboard();
         closeCashBox();
     });
