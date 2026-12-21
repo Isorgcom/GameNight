@@ -319,7 +319,7 @@ if ($session) {
             <h5>Several at once</h5>
             <p>Tick the boxes at the left of the rows and the bar above the list acts on all of them: Buy In, Eliminate, Approve, Remove.</p>
             <h5>Filters and sorting</h5>
-            <p><b>All</b>, <b>RSVP Yes</b>, <b>Playing</b> and <b>Out</b> narrow the list; click a column heading to sort by it. Guests who said No are folded under a <b>said no</b> line at the foot of All and are not counted as players; <b>Show</b> brings them back, and one who turns up and buys in counts like anyone.</p>
+            <p><b>All</b>, <b>RSVP Yes</b>, <b>Playing</b> and <b>Out</b> narrow the list; click a column heading to sort by it. Guests who have not said Yes (no answer yet, Maybe, or not invited yet) and guests who said No are folded under a <b>haven't said yes</b> and a <b>said no</b> line at the foot of All and are not counted as players; <b>Show</b> brings them back, and one who turns up and buys in counts like anyone.</p>
             <h4 class="pk-cfg-title" style="margin:.9rem 0 .2rem">The views</h4>
             <h5>List, Table, Log<span class="help-tourney">, Payouts, Chop</span></h5>
             <p><b>List</b> is this roster. <b>Table</b> shows who sits where: <b>Move&hellip;</b> moves a player, <b>Add Table</b> when the room outgrows one, <b>Balance</b> evens the tables out, <b>Break Up</b> closes a table and spreads its players. <b>Log</b> is every money and roster change, newest first, with Edit and Clear.<span class="help-tourney"> <b>Payouts</b> is the prize ladder and who is owed what as the places fill. <b>Chop</b> is the deal calculator for when the last players agree to split, by chip counts.</span></p>
