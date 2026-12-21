@@ -88,7 +88,7 @@ function gn_league_members(PDO $db, array $actor, int $league_id): array {
     $manages = in_array($l['_standing'], ['owner', 'manager', 'admin'], true);
     $st = $db->prepare(
         "SELECT lm.id AS member_id, lm.role, lm.joined_at, lm.user_id, lm.invited_at, lm.known_as,
-                lm.contact_name, lm.contact_email, lm.contact_phone, lm.last_resent_at, lm.last_resent_via, u.username,
+                lm.contact_name, lm.contact_email, lm.contact_phone, lm.last_resent_at, lm.last_resent_via, u.username, lm.game_notices,
                 lm.referred_by, COALESCE(NULLIF(rm.known_as, ''), ru.username) AS referrer
            FROM league_members lm LEFT JOIN users u ON u.id = lm.user_id
            LEFT JOIN users ru ON ru.id = lm.referred_by
@@ -117,6 +117,8 @@ function gn_league_members(PDO $db, array $actor, int $league_id): array {
         ];
         // Who brought them in with their own invite link (issue 150): owner and managers only.
         if ($manages && !$pending) $row['invited_by'] = !empty($r['referred_by']) && $r['referrer'] !== null ? ['user_id' => (int)$r['referred_by'], 'name' => (string)$r['referrer']] : null;
+        // Gets the host's notices and chat on every league game (issue 190): owner and managers' rows, seen by those who run the league.
+        if ($manages && !$pending && in_array($r['role'], ['owner', 'manager'], true)) $row['game_notices'] = (int)($r['game_notices'] ?? 0) === 1;
         if ($pending) {
             $row['invited_at'] = gn_iso($r['invited_at']);
             $row['last_resent_at'] = gn_iso($r['last_resent_at'] ?? null);
@@ -327,6 +329,47 @@ function gn_league_member_merge(PDO $db, array $actor, int $league_id, int $pend
  * Members grid saves through here too (leagues_dl.php update_member), so the
  * two cannot drift. Roles stay on the site.
  */
+/**
+ * Game notices for one of the league's owner or managers (issue 190): the
+ * host's notices (RSVP replies, waves, comments, guests' text replies and
+ * STOPs) and the event chat on every game in the league, without a place on
+ * any guest list (event_offlist_hosts()). The owner switches it, per person.
+ * Turned on, the person is told on their bell; a member who is no longer
+ * owner or manager gets nothing from it (the role is read each time), and
+ * becoming a member again clears it (leagues_dl.php update_member).
+ */
+function gn_league_game_notices_set(PDO $db, array $actor, int $league_id, int $member_id, bool $on): array {
+    $l = gn_league_guard($db, $actor, $league_id, ['owner']);
+    if (isset($l['ok'])) return $l;
+    $rs = $db->prepare('SELECT lm.id, lm.user_id, lm.role, COALESCE(lm.game_notices, 0) AS game_notices, u.username
+                        FROM league_members lm LEFT JOIN users u ON u.id = lm.user_id WHERE lm.id = ? AND lm.league_id = ?');
+    $rs->execute([$member_id, $league_id]);
+    $row = db_one($rs, PDO::FETCH_ASSOC);
+    if (!$row) return gn_err('member_not_found', 'No such person on this league\'s roster.', 404);
+    if (empty($row['user_id'])) return gn_err('not_joined', 'They have not joined yet: game notices are for the owner and managers.', 400);
+    if (!in_array($row['role'], ['owner', 'manager'], true)) return gn_err('not_manager', 'Game notices are for the owner and managers. Make them a manager first.', 400);
+    $was = (int)$row['game_notices'] === 1;
+    if ($was !== $on) {
+        $db->prepare('UPDATE league_members SET game_notices = ? WHERE id = ?')->execute([$on ? 1 : 0, $member_id]);
+        db_log_activity((int)$actor['id'], 'turned ' . ($on ? 'on' : 'off') . " game notices for member id=$member_id in league id=$league_id");
+        if ($on && (int)$row['user_id'] !== (int)$actor['id']) {
+            $uid = (int)$row['user_id']; $lname = (string)$l['name'];
+            $bq = $db->prepare('SELECT username FROM users WHERE id = ?');
+            $bq->execute([(int)$actor['id']]);
+            $by = (string)(db_val($bq) ?: 'The owner');
+            register_shutdown_function(function () use ($uid, $lname, $by, $league_id) {
+                try {
+                    require_once __DIR__ . '/../_notifications.php';
+                    notify_user_direct(get_db(), $uid, 'league_game_notices', "Game notices for $lname",
+                        "$by turned on game notices for you in $lname: you will get the host's notices (RSVP replies and comments) and be in the event chat for every game in the league, without taking a seat. You can mute RSVP replies in your Settings.",
+                        '/league.php?id=' . $league_id, null, null, false);
+                } catch (Throwable $e) { error_log("game notices notice: league $league_id: " . $e->getMessage()); }
+            });
+        }
+    }
+    return gn_ok(['league_id' => $league_id, 'member_id' => $member_id, 'game_notices' => $on, 'changed' => $was !== $on]);
+}
+
 function gn_league_member_update(PDO $db, array $actor, int $league_id, int $member_id, array $body): array {
     $l = gn_league_guard($db, $actor, $league_id, ['owner', 'manager']);
     if (isset($l['ok'])) return $l;
@@ -336,6 +379,21 @@ function gn_league_member_update(PDO $db, array $actor, int $league_id, int $mem
     $rs->closeCursor();
     if (!$row) return gn_err('member_not_found', 'No such person on this league\'s roster.', 404);
     $linked = !empty($row['user_id']);
+
+    // Game notices (issue 190) are the owner's switch, on its own path.
+    if (array_key_exists('game_notices', $body)) {
+        if (!is_bool($body['game_notices'])) return gn_err('bad_field', '"game_notices" must be true or false.', 400);
+        $g = gn_league_game_notices_set($db, $actor, $league_id, $member_id, $body['game_notices']);
+        if (empty($g['ok'])) return $g;
+        unset($body['game_notices']);
+        if (!$body) {
+            $members = gn_league_members($db, $actor, $league_id);
+            foreach ($members['members'] ?? [] as $m) {
+                if ($m['member_id'] === $member_id) return gn_ok(['league_id' => $league_id, 'member' => $m, 'changed' => true]);
+            }
+            return gn_ok(['league_id' => $league_id, 'member_id' => $member_id, 'changed' => true]);
+        }
+    }
 
     $allowed = $linked ? ['known_as'] : ['name', 'email', 'phone'];
     $bad = array_diff(array_keys($body), $allowed);

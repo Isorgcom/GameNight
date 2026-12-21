@@ -136,6 +136,9 @@ function gn_event_get(PDO $db, array $actor, int $event_id): array {
         $ws = event_waves_state($db, $event_id);
         $out['first_invitations_out'] = $ws['first_invitations_out'];
         $out['waves'] = $ws['waves'];
+        // Co-hosts who are not playing (issue 190): run it, get the host's
+        // notices and the chat, are on no guest list.
+        $out['cohosts'] = array_map(fn($c) => ['user_id' => $c['user_id'], 'name' => $c['username']], event_cohosts_list($db, $event_id));
     }
     $out['rsvp_deadline_hours'] = $r['rsvp_deadline_hours'] !== null ? (int)$r['rsvp_deadline_hours'] : null;
     $out['guest_list_hidden']   = (int)($r['hide_guest_list'] ?? 0) === 1;
@@ -228,7 +231,7 @@ const GN_EVENT_COLORS = ['#2563eb', '#16a34a', '#dc2626', '#d97706', '#7c3aed', 
 /** Every field a create or update body may carry. Anything else is refused by name. */
 const GN_EVENT_FIELDS = ['title', 'description', 'location', 'venue_name', 'color', 'start_at', 'end_at',
     'league_id', 'visibility', 'is_poker', 'poker', 'requires_approval', 'hide_guest_list', 'guest_list_public',
-    'waitlist_enabled', 'max_guests', 'rsvp_deadline_hours', 'reminders_enabled', 'reminder_minutes', 'seating'];
+    'waitlist_enabled', 'max_guests', 'rsvp_deadline_hours', 'reminders_enabled', 'reminder_minutes', 'seating', 'cohosts'];
 
 /** The users row event_save() expects for the actor. */
 function gn_actor_user(PDO $db, array $actor): array {
@@ -307,6 +310,15 @@ function gn_event_body_to_input(PDO $db, array $actor, array $body): array {
     }
     if (($in['guest_list_public'] ?? '') === '1') $in['hide_guest_list'] = '';
     if (($in['hide_guest_list'] ?? '') === '1')   $in['guest_list_public'] = '';
+    // Co-hosts who are not playing (issue 190): the whole set, by account
+    // name, replacing who was there; [] or null clears it.
+    if (array_key_exists('cohosts', $body)) {
+        $c = $body['cohosts'] ?? [];
+        if (!is_array($c) || array_filter($c, fn($n) => !is_string($n))) return gn_err('bad_field', '"cohosts" must be a list of account names.', 400);
+        if (count($c) > EVENT_COHOSTS_MAX) return gn_err('bad_field', 'An event can have up to ' . EVENT_COHOSTS_MAX . ' co-hosts who are not playing.', 400);
+        $in['cohosts_posted'] = '1';
+        $in['cohost_names'] = array_values($c);
+    }
     if (array_key_exists('seating', $body)) {
         if (!in_array($body['seating'], ['list', 'first_yes'], true)) return gn_err('bad_field', 'seating must be list or first_yes.', 400);
         $in['seat_mode'] = $body['seating'];
@@ -483,7 +495,8 @@ function gn_event_create(PDO $db, array $actor, array $body): array {
         $db->commit();
     } catch (Throwable $e) { if ($db->inTransaction()) $db->rollBack(); throw $e; }
     return gn_event_get($db, $actor, (int)$res['event_id']) + ['created' => true]
-        + ($quiet ? ['note' => 'Reminders are off: this connection is not allowed to send messages.'] : []);
+        + ($quiet ? ['note' => 'Reminders are off: this connection is not allowed to send messages.'] : [])
+        + (!empty($res['notes']) ? ['notes' => array_values($res['notes'])] : []);
 }
 
 /** The stored event as editor field names, in the actor's timezone: what the edit form would post unchanged. */
@@ -523,6 +536,9 @@ function gn_event_update(PDO $db, array $actor, int $event_id, array $body): arr
     if (isset($ev['ok'])) return $ev;
     if (isset($body['guests'])) return gn_err('unknown_field', 'The guest list is changed through /invites, not here.', 400);
     if (!$body) return gn_err('nothing_to_change', 'Send at least one field to change.', 400);
+    if (array_key_exists('cohosts', $body) && !$actor['is_admin'] && (int)$ev['created_by'] !== (int)$actor['id']) {
+        return gn_err('not_event_creator', 'Only the person who made the event can change its co-hosts.', 403);
+    }
     $x = gn_event_body_to_input($db, $actor, $body);
     if (isset($x['ok'])) return $x;
     if (!empty($x['in']['reminders_enabled']) && ($e = gn_needs_messages($actor, 'Turning on reminders'))) return $e;
@@ -574,7 +590,8 @@ function gn_event_update(PDO $db, array $actor, int $event_id, array $body): arr
         $moved = $n['start_date'] !== $ev['start_date'] || (string)($n['start_time'] ?? '') !== (string)($ev['start_time'] ?? '');
         $db->commit();
     } catch (Throwable $e) { if ($db->inTransaction()) $db->rollBack(); throw $e; }
-    return gn_event_get($db, $actor, $event_id) + ['updated' => true, 'time_changed' => $moved];
+    return gn_event_get($db, $actor, $event_id) + ['updated' => true, 'time_changed' => $moved]
+        + (!empty($res['notes']) ? ['notes' => array_values($res['notes'])] : []);
 }
 
 /** Cancel and keep: every guest is told it is off, the event stays so it can be duplicated. */
@@ -687,6 +704,9 @@ function gn_event_duplicate(PDO $db, array $actor, int $event_id, array $body): 
         $in['invite_role'][] = (string)($r['event_role'] ?: 'invitee'); $in['invite_sort_order'][] = ++$n;
         $in['invite_wave'][] = max(1, min(GN_WAVE_MAX, (int)($r['invite_wave'] ?? 1)));
     }
+    // Its co-hosts who are not playing come along, as on the site's Duplicate.
+    $in['cohosts_posted'] = '1';
+    $in['cohost_names'] = array_column(event_cohosts_list($db, $event_id), 'username');
     $db->exec('BEGIN IMMEDIATE');
     try {
         $res = event_save($db, gn_actor_user($db, $actor), (bool)$actor['is_admin'], get_setting('allow_maybe_rsvp', '1') === '1', $in,

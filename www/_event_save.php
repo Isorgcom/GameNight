@@ -351,6 +351,26 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         return array_flip($h->fetchAll(PDO::FETCH_COLUMN));
     };
 
+    // Co-hosts who are not playing (issue 190): accounts posted by name as
+    // cohost_names[] with cohosts_posted=1. Only the event's creator, an
+    // admin, or the host making a new event may change them, as with the
+    // Mgr switch; anyone else's save leaves them as they are. A name that
+    // is no account, or someone the host does not know, is left out and
+    // said so in 'notes'. A new co-host is told on their bell.
+    $cohost_notes = [];
+    $apply_cohosts = function (int $eid, bool $isNew) use ($db, $in, $current, $isAdmin, $invite_occ_date, &$cohost_notes): void {
+        if ($invite_occ_date || empty($in['cohosts_posted'])) return;
+        if (!$isNew && !$isAdmin) {
+            $cb = $db->prepare('SELECT created_by FROM events WHERE id = ?');
+            $cb->execute([$eid]);
+            if ((int)db_val($cb) !== (int)$current['id']) return;
+        }
+        $names = array_values(array_filter(array_map('trim', (array)($in['cohost_names'] ?? [])), 'strlen'));
+        $res = event_cohosts_set($db, $eid, $names, (int)$current['id'], $isAdmin);
+        foreach ($res['refused'] as $n) $cohost_notes[] = "$n is not a co-host: only someone with an account you know (a contact, someone in one of your leagues or on one of your events) can be one.";
+        if ($res['added']) event_tell_new_cohosts($db, $eid, $res['added'], (string)$current['username']);
+    };
+
     $id    = (int)($in['id'] ?? 0);
     $title = trim($in['title'] ?? '');
     $desc  = trim($in['description'] ?? '');
@@ -540,6 +560,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         }
         $save_invites($notify_eid, $new_invitee_usernames);
         $apply_wave_times($notify_eid);
+        $apply_cohosts($notify_eid, true);
         // Auto-add invited people to the creator's personal contacts
         // and, for league events, surface them on the league Members tab.
         $__held = $held_names($notify_eid);
@@ -653,6 +674,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
             $was_waiting = array_flip($ww->fetchAll(PDO::FETCH_COLUMN));
         }
         if (!$keep_invites) { $save_invites($id, $new_invitee_usernames); $apply_wave_times($id); }
+        $apply_cohosts($id, false);
         // Guests dropped from the list lose their unsent reminders and invitations.
         require_once __DIR__ . '/_notifications.php';
         if (!$keep_invites) purge_queue_for_dropped_guests($db, $id);
@@ -710,6 +732,6 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         'event_id'     => (int)$notify_eid,
         'open_date'    => $invite_occ_date ?: $sd,
         'invites_sent' => $invites_sent,
-        'notes'        => $wave_notes,
+        'notes'        => array_merge($wave_notes, $cohost_notes),
     ];
 }

@@ -33,7 +33,7 @@ $typeLabels = [
     'event_updated' => 'Event updated', 'cancel_event' => 'Cancelled', 'cancel_occurrence' => 'Cancelled',
     'event_comment' => 'Comment', 'event_message' => 'Host message', 'event_poll' => 'Poll',
     'waitlist_promoted' => 'Waitlist', 'rsvp_deadline_demoted' => 'Waitlist', 'poker_approved' => 'Approved', 'joined_event' => 'Joined',
-    'rsvp_to_creator' => 'RSVP reply', 'sms_optout' => 'Guest texts', 'wave_notice' => 'Invitations',
+    'rsvp_to_creator' => 'RSVP reply', 'sms_optout' => 'Guest texts', 'wave_notice' => 'Invitations', 'cohost_added' => 'Co-host', 'league_game_notices' => 'Game notices',
     'dm' => 'Message', 'ticket_reply' => 'Support', 'ticket_admin' => 'Support', 'security_alert' => 'Security',
 ];
 $viewer_tz = new DateTimeZone(display_timezone($uid));

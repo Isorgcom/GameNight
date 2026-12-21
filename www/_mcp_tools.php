@@ -176,6 +176,7 @@ function gn_mcp_tools(): array {
         'seating' => mcp_e(['list', 'first_yes'], 'Who gets a seat when more people are invited than fit. list (the default): the top of the guest list, in order; the rest wait. first_yes: everyone is invited and the first to say yes are seated; a later yes goes on the waiting list in the order it came.'),
         'rsvp_deadline_hours' => mcp_i('Hours before the start by which guests must answer.'), 'reminders_enabled' => mcp_b('Send reminders before the event.'),
         'reminder_minutes' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'When to remind, in minutes before the start, e.g. [1440, 120].'],
+        'cohosts' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Co-hosts who are not playing, by their account name: they can run the event, get the host\'s notices (RSVP replies, comments) and are in the event chat, but are not on the guest list, take no seat and get no invitation or reminder. The whole set, replacing who was there; [] clears it. Only the person who made the event can change it. For a co-host who plays, add them as a guest with role manager.'],
     ];
     $range = ['range' => mcp_e(['all', '7', '30', '90', '365', 'ytd', 'custom'], 'Which games to count. Default all. custom uses from and to.'),
               'from' => mcp_s('YYYY-MM-DD, with range custom.'), 'to' => mcp_s('YYYY-MM-DD, with range custom.'), 'season_id' => mcp_i('Count only a season\'s games (from get_league). Wins over range.')];
@@ -425,10 +426,11 @@ function gn_mcp_tools(): array {
                 return isset($m['ok']) ? $m : gn_league_member_merge($db, $a, (int)$x['league_id'], $p['id'], $m['id']);
             }],
         'update_league_member' => ['title' => 'Edit someone on a league roster', 'scope' => 'events', 'hints' => $wr + ['idempotentHint' => true], 'required' => ['league_id', 'member'],
-            'description' => 'League owner or manager. Change someone on a league\'s roster, as the Members tab does. For a pending contact (added by contact, not joined yet; pending in get_league) you can change name, email and phone; they keep at least an email or a phone. For a member with an account you can change only known_as, the name the league shows for them; their own name, email and phone are theirs to change. Only what you send changes. Roles are changed on the site.',
+            'description' => 'League owner or manager. Change someone on a league\'s roster, as the Members tab does. For a pending contact (added by contact, not joined yet; pending in get_league) you can change name, email and phone; they keep at least an email or a phone. For a member with an account you can change only known_as, the name the league shows for them; their own name, email and phone are theirs to change. The owner can also switch game_notices for the owner or a manager. Only what you send changes. Roles are changed on the site.',
             'args' => ['league_id' => mcp_i('The league\'s id.'), 'member' => mcp_ref('Their name or email, or their member_id from get_league.'),
                        'name' => mcp_s('Pending contact: their name.'), 'email' => mcp_s('Pending contact: their email, or "" to clear it.'), 'phone' => mcp_s('Pending contact: their phone, or "" to clear it.'),
-                       'known_as' => mcp_s('Member with an account: the name the league knows them by, or "" to clear it.')],
+                       'known_as' => mcp_s('Member with an account: the name the league knows them by, or "" to clear it.'),
+                       'game_notices' => mcp_b('League owner only, for the owner or a manager: true gives them the host\'s notices (RSVP replies, waves, comments) and the event chat on every game in the league, without being on a guest list or taking a seat. false stops it.')],
             'run' => function ($db, $a, $x) {
                 $m = mcp_league_member($db, $a, (int)$x['league_id'], $x['member'] ?? '');
                 return isset($m['ok']) ? $m : gn_league_member_update($db, $a, (int)$x['league_id'], $m['id'], mcp_body($x, ['league_id', 'member']));

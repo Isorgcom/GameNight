@@ -298,6 +298,7 @@ function sms_conv_notify_hosts(PDO $db, int $event_id, string $display, string $
                        WHERE ei.event_id = ? AND ei.event_role = 'manager'");
     $m->execute([$event_id]);
     foreach ($m->fetchAll() as $mu) $recips[strtolower($mu['username'])] = (int)$mu['id'];
+    foreach (event_offlist_hosts($db, $event_id) as $oid => $oname) $recips[strtolower($oname)] = (int)$oid;   // issue 190
 
     unset($recips[strtolower($display)]);
 

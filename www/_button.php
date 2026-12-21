@@ -71,12 +71,13 @@ function button_device_for_token(PDO $db, string $token): ?array {
  * The SQL condition "this user runs event e": created it, is an event
  * manager, or owns/manages its league. The rule Send to TV lists games by
  * (user_poker_events); an admin gets only their own here too, as there.
- * Binds the user id three times.
+ * Binds the user id four times.
  */
 function button_runs_sql(): string {
     return "(e.created_by = ?
              OR EXISTS (SELECT 1 FROM event_invites ei
                         WHERE ei.event_id = e.id AND ei.user_id = ? AND ei.event_role = 'manager')
+             OR EXISTS (SELECT 1 FROM event_cohosts ec WHERE ec.event_id = e.id AND ec.user_id = ?)
              OR EXISTS (SELECT 1 FROM league_members lm
                         WHERE lm.league_id = e.league_id AND lm.user_id = ? AND lm.role IN ('owner','manager')))";
 }
@@ -105,7 +106,7 @@ function button_current_game(PDO $db, int $user_id): ?int {
              WHERE e.cancelled_at IS NULL
                AND COALESCE(ps.game_type, 'tournament') <> 'cash'
                AND " . button_runs_sql();
-    $who = [$user_id, $user_id, $user_id];
+    $who = [$user_id, $user_id, $user_id, $user_id];
 
     $q = $db->prepare("SELECT ps.id $base AND ps.status = 'active'
                        ORDER BY COALESCE(ps.started_at, t.started_at, t.updated_at, '') DESC, ps.id DESC LIMIT 1");
@@ -144,7 +145,7 @@ function button_next_event(PDO $db, int $user_id): ?array {
         WHERE e.cancelled_at IS NULL AND COALESCE(ps.game_type, 'tournament') <> 'cash'
           AND ps.status = 'setup' AND e.start_date >= ? AND " . button_runs_sql() . "
         ORDER BY e.start_date, e.start_time, e.id LIMIT 5");
-    $q->execute([date('Y-m-d'), $user_id, $user_id, $user_id]);
+    $q->execute([date('Y-m-d'), $user_id, $user_id, $user_id, $user_id]);
     $now_ms = time() * 1000;
     foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $r) {
         $start = button_event_start_ms($r['start_date'], $r['start_time']);

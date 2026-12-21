@@ -15,8 +15,9 @@ $allowUserEvents = get_setting('allow_user_events', '0') === '1';
 $canCreateEvents = $isAdmin || ($current && $allowUserEvents);
 $isAnyEventManager = false;
 if ($current && !$isAdmin) {
-    $mgrCheck = $db->prepare("SELECT 1 FROM event_invites WHERE user_id=? AND event_role='manager' LIMIT 1");
-    $mgrCheck->execute([(int)$current['id']]);
+    $mgrCheck = $db->prepare("SELECT 1 FROM event_invites WHERE user_id=? AND event_role='manager'
+                              UNION ALL SELECT 1 FROM event_cohosts WHERE user_id=? LIMIT 1");
+    $mgrCheck->execute([(int)$current['id'], (int)$current['id']]);
     $isAnyEventManager = (bool)$mgrCheck->fetch();
     $mgrCheck->closeCursor();
 }
@@ -987,6 +988,10 @@ if ($current && !$isAdmin) {
     foreach ($__mgrLeagueStmt->fetchAll() as $__r) {
         $managedEventIds[] = (int)$__r['id'];
     }
+    // And every event they co-host without playing (issue 190).
+    $__cohostStmt = $db->prepare('SELECT event_id FROM event_cohosts WHERE user_id = ?');
+    $__cohostStmt->execute([(int)$current['id']]);
+    foreach ($__cohostStmt->fetchAll(PDO::FETCH_COLUMN) as $__ce) $managedEventIds[] = (int)$__ce;
     $managedEventIds = array_values(array_unique($managedEventIds));
 }
 

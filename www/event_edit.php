@@ -472,6 +472,18 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .inv-col-contact { width:3.5rem;flex-shrink:0; }
         .inv-col-rsvp    { width:4.4rem;flex-shrink:0; }   /* wide enough for the Waitlist and Pending badges */
         .inv-col-mgr     { width:3.4rem;flex-shrink:0; }
+        /* Co-hosts who are not playing (issue 190), under the guest list. */
+        .ee-cohosts { margin-top:.6rem;padding:.55rem .65rem;border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:8px;background:var(--bg-f8fafc, #f8fafc); }
+        .ee-cohosts-head { display:flex;flex-direction:column;gap:.1rem;margin-bottom:.35rem; }
+        .ee-cohosts-title { font-weight:700;font-size:.82rem;color:var(--fg-1e293b, #1e293b); }
+        .ee-cohosts-hint { font-size:.74rem;color:var(--fg-64748b, #64748b); }
+        .ee-cohost-chips { display:flex;flex-wrap:wrap;gap:.3rem; }
+        .ee-cohost-chip { display:inline-flex;align-items:center;gap:.25rem;padding:.15rem .5rem;border-radius:999px;background:var(--bg-eff6ff, #eff6ff);border:1px solid var(--bd-bfdbfe, #bfdbfe);color:var(--fg-1e40af, #1e40af);font-size:.78rem;font-weight:600; }
+        .ee-cohost-x { border:0;background:none;color:inherit;font-size:.95rem;line-height:1;padding:0 .1rem;cursor:pointer; }
+        .ee-cohost-empty { font-size:.76rem;color:var(--fg-94a3b8, #94a3b8); }
+        .ee-cohost-add { display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.45rem; }
+        .ee-cohost-add input { flex:1 1 12rem;min-width:0;padding:.3rem .5rem;font-size:.8rem;border:1px solid var(--bd-cbd5e1, #cbd5e1);border-radius:6px;background:var(--bg-ffffff, #ffffff);color:var(--fg-1e293b, #1e293b); }
+        .ee-cohost-add .btn { font-size:.76rem;padding:.25rem .6rem; }
         #eInvitedList li[data-iname] .inv-col-rsvp,
         #eInvitedList li[data-iname] .inv-col-mgr { display:inline-flex;align-items:center;justify-content:center; }
         #eInvitedList li[data-iname] .inv-col-mgr .mgr-toggle { margin-left:0; }
@@ -1026,6 +1038,19 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                         <button type="button" id="eAddWaveBtn" data-act="addWave" title="Invite some people later: they are not invited until you send their wave">+ Add a later wave</button>
                         <span id="eWaveBarHint">For people you want to hold back: they are not invited until you send their wave.</span>
                     </div>
+                    <div class="ee-cohosts" id="eCohosts">
+                        <div class="ee-cohosts-head">
+                            <span class="ee-cohosts-title">Co-hosts, not playing</span>
+                            <span class="ee-cohosts-hint">They can run the game and get your notices and the event chat, but they are not on the guest list and do not take a seat.</span>
+                        </div>
+                        <div class="ee-cohost-chips" id="eCohostChips" aria-live="polite"></div>
+                        <span class="ee-cohost-empty" id="eCohostEmpty">None.</span>
+                        <div class="ee-cohost-add" id="eCohostAdd">
+                            <input type="text" id="eCohostInput" list="eCohostOptions" autocomplete="off" placeholder="Their name on the site" aria-label="Add a co-host who is not playing">
+                            <datalist id="eCohostOptions"></datalist>
+                            <button type="button" class="btn btn-outline" data-act="addCohost">Add co-host</button>
+                        </div>
+                    </div>
                     <?php endif; ?>
                 </div>
             </div>
@@ -1090,6 +1115,20 @@ const EVENT_INVITES     = <?= js_json($eventInvitesRows, JSON_HEX_TAG) ?>;
 const WAVES_SENT        = <?= js_json(array_values(array_map('intval', $wavesSent)), JSON_HEX_TAG) ?>;
 const WAVE_TIMES        = <?= js_json((object)$waveTimes, JSON_HEX_TAG) ?>;
 const WAVES_ON          = <?= $occDate ? 'false' : 'true' ?>;
+<?php
+// Co-hosts who are not playing (issue 190): the event's, or the copied
+// event's on a duplicate. Only its creator, an admin or the host making a
+// new event may change them (the same people as the Mgr switch).
+$cohostsInit = [];
+if (!$occDate) {
+    $_cohostSrc = $isCopy ? (int)($_GET['copy'] ?? 0) : (int)($event['id'] ?? 0);
+    if ($_cohostSrc > 0) $cohostsInit = array_column(event_cohosts_list($db, $_cohostSrc), 'username');
+}
+$canSetCohosts = $isAdmin || $isCopy || empty($event['id'])
+              || (int)($event['created_by'] ?? 0) === (int)$current['id'];
+?>
+const COHOSTS_INIT      = <?= js_json(array_values($cohostsInit), JSON_HEX_TAG) ?>;
+const CAN_SET_COHOSTS   = <?= $canSetCohosts ? 'true' : 'false' ?>;
 <?php
 // The event's league's known-as names by lower-cased screen name (v1.13.0),
 // for the invited list; the picker's rows carry their own known_as.
@@ -1267,6 +1306,7 @@ function refreshUserList() {
             if (j && j.ok) {
                 ALL_USERS = j.users || [];
                 PICK_GROUPS = j.groups || [];
+                buildCohostOptions();
                 buildGroupFilter();
                 buildAllUsersList();
                 var searchEl = document.getElementById('eUserSearch');
@@ -1635,6 +1675,77 @@ function ensureWave(n, timeVal) {
     ul.insertBefore(makeWaveDivider(n, timeVal), before);
     return n;
 }
+// ── Co-hosts who are not playing (issue 190) ─────────────────────────────────
+var cohostNames = COHOSTS_INIT.slice();
+function renderCohosts() {
+    var wrap = document.getElementById('eCohosts');
+    if (!wrap) return;
+    var box = document.getElementById('eCohostChips');
+    box.textContent = '';
+    cohostNames.forEach(function (n) {
+        var chip = document.createElement('span');
+        chip.className = 'ee-cohost-chip';
+        chip.textContent = n;
+        if (CAN_SET_COHOSTS) {
+            var x = document.createElement('button');
+            x.type = 'button'; x.className = 'ee-cohost-x'; x.textContent = '\u00d7';
+            x.title = 'Remove ' + n + ' as a co-host';
+            x.setAttribute('aria-label', 'Remove ' + n + ' as a co-host');
+            x.addEventListener('click', function () { removeCohost(n); });
+            chip.appendChild(x);
+        }
+        box.appendChild(chip);
+    });
+    document.getElementById('eCohostEmpty').style.display = cohostNames.length ? 'none' : '';
+    document.getElementById('eCohostAdd').style.display = CAN_SET_COHOSTS ? '' : 'none';
+    // Someone who may not change them sees the line only when there is someone on it.
+    if (!CAN_SET_COHOSTS) wrap.style.display = cohostNames.length ? '' : 'none';
+}
+function removeCohost(n) {
+    cohostNames = cohostNames.filter(function (c) { return c.toLowerCase() !== n.toLowerCase(); });
+    renderCohosts();
+    if (typeof pkAnnounce === 'function') pkAnnounce(n + ' removed as a co-host');
+}
+// The picker's accounts, for the name box's suggestions.
+function buildCohostOptions() {
+    var dl = document.getElementById('eCohostOptions');
+    if (!dl) return;
+    dl.textContent = '';
+    (ALL_USERS || []).forEach(function (u) {
+        if (!u || !u.is_account || !u.username) return;
+        var o = document.createElement('option');
+        o.value = u.username;
+        dl.appendChild(o);
+    });
+}
+function addCohost() {
+    var inp = document.getElementById('eCohostInput');
+    var n = (inp.value || '').trim();
+    if (!n) { inp.focus(); return; }
+    var key = n.toLowerCase();
+    var hit = (ALL_USERS || []).find(function (u) { return u && u.is_account && String(u.username).toLowerCase() === key; });
+    if (hit) n = hit.username;
+    if (cohostNames.some(function (c) { return c.toLowerCase() === key; })) { inp.value = ''; return; }
+    if (cohostNames.length >= 10) { pkAlert('An event can have up to 10 co-hosts who are not playing.'); return; }
+    var onList = Array.prototype.some.call(document.querySelectorAll('#eInvitedList li[data-iname]'), function (li) {
+        return String(li.dataset.iname || '').toLowerCase() === key;
+    });
+    if (onList) {
+        pkAlert(n + ' is on the guest list. To have them co-host and play, turn on Mgr on their row. To have them co-host without playing, take them off the guest list first.');
+        return;
+    }
+    cohostNames.push(n);
+    inp.value = '';
+    renderCohosts();
+    if (typeof pkAnnounce === 'function') pkAnnounce(n + ' added as a co-host');
+}
+document.addEventListener('DOMContentLoaded', function () {
+    var inp = document.getElementById('eCohostInput');
+    if (inp) inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); addCohost(); } });
+    renderCohosts();
+    buildCohostOptions();
+});
+
 function addWave() {
     var n = ensureWave(0, '');
     if (!n) { listNote('An event can have up to ' + WAVE_MAX + ' waves.'); return; }
@@ -2599,6 +2710,12 @@ document.getElementById('editForm').addEventListener('submit', function(e) {
         addHidden('invite_role[]',       'invitee');
         addHidden('invite_sort_order[]', sortIdx);
     });
+
+    // Co-hosts who are not playing: posted only by someone who may change them.
+    if (WAVES_ON && CAN_SET_COHOSTS && document.getElementById('eCohosts')) {
+        addHidden('cohosts_posted', '1');
+        cohostNames.forEach(function (n) { addHidden('cohost_names[]', n); });
+    }
 
     // Hold the actual navigation back a beat so the progress bar is visible.
     // form.submit() does NOT re-fire this 'submit' handler, so there's no loop.

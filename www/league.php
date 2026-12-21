@@ -593,6 +593,9 @@ function ordinal($n) {
             .lg-qr-body { padding: .8rem 1rem 1rem; } .lg-qr-frame { width: min(64vw, 280px, 40vh); padding: 10px; }
         }
         .mg-role-col   { width: 104px; text-align: center; }
+        .mg-gn { display: flex; align-items: center; justify-content: center; gap: .25rem; margin-top: .3rem; font-size: .7rem; color: var(--fg-475569, #475569); cursor: pointer; white-space: nowrap; }
+        .mg-gn input { margin: 0; }
+        .mg-gn-tag { display: block; margin-top: .3rem; font-size: .68rem; color: var(--fg-1e40af, #1e40af); white-space: nowrap; }
         .mg-joined-col { width: 96px; color: var(--fg-64748b, #64748b); padding: .5rem .6rem !important; font-size: .78rem; white-space: nowrap; }
         .mg-act-col    { width: 86px; text-align: center; }
 
@@ -973,6 +976,17 @@ function ordinal($n) {
                             </select>
                         <?php else: ?>
                             <span class="lg-role lg-role-<?= htmlspecialchars($m['role']) ?>"><?= htmlspecialchars($m['role']) ?></span>
+                        <?php endif; ?>
+                        <?php // Game notices (issue 190): the owner picks which managers get every game's host notices and chat without a seat.
+                        if (!$isPending && $canManageMembers && in_array($m['role'], ['owner', 'manager'], true)): $_gn = (int)($m['game_notices'] ?? 0) === 1; ?>
+                            <?php if ($isOwner): ?>
+                            <label class="mg-gn" title="Gets the host's notices (RSVP replies, waves, comments) and the event chat on every game in this league, without being on its guest list or taking a seat">
+                                <input type="checkbox" class="mg-gn-cb" data-act-change="setGameNotices" data-change-a1="<?= $memId ?>" data-change-a2="@self"<?= $_gn ? ' checked' : '' ?> aria-label="Game notices for <?= htmlspecialchars($dispName, ENT_QUOTES | ENT_SUBSTITUTE) ?>">
+                                <span>Game notices</span>
+                            </label>
+                            <?php elseif ($_gn): ?>
+                            <span class="mg-gn-tag" title="Gets the host's notices and the event chat on every game in this league">Game notices</span>
+                            <?php endif; ?>
                         <?php endif; ?>
                     </td>
                     <?php $_when = (string)($isPending ? ($m['invited_at'] ?? $m['joined_at']) : $m['joined_at']); $_wt = $_when !== '' ? strtotime($_when . ' UTC') : false; ?>
@@ -2631,6 +2645,14 @@ function closeLgQr() {
     if (lgQrFrom && lgQrFrom.focus) lgQrFrom.focus();
 }
 document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeLgQr(); });
+function setGameNotices(memberId, box) {
+    post({ action: 'set_game_notices', league_id: LEAGUE_ID, member_id: memberId, on: box.checked ? '1' : '0' }).then(function(j) {
+        if (!j.ok) { box.checked = !box.checked; pkAlert(escapeHtml(j.error || 'Failed')); return; }
+        var el = document.getElementById('mgSaved');
+        if (el) { el.style.display = 'block'; setTimeout(function () { el.style.display = 'none'; }, 1500); }
+        if (typeof pkAnnounce === 'function') pkAnnounce(j.on ? 'Game notices on' : 'Game notices off');
+    }).catch(function() { box.checked = !box.checked; pkAlert('Network error.'); });
+}
 function saveNotifyJoins() {
     var box = document.getElementById('notifyJoins'), out = document.getElementById('notifyJoinsSaved');
     post({ action: 'set_notify_joins', league_id: LEAGUE_ID, on: box.checked ? '1' : '0' }).then(function(j) {

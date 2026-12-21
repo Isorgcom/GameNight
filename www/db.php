@@ -2520,6 +2520,22 @@ JSON;
         FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE CASCADE
     )"); } catch (Exception $e) {}
     try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_invite_waves_due ON event_invite_waves(send_at) WHERE sent_at IS NULL AND skipped_at IS NULL AND send_at IS NOT NULL"); } catch (Exception $e) {}
+    // A co-host who is not playing (issue 190): runs the event and gets the
+    // host's notices and its chat, but is no guest, so no seat, list, roster
+    // or guest message ever counts them. See event_offlist_hosts().
+    try { $pdo->exec("CREATE TABLE IF NOT EXISTS event_cohosts (
+        event_id   INTEGER NOT NULL,
+        user_id    INTEGER NOT NULL,
+        added_by   INTEGER,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (event_id, user_id),
+        FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id)  REFERENCES users(id)  ON DELETE CASCADE
+    )"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_event_cohosts_user ON event_cohosts(user_id)"); } catch (Exception $e) {}
+    // A league owner or manager the owner has picked to get every league
+    // game's host notices and chat without being on its list (issue 190).
+    try { $pdo->exec("ALTER TABLE league_members ADD COLUMN game_notices INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
     // A named set of people. It belongs to one host (owner_user_id; its people
     // come from that host's user_contacts) or to one league (league_id; its
     // people are league_members rows, account or not). Exactly one of the two
@@ -4579,10 +4595,18 @@ function event_visibility_sql(string $alias = 'e', ?int $user_id = null): array 
                WHERE ei.event_id = {$alias}.id AND ei.user_id = ?
                  AND COALESCE(ei.approval_status, 'approved') <> 'held'
            )
+        OR EXISTS (SELECT 1 FROM event_cohosts ec WHERE ec.event_id = {$alias}.id AND ec.user_id = ?)
+        OR {$alias}.league_id IN (
+               SELECT league_id FROM league_members
+               WHERE user_id = ? AND role IN ('owner', 'manager') AND COALESCE(game_notices, 0) = 1
+           )
     )";
     // (A guest held for a later wave of invitations has not been invited yet:
-    // their row shows them nothing until the wave is sent.)
-    return ['sql' => $sql, 'params' => [$user_id, $user_id, $user_id]];
+    // their row shows them nothing until the wave is sent. A co-host who is
+    // not playing has no row and sees the event through event_cohosts, and a
+    // league owner or manager on Game notices sees every game of the league,
+    // invitees-only ones included: they are told about all of them.)
+    return ['sql' => $sql, 'params' => [$user_id, $user_id, $user_id, $user_id, $user_id]];
 }
 
 /**
@@ -5803,11 +5827,147 @@ function tier_at_least($user_or_tier, string $required): bool {
 }
 
 /**
+ * The people who run an event without being on its guest list (issue 190):
+ * its co-hosts who are not playing (event_cohosts) and the league owner and
+ * managers the owner switched Game notices on for (league_members.
+ * game_notices). They get the host notices (event_host_recipients()) and
+ * comment alerts, and they are in the event chat. Nothing meant for guests
+ * reaches them: they have no event_invites row, so no seat count, roster,
+ * waiting list, invitation, nudge or reminder can find them.
+ * [user_id => username].
+ */
+function event_offlist_hosts(PDO $db, int $event_id): array {
+    if ($event_id <= 0) return [];
+    $q = $db->prepare("SELECT u.id, u.username FROM event_cohosts c JOIN users u ON u.id = c.user_id
+                       WHERE c.event_id = ?
+                       UNION
+                       SELECT u.id, u.username FROM events e
+                       JOIN league_members lm ON lm.league_id = e.league_id
+                        AND lm.role IN ('owner', 'manager') AND COALESCE(lm.game_notices, 0) = 1
+                       JOIN users u ON u.id = lm.user_id
+                       WHERE e.id = ? AND e.league_id IS NOT NULL");
+    $q->execute([$event_id, $event_id]);
+    $out = [];
+    foreach ($q->fetchAll() as $r) {
+        if ((string)$r['username'] !== '') $out[(int)$r['id']] = (string)$r['username'];
+    }
+    return $out;
+}
+
+/** An event's co-hosts who are not playing, by name: [['user_id' => int, 'username' => string]]. */
+function event_cohosts_list(PDO $db, int $event_id): array {
+    $q = $db->prepare('SELECT u.id, u.username FROM event_cohosts c JOIN users u ON u.id = c.user_id
+                       WHERE c.event_id = ? ORDER BY LOWER(u.username)');
+    $q->execute([$event_id]);
+    return array_map(fn($r) => ['user_id' => (int)$r['id'], 'username' => (string)$r['username']], $q->fetchAll());
+}
+
+/** The most co-hosts who are not playing one event can have. */
+const EVENT_COHOSTS_MAX = 10;
+
+/**
+ * May $host name this account as a co-host who is not playing? Someone they
+ * know: one of their contacts, someone in a league with them, someone on one
+ * of their events, or anyone for a site admin. A co-host sees the guest list
+ * and gets its notices, so a stranger is never put there by name alone.
+ */
+function event_cohost_may_name(PDO $db, int $host_id, int $user_id, bool $is_admin): bool {
+    if ($user_id <= 0) return false;
+    $q = $db->prepare('SELECT 1 FROM users WHERE id = ?');
+    $q->execute([$user_id]);
+    if (!db_val($q)) return false;
+    if ($is_admin) return true;
+    $q = $db->prepare("SELECT 1 WHERE
+            EXISTS (SELECT 1 FROM user_contacts WHERE owner_user_id = :h AND linked_user_id = :u)
+         OR EXISTS (SELECT 1 FROM league_members a JOIN league_members b ON b.league_id = a.league_id
+                    WHERE a.user_id = :h AND b.user_id = :u)
+         OR EXISTS (SELECT 1 FROM event_invites ei JOIN events e ON e.id = ei.event_id
+                    WHERE e.created_by = :h AND ei.user_id = :u)");
+    $q->execute([':h' => $host_id, ':u' => $user_id]);
+    return (bool)db_val($q);
+}
+
+/**
+ * Store an event's co-hosts who are not playing as exactly $names (account
+ * names, case ignored). The event's creator is left out (they run it
+ * anyway), and so is anyone $actor may not name. Returns ['ok' => true,
+ * 'added' => [names], 'removed' => [names], 'refused' => [names as given]].
+ * Runs inside the caller's transaction when there is one.
+ */
+function event_cohosts_set(PDO $db, int $event_id, array $names, int $actor_id, bool $is_admin): array {
+    $cb = $db->prepare('SELECT created_by FROM events WHERE id = ?');
+    $cb->execute([$event_id]);
+    $creator = (int)db_val($cb);
+    $want = []; $refused = [];
+    $look = $db->prepare('SELECT id, username FROM users WHERE LOWER(username) = LOWER(?)');
+    foreach ($names as $n) {
+        $n = trim((string)$n);
+        if ($n === '') continue;
+        $look->execute([$n]);
+        $u = db_one($look);
+        if (!$u) { $refused[] = $n; continue; }
+        $uid = (int)$u['id'];
+        if ($uid === $creator || isset($want[$uid])) continue;
+        if (!event_cohost_may_name($db, $actor_id, $uid, $is_admin)) { $refused[] = $n; continue; }
+        if (count($want) >= EVENT_COHOSTS_MAX) { $refused[] = $n; continue; }
+        $want[$uid] = (string)$u['username'];
+    }
+    $have = [];
+    foreach (event_cohosts_list($db, $event_id) as $c) $have[$c['user_id']] = $c['username'];
+    $added = []; $removed = [];
+    $del = $db->prepare('DELETE FROM event_cohosts WHERE event_id = ? AND user_id = ?');
+    foreach ($have as $uid => $name) {
+        if (!isset($want[$uid])) { $del->execute([$event_id, $uid]); $removed[] = $name; }
+    }
+    $ins = $db->prepare('INSERT OR IGNORE INTO event_cohosts (event_id, user_id, added_by) VALUES (?, ?, ?)');
+    foreach ($want as $uid => $name) {
+        if (!isset($have[$uid])) { $ins->execute([$event_id, $uid, $actor_id ?: null]); $added[] = $name; }
+    }
+    if ($added || $removed) {
+        db_log_activity($actor_id, "co-hosts not playing on event id: $event_id"
+            . ($added ? ' added ' . implode(', ', $added) : '') . ($removed ? ' removed ' . implode(', ', $removed) : ''));
+    }
+    return ['ok' => true, 'added' => $added, 'removed' => $removed, 'refused' => $refused];
+}
+
+/**
+ * Tell the people just named co-hosts who are not playing, on their bell
+ * and pushed devices only (no email or text: it is no guest message, and
+ * they will hear the event's notices from now on). In a shutdown function,
+ * so the save is finished before a push goes out.
+ */
+function event_tell_new_cohosts(PDO $db, int $event_id, array $names, string $by): void {
+    if (!$names) return;
+    register_shutdown_function(function () use ($event_id, $names, $by) {
+        try {
+            $db = get_db();
+            require_once __DIR__ . '/_notifications.php';
+            $t = $db->prepare('SELECT title FROM events WHERE id = ?');
+            $t->execute([$event_id]);
+            $title = (string)(db_val($t) ?: 'an event');
+            $look = $db->prepare('SELECT u.id FROM users u JOIN event_cohosts c ON c.user_id = u.id
+                                  WHERE c.event_id = ? AND LOWER(u.username) = LOWER(?)');
+            foreach ($names as $n) {
+                $look->execute([$event_id, $n]);
+                $uid = (int)db_val($look);
+                if ($uid <= 0) continue;
+                notify_user_direct($db, $uid, 'cohost_added', "You're a co-host of $title",
+                    "$by made you a co-host of $title. You are not on the guest list and do not take a seat; you will get the host's notices (RSVP replies and comments) and be in the event chat.",
+                    '/event.php?id=' . $event_id, null, null, false);
+            }
+        } catch (Throwable $e) {
+            error_log("event_tell_new_cohosts: event $event_id: " . $e->getMessage());
+        }
+    });
+}
+
+/**
  * Single authoritative check for "can this user manage this event?"
  * Returns true if the user is:
  *   - a site admin,
  *   - the event creator (events.created_by),
- *   - an explicit per-event manager (event_invites.event_role='manager'), or
+ *   - an explicit per-event manager (event_invites.event_role='manager'),
+ *   - a co-host who is not playing (event_cohosts, issue 190), or
  *   - an owner or manager of the league that owns the event (leagues.league_id, league_members.role).
  *
  * Replaces the scattered copies of this logic in calendar.php, calendar_dl.php,
@@ -5821,17 +5981,19 @@ function can_manage_event(PDO $db, int $event_id, int $user_id, bool $is_admin =
         SELECT e.created_by, e.league_id,
                (SELECT 1 FROM event_invites ei
                  WHERE ei.event_id = e.id AND ei.user_id = ? AND ei.event_role = 'manager' LIMIT 1) AS is_event_mgr,
+               (SELECT 1 FROM event_cohosts ec WHERE ec.event_id = e.id AND ec.user_id = ?) AS is_cohost,
                (SELECT lm.role FROM league_members lm
                  WHERE lm.league_id = e.league_id AND lm.user_id = ? LIMIT 1) AS league_role
         FROM events e WHERE e.id = ?
     ");
-    $stmt->execute([$user_id, $user_id, $event_id]);
+    $stmt->execute([$user_id, $user_id, $user_id, $event_id]);
     $row = $stmt->fetch();
     $stmt->closeCursor();
     if (!$row) return false;
 
     if ((int)$row['created_by'] === $user_id) return true;
     if (!empty($row['is_event_mgr'])) return true;
+    if (!empty($row['is_cohost'])) return true;
     if (in_array($row['league_role'] ?? '', ['owner', 'manager'], true)) return true;
     return false;
 }
@@ -5921,10 +6083,11 @@ function user_active_poker_event_id(PDO $db, int $user_id, bool $is_admin = fals
                 e.created_by = ?
                 OR EXISTS (SELECT 1 FROM event_invites ei
                            WHERE ei.event_id = e.id AND ei.user_id = ? AND ei.event_role = 'manager')
+                OR EXISTS (SELECT 1 FROM event_cohosts ec WHERE ec.event_id = e.id AND ec.user_id = ?)
                 OR EXISTS (SELECT 1 FROM league_members lm
                            WHERE lm.league_id = e.league_id AND lm.user_id = ? AND lm.role IN ('owner','manager'))
             ) ORDER BY e.start_date DESC, e.id DESC LIMIT 1");
-        $stmt->execute([$user_id, $user_id, $user_id]);
+        $stmt->execute([$user_id, $user_id, $user_id, $user_id]);
     }
     $r = $stmt->fetchColumn();
     $stmt->closeCursor();
