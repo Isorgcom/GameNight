@@ -371,10 +371,11 @@ function user_poker_events($db, $user_id, $is_admin = false) {
             WHERE e.cancelled_at IS NULL AND (e.created_by = ?
                OR EXISTS (SELECT 1 FROM event_invites ei
                           WHERE ei.event_id = e.id AND ei.user_id = ? AND ei.event_role = 'manager')
+               OR EXISTS (SELECT 1 FROM event_cohosts ec WHERE ec.event_id = e.id AND ec.user_id = ?)
                OR EXISTS (SELECT 1 FROM league_members lm
                           WHERE lm.league_id = e.league_id AND lm.user_id = ? AND lm.role IN ('owner','manager')))
             $order");
-        $stmt->execute([$user_id, $user_id, $user_id]);
+        $stmt->execute([$user_id, $user_id, $user_id, $user_id]);
     }
     return $stmt->fetchAll();
 }

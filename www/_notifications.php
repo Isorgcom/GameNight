@@ -165,8 +165,8 @@ function queue_event_notification(
 }
 
 /**
- * The people a notice about an event's guests goes to: the creator and every
- * manager row, deduped by account id. A manager row with no account is kept
+ * The people a notice about an event's guests goes to: the creator, every
+ * manager row and event_offlist_hosts(), deduped by account id. A manager row with no account is kept
  * by name and reached through its own contact details. Each queue row is
  * addressed to the id, never the name. Keyed 'u<id>' or 'n<lowercase name>'.
  */
@@ -182,6 +182,11 @@ function event_host_recipients(PDO $db, int $event_id): array {
         if ($mu['username'] === null || $mu['username'] === '') continue;
         $mid = $mu['user_id'] !== null ? (int)$mu['user_id'] : null;
         $recips[$mid !== null ? 'u' . $mid : 'n' . strtolower((string)$mu['username'])] = ['id' => $mid, 'username' => (string)$mu['username']];
+    }
+    // And whoever runs it without a place on the list (issue 190): its
+    // co-hosts who are not playing and the league's managers on Game notices.
+    foreach (event_offlist_hosts($db, $event_id) as $oid => $oname) {
+        $recips['u' . $oid] = ['id' => $oid, 'username' => $oname];
     }
     return $recips;
 }
@@ -275,6 +280,7 @@ function queue_event_comment_notifications(
     foreach ($m->fetchAll() as $mu) {
         if ($mu['username'] !== null && $mu['username'] !== '') $recips[(int)$mu['id']] = (string)$mu['username'];
     }
+    foreach (event_offlist_hosts($db, $event_id) as $oid => $oname) $recips[$oid] = $oname;
 
     foreach ($recips as $uid => $uname) {
         if (strtolower($uname) === strtolower($commenter_username)) unset($recips[$uid]);

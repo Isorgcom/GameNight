@@ -396,7 +396,15 @@ function _sms_optout_notify(PDO $db, string $digits, bool $stopped): int {
                            SELECT u.id, u.phone FROM event_invites ei JOIN users u ON u.id = ei.user_id
                            WHERE ei.event_id = ? AND ei.event_role = 'manager'");
         $h->execute([$ev['created_by'], $ev['event_id']]);
-        foreach ($h->fetchAll() as $host) {
+        $hostRows = $h->fetchAll();
+        // And whoever runs it without a place on the list (issue 190).
+        $offIds = array_keys(event_offlist_hosts($db, (int)$ev['event_id']));
+        if ($offIds) {
+            $oh = $db->prepare('SELECT id, phone FROM users WHERE id IN (' . implode(',', array_fill(0, count($offIds), '?')) . ')');
+            $oh->execute($offIds);
+            $hostRows = array_merge($hostRows, $oh->fetchAll());
+        }
+        foreach ($hostRows as $host) {
             $uid = (int)$host['id'];
             // A host who stopped texts on their own phone knows.
             if ($uid === $ev['user_id'] || sms_optout_digits((string)($host['phone'] ?? '')) === $digits) continue;

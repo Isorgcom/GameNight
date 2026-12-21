@@ -49,6 +49,7 @@ function eh_load(PDO $db, int $eid): array {
     foreach ($d['invites'] as $i) {
         if (($i['event_role'] ?? '') === 'manager') $hosts[strtolower((string)$i['username'])] = true;
     }
+    foreach (event_offlist_hosts($db, (int)$eid) as $oname) $hosts[strtolower($oname)] = true;   // issue 190
     $d['hosts'] = $hosts;
 
     // The league's known-as names, as the event page shows them (v1.13.0).

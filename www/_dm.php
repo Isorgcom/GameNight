@@ -241,7 +241,7 @@ function dm_event_chat_get_or_create(PDO $db, array $event): array {
 
 /**
  * Sync event-chat membership from the roster: the event creator + registered
- * users with an approved base-invite RSVP of yes. Current members who can
+ * users with an approved base-invite RSVP of yes + event_offlist_hosts(). Current members who can
  * manage the event (league managers, admins helping host) are kept even
  * without an RSVP; everyone else follows their RSVP — flip to no and you're
  * out, back to yes and you're in. New members start read-at-tail (no unread
@@ -279,6 +279,11 @@ function dm_sync_event_chat(PDO $db, array $conv): void {
                          AND COALESCE(i.approval_status,'approved') = 'approved'");
     $q->execute([$event_id]);
     foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $uidRow) {
+        $desired[(int)$uidRow] = true;
+    }
+    // Whoever runs it without a place on the list (issue 190): co-hosts who
+    // are not playing and the league's managers on Game notices.
+    foreach (array_keys(event_offlist_hosts($db, $event_id)) as $uidRow) {
         $desired[(int)$uidRow] = true;
     }
 

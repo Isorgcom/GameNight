@@ -143,6 +143,15 @@ case 'set_notify_joins': {
     ok(['on' => $on]);
 }
 
+case 'set_game_notices': {
+    // A manager (or the owner) gets every league game's host notices and
+    // chat without a seat (issue 190). Owner only, per person.
+    $league_id = (int)($_POST['league_id'] ?? 0);
+    $r = gn_league_game_notices_set($db, gn_web_actor($current), $league_id, (int)($_POST['member_id'] ?? 0), ($_POST['on'] ?? '0') === '1');
+    if (empty($r['ok'])) fail((string)($r['message'] ?? 'Failed'), (int)($r['http'] ?? 400));
+    ok(['on' => (bool)$r['game_notices']]);
+}
+
 case 'set_members_can_invite': {
     // Members can share their own invite link and QR (issues 150 and 181).
     // Owners and managers always can; turning it off stops members' links.
@@ -516,6 +525,8 @@ case 'update_member': {
         if ($row['role'] === 'owner') fail('Use Transfer Ownership to change the owner.');
         if (!in_array($value, ['member', 'manager'], true)) fail('Invalid role.');
         $db->prepare('UPDATE league_members SET role = ? WHERE id = ?')->execute([$value, $member_id]);
+        // A member is no longer sent game notices, and does not get them back by being made a manager again (issue 190).
+        if ($value === 'member') $db->prepare('UPDATE league_members SET game_notices = 0 WHERE id = ?')->execute([$member_id]);
 
         // Notify the user
         $L = $db->prepare('SELECT name FROM leagues WHERE id = ?');

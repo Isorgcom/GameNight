@@ -11,6 +11,10 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+### Added
+
+- **Co-hosts who are not playing, and league managers who get every game's notices.** A host's partner who doesn't play but wants to follow the game had to be put on the guest list, where they took a seat and got the invitation and reminders, and a league manager could see the league's games but heard nothing about them. Two ways now, neither of which puts anyone on a guest list. In the event editor, under the guest list, **Co-hosts, not playing** takes the names of people with an account the host knows (a contact, someone in one of their leagues or on one of their events): they can open and run the game, they get what the host gets (RSVP replies, wave notices, comments, guests' text replies and STOPs), and they are in the event chat, but they take no seat and are sent no invitation, nudge or reminder. Only the person who made the event (or an admin) changes the list; a new co-host is told on their bell. On a league's Members tab the owner has a **Game notices** switch on their own row and each manager's: the same notices and chat on every game in the league, invitees-only ones included, without a seat; it is cleared when someone is made a member again, and the person is told on their bell when it is turned on. Each person can still mute RSVP replies or comments in their own Settings. New table `event_cohosts` and column `league_members.game_notices`; `event_offlist_hosts()`, `event_cohosts_set()` and `event_cohost_may_name()` in `www/db.php`, used by `can_manage_event()`, `event_visibility_sql()`, `event_host_recipients()` and the comment alerts in `www/_notifications.php`, `dm_sync_event_chat()` in `www/_dm.php`, the text-reply and STOP notices, the calendar, the console's game list and the DealerButton. API and connector: `cohosts` on create, update and get for an event (the whole set, by account name; duplicate copies it), `game_notices` on a league's roster rows and on `update_league_member` (owner only). Closes issue 190.
+
 ## [v1.54.4] - 2026-12-20
 
 ### Fixed
