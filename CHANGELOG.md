@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.55.3] - 2026-12-21
+
+### Changed
+
+- **"Co-hosts, not playing" is now "Co-hosts (non-players)".** The title of the box under the guest list in the event editor reads more plainly; the box and its ? hint work as before (`www/event_edit.php`). Suggested on the forum.
+
 ## [v1.55.2] - 2026-12-21
 
 ### Changed

@@ -1049,7 +1049,7 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                     </div>
                     <div class="ee-cohosts" id="eCohosts">
                         <div class="ee-cohosts-head">
-                            <span class="ee-cohosts-title">Co-hosts, not playing</span>
+                            <span class="ee-cohosts-title">Co-hosts (non-players)</span>
                             <button type="button" class="ee-tip" id="eCohostTipBtn" data-act="toggleCohostTip" aria-label="About co-hosts" aria-describedby="eCohostTip" aria-expanded="false">?</button>
                             <span class="ee-tip-text" id="eCohostTip" role="tooltip">They can run the game and get your notices and the event chat, but they are not on the guest list and do not take a seat.</span>
                         </div>
