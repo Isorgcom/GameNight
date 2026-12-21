@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.57.0] - 2026-12-21
+
 ### Added
 
 - **The cash box has a starting amount, and tournaments have a cash box too.** Some hosts put cash in the box before the game to make change and pay out, and the box could not know about it, so the count always came out over. The Cash Box (Manage Game header, and Box at the foot of the Table Manager) now starts with **Starting cash**, and a new game starts with the last amount its host saved. A tournament gets the same box: what came in (buy-ins, paid rebuys and add-ons, optional bounty and jackpot money, less any buy-in paid with a ticket from an earlier game), less the prizes and bounty cash of the places decided so far, plus tips, against what you count. It also says how much of the box is jackpot money or held for the tickets the game gives out. New columns `poker_sessions.cash_float` and `users.last_cash_float`, filled for a new game by the trigger `trg_poker_sessions_cash_float`; the sums are the `box_*` keys of `calc_pool()`. The API's `GET /events/{id}/game` carries `cash_box`, `PUT /events/{id}/game/cash-box` sets it, and the connector has `set_cash_box`. Closes issue 193.
