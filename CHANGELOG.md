@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.55.2] - 2026-12-21
+
+### Changed
+
+- **The "Co-hosts, not playing" explanation is a hint.** In the event editor the sentence under the title (they run the game and get your notices and the event chat, but are not on the guest list and do not take a seat) now sits behind a small ? beside it. It shows on hover or keyboard focus on a computer, and on a tap on a phone, where a tap again, a tap elsewhere or Escape closes it (`www/event_edit.php`). Asked for on the forum.
+
 ## [v1.55.1] - 2026-12-21
 
 ### Fixed

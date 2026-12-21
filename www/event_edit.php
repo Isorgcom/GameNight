@@ -474,9 +474,18 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .inv-col-mgr     { width:3.4rem;flex-shrink:0; }
         /* Co-hosts who are not playing (issue 190), under the guest list. */
         .ee-cohosts { margin-top:.6rem;padding:.55rem .65rem;border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:8px;background:var(--bg-f8fafc, #f8fafc); }
-        .ee-cohosts-head { display:flex;flex-direction:column;gap:.1rem;margin-bottom:.35rem; }
+        .ee-cohosts-head { position:relative;display:flex;align-items:center;gap:.35rem;margin-bottom:.35rem; }
         .ee-cohosts-title { font-weight:700;font-size:.82rem;color:var(--fg-1e293b, #1e293b); }
-        .ee-cohosts-hint { font-size:.74rem;color:var(--fg-64748b, #64748b); }
+        /* The explanation is a hint: shown on hover, on keyboard focus, or after a
+           tap (.open, set by toggleCohostTip: Safari gives a tapped button no focus). */
+        .ee-tip { display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:0;border-radius:50%;background:#64748b;color:#fff;font-size:.7rem;font-weight:700;line-height:1;cursor:help;flex:0 0 auto; }
+        .ee-tip.open { background:#2563eb; }
+        .ee-tip-text { position:absolute;top:calc(100% + 6px);left:0;z-index:250;width:max-content;max-width:min(320px, 100%);padding:.5rem .65rem;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#fff;font-size:.74rem;font-weight:400;line-height:1.4;box-shadow:0 4px 14px rgba(0,0,0,.2);opacity:0;visibility:hidden;transition:opacity .12s;pointer-events:none; }
+        .ee-tip:focus-visible + .ee-tip-text, .ee-tip.open + .ee-tip-text { opacity:1;visibility:visible; }
+        /* Hover only where there is a real pointer: a touch screen keeps :hover
+           after a tap, which would hold the hint open after it was closed. */
+        @media (hover: hover) { .ee-tip:hover { background:#2563eb; } .ee-tip:hover + .ee-tip-text { opacity:1;visibility:visible; } }
+        @media (pointer: coarse) { .ee-tip { width:24px;height:24px;font-size:.8rem; } }
         .ee-cohost-chips { display:flex;flex-wrap:wrap;gap:.3rem; }
         .ee-cohost-chip { display:inline-flex;align-items:center;gap:.25rem;padding:.15rem .5rem;border-radius:999px;background:var(--bg-eff6ff, #eff6ff);border:1px solid var(--bd-bfdbfe, #bfdbfe);color:var(--fg-1e40af, #1e40af);font-size:.78rem;font-weight:600; }
         .ee-cohost-x { border:0;background:none;color:inherit;font-size:.95rem;line-height:1;padding:0 .1rem;cursor:pointer; }
@@ -1041,7 +1050,8 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                     <div class="ee-cohosts" id="eCohosts">
                         <div class="ee-cohosts-head">
                             <span class="ee-cohosts-title">Co-hosts, not playing</span>
-                            <span class="ee-cohosts-hint">They can run the game and get your notices and the event chat, but they are not on the guest list and do not take a seat.</span>
+                            <button type="button" class="ee-tip" id="eCohostTipBtn" data-act="toggleCohostTip" aria-label="About co-hosts" aria-describedby="eCohostTip" aria-expanded="false">?</button>
+                            <span class="ee-tip-text" id="eCohostTip" role="tooltip">They can run the game and get your notices and the event chat, but they are not on the guest list and do not take a seat.</span>
                         </div>
                         <div class="ee-cohost-chips" id="eCohostChips" aria-live="polite"></div>
                         <span class="ee-cohost-empty" id="eCohostEmpty">None.</span>
@@ -1701,6 +1711,23 @@ function renderCohosts() {
     // Someone who may not change them sees the line only when there is someone on it.
     if (!CAN_SET_COHOSTS) wrap.style.display = cohostNames.length ? '' : 'none';
 }
+// The co-host hint: a tap opens and closes it; a tap elsewhere or Escape closes it.
+function toggleCohostTip(force) {
+    var btn = document.getElementById('eCohostTipBtn');
+    if (!btn) return;
+    var open = typeof force === 'boolean' ? force : !btn.classList.contains('open');
+    btn.classList.toggle('open', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+document.addEventListener('click', function (e) {
+    var btn = document.getElementById('eCohostTipBtn');
+    if (btn && btn.classList.contains('open') && !btn.contains(e.target)) toggleCohostTip(false);
+});
+document.addEventListener('keydown', function (e) {
+    var btn = document.getElementById('eCohostTipBtn');
+    if (e.key === 'Escape' && btn && btn.classList.contains('open')) toggleCohostTip(false);
+});
+
 function removeCohost(n) {
     cohostNames = cohostNames.filter(function (c) { return c.toLowerCase() !== n.toLowerCase(); });
     renderCohosts();
