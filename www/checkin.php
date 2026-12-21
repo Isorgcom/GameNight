@@ -257,17 +257,20 @@ if ($session) {
     </div>
 </div>
 
-<!-- Cash box reconciliation modal (cash games) -->
+<!-- Cash box: starting cash, tips and the count, for either kind of game -->
 <div class="pk-modal-overlay" id="cashBoxModal" data-act-self="closeCashBox">
     <div class="pk-modal" role="dialog" aria-modal="true" aria-labelledby="cashBoxTitle">
         <h3 id="cashBoxTitle">&#129534; Cash Box</h3>
-        <div class="pk-log-sub">Record tips and square the cash box at the end of the game.</div>
+        <div class="pk-log-sub">What the box should hold, against what you count in it.</div>
         <div class="pk-cb-grid">
-            <div class="pk-cb-row"><span>Total bought in</span><span id="cbCashIn">$0</span></div>
-            <div class="pk-cb-row"><span>Total cashed out</span><span id="cbCashOut">$0</span></div>
-            <div class="pk-cb-row"><span>Still on table (owed)</span><span id="cbOnTable">$0</span></div>
+            <div class="pk-cb-row pk-cb-input-row"><label for="cbFloat">Starting cash <small class="pk-cb-hint">in the box before the game</small></label><span class="pk-cb-money">$<input type="number" inputmode="decimal" step="0.01" min="0" id="cbFloat" data-act-input="cashBoxRecompute" placeholder="0.00"></span></div>
+            <div class="pk-cb-row"><span id="cbInLabel">Total bought in</span><span id="cbCashIn">$0</span></div>
+            <div class="pk-cb-row pk-cb-note" id="cbTicketRow" style="display:none"><span id="cbTicketNote"></span></div>
+            <div class="pk-cb-row"><span id="cbOutLabel">Total cashed out</span><span id="cbCashOut">$0</span></div>
+            <div class="pk-cb-row" id="cbOnTableRow"><span>Still on table (owed)</span><span id="cbOnTable">$0</span></div>
             <div class="pk-cb-row pk-cb-input-row"><label for="cbTips">Tips (host)</label><span class="pk-cb-money">$<input type="number" inputmode="decimal" step="0.01" min="0" id="cbTips" data-act-input="cashBoxRecompute" placeholder="0.00"></span></div>
             <div class="pk-cb-row pk-cb-sub"><span>Expected in box</span><span id="cbExpected">$0</span></div>
+            <div class="pk-cb-row pk-cb-note" id="cbStaysRow" style="display:none"><span id="cbStaysNote"></span></div>
             <div class="pk-cb-row pk-cb-input-row"><label for="cbCounted">Counted in box</label><span class="pk-cb-money">$<input type="number" inputmode="decimal" step="0.01" min="0" id="cbCounted" data-act-input="cashBoxRecompute" placeholder="count it"></span></div>
             <div class="pk-cb-row pk-cb-total"><span>Over / Short</span><span id="cbOverShort" class="pk-cb-os">&mdash;</span></div>
             <button type="button" id="cbTipSurplus" class="pk-cb-tipbtn" data-act="cashBoxTipSurplus" style="display:none">Record the surplus as tips</button>
@@ -306,9 +309,9 @@ if ($session) {
             <div class="help-cash">
             <h5>Cash In / Cash Out</h5>
             <p>Type what a player buys in for and press Enter; <b>+</b> adds a top-up. When they leave, type what they take with them and press the green check; clear the field to put them back in play. <b>Profit</b> does the arithmetic. The &#128210; beside a name is their ledger, with <b>Edit</b> and <b>Clear</b> for mistakes.</p>
-            <h5>Cash Box</h5>
-            <p>At the end, <b>Cash Box</b> in the header records tips and squares the box against what came in and went out.</p>
             </div>
+            <h5>Cash Box</h5>
+            <p><b>Cash Box</b> in the header says what the box should hold: the <b>Starting cash</b> you put in before the game (a new game starts with your last one), plus what came in<span class="help-tourney"> (buy-ins, paid rebuys and add-ons, bounty and jackpot money), less the prizes and bounties of the places decided so far</span><span class="help-cash">, less what players cashed out</span>, plus your tips. Count the box, type the count, and it tells you if you are over or short.</p>
             <h5>Remove</h5>
             <p>Takes someone off the list who is not playing: a no-show, a duplicate. It is not an elimination; a player who busted gets <b>Eliminate</b>.</p>
             <h5>Notes</h5>

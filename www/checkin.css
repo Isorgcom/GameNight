@@ -535,6 +535,9 @@ body.view-payouts #payoutCard{display:none}
 .pk-cb-money input{width:92px;padding:.3rem .45rem;border:1.5px solid var(--border,var(--bd-e2e8f0, #e2e8f0));border-radius:6px;text-align:right;font-size:.9rem;-moz-appearance:textfield;appearance:textfield}
 .pk-cb-money input::-webkit-outer-spin-button,.pk-cb-money input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .pk-cb-sub{color:var(--fg-64748b, #64748b)}
+.pk-cb-hint{display:block;font-size:.74rem;color:var(--fg-64748b, #64748b);font-weight:400}
+.pk-cb-note{font-size:.78rem;color:var(--fg-64748b, #64748b);padding-top:.2rem}
+.pk-cb-row.pk-cb-note > span:last-child{font-weight:400}
 .pk-cb-total{border-top:2px solid var(--bd-e2e8f0, #e2e8f0);border-bottom:none;margin-top:.15rem;padding-top:.6rem;font-size:1rem}
 .pk-cb-os{font-weight:700}
 .pk-cb-os.even{color:var(--fg-15803d, #15803d)}

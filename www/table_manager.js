@@ -1419,7 +1419,6 @@ window.gdUndoCashout = function (pid) {
  */
 
 window.gdCashBox = function () {
-    if (!isCash()) return;
     SHEET_PID = null;
     SHEET_MODE = 'cashbox';
     renderSheet();
@@ -1450,15 +1449,25 @@ function cbInputRow(label, sub, id, value) {
     return sheetRow(label, sub, i);
 }
 
+function cbNote(id) {
+    var d = document.createElement('div');
+    d.className = 'gd-cb-note'; d.id = id; d.style.display = 'none';
+    return d;
+}
+
 function renderCashBox() {
+    var cash = isCash();
     el('gdSheetName').textContent = '🧾 Cash box';
-    el('gdSheetSub').textContent = 'Record tips and square the box against what is counted.';
+    el('gdSheetSub').textContent = 'What the box should hold, against what you count in it.';
 
     var grid = el('gdSheetGrid');
     grid.textContent = '';
-    grid.appendChild(cbRow('Total cash in', null, 'gdCbIn'));
-    grid.appendChild(cbRow('Total cashed out', null, 'gdCbOut'));
-    grid.appendChild(cbRow('Still on the table', null, 'gdCbOnTable'));
+    var flt = parseInt(SESSION && SESSION.cash_float) || 0;
+    grid.appendChild(cbInputRow('Starting cash', 'in the box before the game', 'gdCbFloat', flt ? flt / 100 : ''));
+    grid.appendChild(cbRow(cash ? 'Total cash in' : 'Taken in', cash ? null : 'buy-ins, rebuys, add-ons', 'gdCbIn'));
+    grid.appendChild(cbNote('gdCbTicketNote'));
+    grid.appendChild(cbRow(cash ? 'Total cashed out' : 'Prizes and bounties paid', null, 'gdCbOut'));
+    if (cash) grid.appendChild(cbRow('Still on the table', null, 'gdCbOnTable'));
 
     var rule = document.createElement('div');
     rule.className = 'gd-cb-rule';
@@ -1466,7 +1475,8 @@ function renderCashBox() {
 
     var tips = parseInt(SESSION && SESSION.tips) || 0;
     grid.appendChild(cbInputRow('Tips (host)', 'held back from the box', 'gdCbTips', tips ? tips / 100 : ''));
-    grid.appendChild(cbRow('Expected in box', 'on the table + tips', 'gdCbExpected'));
+    grid.appendChild(cbRow('Expected in box', 'starting cash + in − out + tips', 'gdCbExpected'));
+    grid.appendChild(cbNote('gdCbStaysNote'));
 
     var counted = (SESSION && SESSION.cash_counted !== null && SESSION.cash_counted !== undefined && SESSION.cash_counted !== '')
         ? parseInt(SESSION.cash_counted) / 100 : '';
@@ -1492,18 +1502,29 @@ function renderCashBox() {
     cashBoxRecompute();
 }
 
+// The box before tips: starting cash, plus what came in, less what went out.
+function cbBeforeTips() {
+    return (cbField('gdCbFloat') || 0) + (POOL ? (parseInt(POOL.box_in) || 0) - (parseInt(POOL.box_out) || 0) : 0);
+}
+
 function cashBoxRecompute() {
     if (SHEET_MODE !== 'cashbox') return;
-    var inC  = POOL ? (parseInt(POOL.total_cash_in) || 0) : 0;
-    var outC = POOL ? (parseInt(POOL.total_cash_out) || 0) : 0;
-    var table = inC - outC;
+    var inC  = POOL ? (parseInt(POOL.box_in) || 0) : 0;
+    var outC = POOL ? (parseInt(POOL.box_out) || 0) : 0;
     var tips = cbField('gdCbTips') || 0;
-    var expected = table + tips;
+    var expected = cbBeforeTips() + tips;
     var set = function (id, txt) { var e = document.getElementById(id); if (e) e.textContent = txt; };
+    var note = function (id, txt) { var e = document.getElementById(id); if (e) { e.textContent = txt; e.style.display = txt ? '' : 'none'; } };
     set('gdCbIn', gdMoney(inC));
     set('gdCbOut', gdMoney(outC));
-    set('gdCbOnTable', gdMoney(table));
+    set('gdCbOnTable', gdMoney(POOL ? (parseInt(POOL.total_cash_in) || 0) - (parseInt(POOL.total_cash_out) || 0) : 0));
     set('gdCbExpected', gdMoney(expected));
+    var tk = POOL ? (parseInt(POOL.box_tickets_paid) || 0) : 0;
+    note('gdCbTicketNote', tk ? 'Not counted: ' + gdMoney(tk) + ' of buy-ins paid with tickets won in an earlier game.' : '');
+    var jp = POOL ? (parseInt(POOL.box_jackpot) || 0) : 0, tw = POOL ? (parseInt(POOL.box_tickets) || 0) : 0, stays = [];
+    if (jp) stays.push(gdMoney(jp) + ' is jackpot money');
+    if (tw) stays.push(gdMoney(tw) + ' is held for the tickets this game gives out');
+    note('gdCbStaysNote', stays.length ? 'Of that, ' + stays.join(' and ') + '.' : '');
 
     var counted = cbField('gdCbCounted');
     var os = document.getElementById('gdCbOs');
@@ -1527,21 +1548,19 @@ window.gdCashBoxRecompute = cashBoxRecompute;
 window.gdCashBoxTipSurplus = function () {
     var counted = cbField('gdCbCounted');
     if (counted === null) return;
-    var inC  = POOL ? (parseInt(POOL.total_cash_in) || 0) : 0;
-    var outC = POOL ? (parseInt(POOL.total_cash_out) || 0) : 0;
-    var newTips = Math.max(0, counted - (inC - outC));
     var f = document.getElementById('gdCbTips');
-    if (f) f.value = newTips / 100;
+    if (f) f.value = Math.max(0, counted - cbBeforeTips()) / 100;
     cashBoxRecompute();
 };
 
 window.gdCashBoxSave = function () {
-    var tips = cbField('gdCbTips') || 0;
     var counted = cbField('gdCbCounted');
     gdAction('set_cash_reconcile', {
-        session_id: GD.sessionId, tips: tips, counted: counted === null ? '' : counted
+        session_id: GD.sessionId, float: cbField('gdCbFloat') || 0, tips: cbField('gdCbTips') || 0,
+        counted: counted === null ? '' : counted
     }).then(function (j) {
         if (j.session) SESSION = j.session;
+        if (j.pool) POOL = j.pool;
         gdCloseSheet();
         renderHeader();
     }).catch(gdErr);

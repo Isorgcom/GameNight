@@ -251,7 +251,7 @@ function gn_mcp_tools(): array {
             'description' => 'People waiting for an answer on a request to join a league the user owns or manages.',
             'run' => fn($db, $a, $x) => gn_join_requests_list($db, $a, (int)$x['league_id'])],
         'get_game' => ['title' => 'Get the game', 'scope' => 'read', 'hints' => $ro, 'args' => $eid, 'required' => ['event_id'],
-            'description' => 'Host only. The poker game of an event as it stands right now: its setup, every player (bought in or not, rebuys, table and seat, finishing place), the prize pool, what each place pays, the blind schedule, the clock and which timer display it uses. Money is in cents. Look here before changing a game.',
+            'description' => 'Host only. The poker game of an event as it stands right now: its setup, every player (bought in or not, rebuys, table and seat, finishing place), the prize pool, what each place pays, the blind schedule, the clock, which timer display it uses and the cash box (what should be in it and what the host counted). Money is in cents. Look here before changing a game.',
             'run' => fn($db, $a, $x) => gn_game_state($db, $a, (int)$x['event_id'])],
         'list_game_presets' => ['title' => 'Setup presets, blind schedules and timer layouts', 'scope' => 'read', 'hints' => $ro, 'args' => [], 'required' => [],
             'description' => 'What a game can be set up from, the same lists the check-in console offers: game_presets (whole saved setups: buy-in, payouts, blinds, timer), blind_schedules (saved blind structures) and timer_layouts (built-in and saved displays). scope says whose each is: site default, site, league or mine. Use with apply_game_preset, apply_blind_schedule and set_timer_layout.',
@@ -647,6 +647,15 @@ function gn_mcp_tools(): array {
             'description' => 'Host only. Strike out one wrong money entry (a buy-in, rebuy, add-on, cash in or cash out). It is reversed and stays in the log, marked voided. Find the entry id with get_game_log for that player.',
             'args' => $eid + ['entry_id' => mcp_i('The entry\'s id, from get_game_log with a player.')],
             'run' => $act('void_entry')],
+        'set_cash_box' => ['title' => 'Set the cash box', 'scope' => 'game', 'hints' => $wr + ['idempotentHint' => true], 'required' => ['event_id'],
+            'description' => 'Host only. The cash box of a poker game, tournament or cash game. starting_cash_cents is the cash in the box before the game (kept on hand to make change and pay out; the host\'s next game starts with it). tips_cents is what the host kept as tips. counted_cents is what the host counted in the box at the end; null clears it. Send only what changes. The answer has expected_cents (starting cash, plus buy-ins, paid rebuys and add-ons, bounty and jackpot money, less cash-outs or prizes and bounties paid so far, plus tips) and over_short_cents once a count is in.',
+            'args' => $eid + ['starting_cash_cents' => mcp_i('Cash in the box before the game, in cents.'), 'tips_cents' => mcp_i('Tips the host kept, in cents.'),
+                'counted_cents' => ['type' => ['integer', 'null'], 'description' => 'What the host counted in the box, in cents; null clears it.']],
+            'run' => function ($db, $a, $x, $f) {
+                $b = [];
+                foreach (['starting_cash_cents', 'tips_cents', 'counted_cents'] as $k) if (array_key_exists($k, $x)) $b[$k] = $x[$k];
+                return gn_game_cash_box_set($db, $a, (int)$x['event_id'], $b);
+            }],
         'clock' => ['title' => 'Work the tournament clock', 'scope' => 'game', 'hints' => $wr, 'required' => ['event_id', 'command'],
             'description' => 'Host only. Control a tournament\'s clock; every screen showing the timer follows. play and pause start and stop it; next and previous move a level; add_minute and subtract_minute adjust the time left; reset_level restarts the current level; undo takes back the last command; reset puts it back to level 1 and takes two steps: the first call returns a one-time code, send it as confirm after the user agrees.',
             'args' => $eid + ['command' => mcp_e(['play', 'pause', 'next', 'previous', 'add_minute', 'subtract_minute', 'reset_level', 'undo', 'reset'], 'What to do.'), 'confirm' => mcp_s('The one-time code from the first call\'s answer (cfm_...), sent only after the user has agreed to what that answer described.')],

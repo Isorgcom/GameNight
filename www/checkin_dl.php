@@ -1846,7 +1846,7 @@ if ($action === 'set_cashout') {
 }
 
 // ─── set_cash_reconcile ────────────────────────────────────
-// Save cash-game reconciliation: host tips and the counted cash-box total.
+// Save the cash box (any game): starting cash, host tips and the counted total.
 if ($action === 'set_cash_reconcile') {
     $session_id = (int)($_POST['session_id'] ?? 0);
     $sess = $db->prepare('SELECT event_id FROM poker_sessions WHERE id = ?');
@@ -1856,14 +1856,15 @@ if ($action === 'set_cash_reconcile') {
     if (!$s) { echo json_encode(['ok' => false, 'error' => 'Session not found']); exit; }
     verify_event_access($db, (int)$s['event_id'], $current, $isAdmin);
 
-    $tips    = max(0, (int)($_POST['tips'] ?? 0));
-    $counted = (isset($_POST['counted']) && $_POST['counted'] !== '') ? max(0, (int)$_POST['counted']) : null;
-    $db->prepare('UPDATE poker_sessions SET tips = ?, cash_counted = ? WHERE id = ?')
-       ->execute([$tips, $counted, $session_id]);
+    // The starting cash rides along only from a screen that shows it.
+    $f = ['tips' => max(0, (int)($_POST['tips'] ?? 0)),
+          'counted' => (isset($_POST['counted']) && $_POST['counted'] !== '') ? max(0, (int)$_POST['counted']) : null];
+    if (isset($_POST['float'])) $f['float'] = max(0, (int)$_POST['float']);
+    pk_cash_box_save($db, $session_id, (int)$current['id'], $f);
 
     $out = $db->prepare('SELECT * FROM poker_sessions WHERE id = ?');
     $out->execute([$session_id]);
-    echo json_encode(['ok' => true, 'session' => db_one($out)]);
+    echo json_encode(['ok' => true, 'session' => db_one($out), 'pool' => calc_pool($db, $session_id)]);
     exit;
 }
 
