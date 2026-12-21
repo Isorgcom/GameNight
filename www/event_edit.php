@@ -483,15 +483,21 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .inv-col-rsvp    { width:4.4rem;flex-shrink:0; }   /* wide enough for the Waitlist and Pending badges */
         .inv-col-mgr     { width:3.4rem;flex-shrink:0; }
         /* Co-hosts who are not playing (issue 190), under the guest list. */
-        .ee-first-send { margin-top:.6rem;padding:.5rem .65rem;border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:8px;background:var(--bg-f8fafc, #f8fafc);display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .75rem; }
-        .ee-fs-switch { display:inline-flex;align-items:center;gap:.45rem;cursor:pointer;font-size:.82rem;font-weight:700;color:var(--fg-1e293b, #1e293b); }
-        .ee-fs-row { flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .75rem; }
-        .ee-fs-row[hidden] { display:none; }
-        .ee-fs-when { display:inline-flex;align-items:center;gap:.4rem;font-size:.8rem;font-weight:600;color:var(--fg-334155, #334155);white-space:nowrap; }
-        .ee-fs-when input { font:inherit;font-weight:500;min-height:30px;padding:.15rem .35rem;border:1px solid var(--bd-cbd5e1, #cbd5e1);border-radius:5px;background:var(--bg-ffffff, #ffffff);color:var(--fg-0f172a, #0f172a); }
-        .ee-fs-row small { flex:1 1 14rem;font-size:.76rem;color:var(--fg-64748b, #64748b); }
-        .ee-fs-row small.warn { color:var(--fg-92400e, #92400e); }
-        @media (pointer: coarse) { .ee-fs-when input { min-height:44px; } }
+        /* The first invitations' timer, a band at the top of the list shaped like a
+           wave's header (its children use the .inv-sec-head rules above). */
+        .ee-first-send { display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;padding:.35rem .6rem;margin:.4rem .45rem .15rem;font-size:.8125rem;color:var(--fg-475569, #475569);background:var(--bg-f1f5f9, #f1f5f9);border-radius:6px;border-left:3px solid var(--bd-cbd5e1, #cbd5e1); }
+        .ee-first-send[hidden] { display:none; }
+        .inv-sec-head .wv-time-row small:empty { display:none; }
+        .inv-sec-head .wv-time-row small.warn { color:var(--fg-92400e, #92400e); }
+        /* A ? hint inside a row: the text opens under it, reaching left. */
+        .ee-tip-wrap { position:relative;display:inline-flex;align-items:center; }
+        .ee-tip-wrap .ee-tip-text { left:auto;right:-.4rem;width:max-content;max-width:260px;white-space:normal;text-align:left; }
+        .inv-sec-head .wv-time-lbl { white-space:nowrap; }
+        /* On a touch screen a header's ? is a 44px target around the same small circle. */
+        @media (pointer: coarse) {
+            .inv-sec-head .ee-tip { width:44px;height:44px;margin:0 -8px;background:radial-gradient(circle, #64748b 0 12px, transparent 12.5px); }
+            .inv-sec-head .ee-tip.open { background:radial-gradient(circle, #2563eb 0 12px, transparent 12.5px); }
+        }
         .ee-cohosts { margin-top:.6rem;padding:.55rem .65rem;border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:8px;background:var(--bg-f8fafc, #f8fafc); }
         .ee-cohosts-head { position:relative;display:flex;align-items:center;gap:.35rem;margin-bottom:.35rem; }
         .ee-cohosts-title { font-weight:700;font-size:.82rem;color:var(--fg-1e293b, #1e293b); }
@@ -501,6 +507,7 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .ee-tip.open { background:#2563eb; }
         .ee-tip-text { position:absolute;top:calc(100% + 6px);left:0;z-index:250;width:max-content;max-width:min(320px, 100%);padding:.5rem .65rem;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#fff;font-size:.74rem;font-weight:400;line-height:1.4;box-shadow:0 4px 14px rgba(0,0,0,.2);opacity:0;visibility:hidden;transition:opacity .12s;pointer-events:none; }
         .ee-tip:focus-visible + .ee-tip-text, .ee-tip.open + .ee-tip-text { opacity:1;visibility:visible; }
+        .ee-tip.shut:focus-visible:not(.open) + .ee-tip-text { opacity:0;visibility:hidden; }   /* closed with Escape while it still has focus */
         /* Hover only where there is a real pointer: a touch screen keeps :hover
            after a tap, which would hold the hint open after it was closed. */
         @media (hover: hover) { .ee-tip:hover { background:#2563eb; } .ee-tip:hover + .ee-tip-text { opacity:1;visibility:visible; } }
@@ -1060,24 +1067,28 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                         <span class="inv-col-mgr"></span>
                     </div>
                     <div class="inv-info-note" id="eListNote" style="display:none"></div>
-                    <ul class="invite-pane-list" id="eInvitedList" role="listbox" aria-multiselectable="true" aria-label="Invited"></ul>
-                    <?php if (!$occDate): ?>
-                    <?php if ($firstSchedOn): ?>
+                    <?php if (!$occDate && $firstSchedOn): ?>
                     <?php /* The first invitations on a timer (issue 191): off, they are
                              sent with Save & Send or from the event page; on, they go
-                             out by themselves at the date and time picked. */ ?>
-                    <div class="ee-first-send" id="eFirstSend">
-                        <label class="ee-fs-switch" title="Off: you send the invitations yourself. On: they go out by themselves at the date and time you pick.">
+                             out by themselves at the date and time picked. A band at the
+                             top of the list, like a wave's; once the event has a later
+                             wave, its switch and time move into the "First invitations"
+                             header (firstSchedPlace()) and this band hides. */ ?>
+                    <div class="inv-sec-head ee-first-send" id="eFirstSend">
+                        <label class="wv-sched" id="eFirstSw">
                             <input type="checkbox" class="pk-toggle-input" id="eFirstSched" role="switch" aria-controls="eFirstRow" data-act-change="toggleFirstSched" data-change-a1="@checked">
                             <span class="pk-toggle-slider"></span>
-                            <span class="ee-fs-label">Send the invitations later</span>
+                            <span class="wv-sched-txt" id="eFirstSwTxt">Send the invitations later</span>
                         </label>
-                        <span class="ee-fs-row" id="eFirstRow" hidden>
-                            <label class="ee-fs-when">Send on <input type="datetime-local" id="eFirstTime" aria-label="When the invitations go out"></label>
+                        <span class="ee-tip-wrap" id="eFirstTipWrap"><button type="button" class="ee-tip" id="eFirstTipBtn" aria-label="About sending the invitations later" aria-describedby="eFirstTip" aria-expanded="false">?</button><span class="ee-tip-text" id="eFirstTip" role="tooltip">Off: you send the invitations yourself. On: they go out by themselves at the time you pick, and you get a notice. Nobody is sent anything before then, not even a reminder.</span></span>
+                        <span class="wv-time-row" id="eFirstRow" hidden>
+                            <label class="wv-time-lbl">Send on <input type="datetime-local" class="wv-time" id="eFirstTime" aria-label="When the invitations go out"></label>
                             <small id="eFirstHint"></small>
                         </span>
                     </div>
                     <?php endif; ?>
+                    <ul class="invite-pane-list" id="eInvitedList" role="listbox" aria-multiselectable="true" aria-label="Invited"></ul>
+                    <?php if (!$occDate): ?>
                     <div class="inv-wave-bar" id="eWaveBar">
                         <button type="button" id="eAddWaveBtn" data-act="addWave" title="Invite some people later: they are not invited until you send their wave">+ Add a later wave</button>
                         <span id="eWaveBarHint">For people you want to hold back: they are not invited until you send their wave.</span>
@@ -1589,6 +1600,7 @@ function makeWaveDivider(n, timeVal) {
     sw.addEventListener('click', function (e) { e.stopPropagation(); });
     cb.addEventListener('change', function () { setWaveSched(li, cb.checked); updateDirty(); });
     tail.insertBefore(sw, tail.firstChild);
+    tail.insertBefore(eeTip('wave', 'About scheduling a wave', 'Off: you send this wave yourself from the event page. On: it goes out by itself at the time you pick, if a seat is open, and you get a notice.'), sw.nextSibling);
     // Remove sits beside the wave's name, not at the end of the row: the
     // switch and + Add people then fit one row on a phone in the order they
     // are tabbed through, and it is out of the column of the guests' own x.
@@ -1624,7 +1636,7 @@ function setWaveSched(li, on) {
 function paintWaveSched(li) {
     if (typeof paintFirstSched === 'function') paintFirstSched();
     li.querySelector('.wv-time-hint').textContent = li.querySelector('.wv-time').value
-        ? 'It goes out then, if a seat is open.'
+        ? ''
         : 'Pick a date and time. Until you do, this wave waits for you to send it.';
 }
 function paintWaveDivider(li, count) {
@@ -1640,7 +1652,7 @@ function paintWaveDivider(li, count) {
     var x = li.querySelector('.wv-remove');
     x.title = 'Remove this wave: its people join the section above';
     x.setAttribute('aria-label', 'Remove wave ' + n);
-    li.querySelector('.wv-sched').title = 'Off: you send wave ' + n + ' yourself from the event page. On: it goes out at the date and time you pick, if a seat is open.';
+    li.querySelector('.wv-tail .ee-tip').setAttribute('aria-label', 'About scheduling wave ' + n);   // the ? beside Schedule send says what it does
     li.querySelector('.wv-sched-cb').setAttribute('aria-label', 'Schedule send, wave ' + n);
 }
 // The first invitations get a header of their own once there is a later
@@ -1648,7 +1660,7 @@ function paintWaveDivider(li, count) {
 // lines (the save, a row's wave, the keyboard, a drop) ever sees it.
 function waveFirstHead(show, count) {
     var ul = document.getElementById('eInvitedList'), h = ul.querySelector('li.inv-wave-first');
-    if (!show) { if (h) h.remove(); return; }
+    if (!show) { firstSchedPlace(null); if (h) h.remove(); return; }
     if (!h) {
         h = document.createElement('li');
         h.className = 'inv-sec-head inv-wave-first';
@@ -1662,6 +1674,25 @@ function waveFirstHead(show, count) {
     paintSecAdd(h, target, 'the first invitations');
     pick.setAttribute('aria-pressed', target ? 'true' : 'false');
     pick.title = target ? 'New people are added to the first invitations' : 'Add new people to the first invitations';
+    firstSchedPlace(h);
+}
+// Where the first invitations' timer sits: in the "First invitations" header
+// beside its + Add people, as a wave's Schedule send does, or (no later wave,
+// so no header) in its own band at the top of the list.
+function firstSchedPlace(h) {
+    var box = document.getElementById('eFirstSend'), sw = document.getElementById('eFirstSw'), row = document.getElementById('eFirstRow'), tip = document.getElementById('eFirstTipWrap');
+    if (!box || !sw || !row || !tip) return;
+    if (h) {
+        var tail = h.querySelector('.wv-tail');
+        if (sw.parentNode !== tail) { tail.insertBefore(sw, tail.firstChild); tail.insertBefore(tip, sw.nextSibling); }
+        if (row.parentNode !== h) h.appendChild(row);
+        document.getElementById('eFirstSwTxt').textContent = 'Schedule send';
+        box.hidden = true;
+    } else {
+        box.appendChild(sw); box.appendChild(tip); box.appendChild(row);
+        document.getElementById('eFirstSwTxt').textContent = 'Send the invitations later';
+        box.hidden = false;
+    }
 }
 // Where a new row goes: the end of the main list, or of one wave's section.
 function waveInsert(li, wave) {
@@ -1776,9 +1807,7 @@ function paintFirstSched() {
         if (early.length) warn = early.join(' and ') + (early.length === 1 ? ' is' : ' are') + ' timed before this, so ' + (early.length === 1 ? 'it waits' : 'they wait') + ' for the invitations.';
     }
     h.className = warn ? 'warn' : '';
-    h.textContent = warn || (t.value
-        ? 'They go out by themselves then, and you are told. Nobody is sent anything before that, not even a reminder.'
-        : 'Pick a date and time. Until you do, the invitations wait for you to send them.');
+    h.textContent = warn || (t.value ? '' : 'Pick a date and time. Until you do, the invitations wait for you to send them.');
 }
 (function () {
     var t = document.getElementById('eFirstTime');
@@ -1786,28 +1815,52 @@ function paintFirstSched() {
     t.value = FIRST_TIME || '';
     t.addEventListener('input', paintFirstSched);
     t.addEventListener('change', paintFirstSched);
-    t.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+    // Inside the list's header these must not reach the list's own keys and clicks.
+    t.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); e.stopPropagation(); });
+    t.addEventListener('click', function (e) { e.stopPropagation(); });
+    document.getElementById('eFirstSw').addEventListener('click', function (e) { e.stopPropagation(); });
+    var tb = document.getElementById('eFirstTipBtn');
+    tb.addEventListener('click', function (e) { e.stopPropagation(); toggleEeTip(tb); });
     document.getElementById('eFirstSched').checked = !!FIRST_TIME;
     document.getElementById('eFirstRow').hidden = !FIRST_TIME;
     paintFirstSched();
 })();
 
-// The co-host hint: a tap opens and closes it; a tap elsewhere or Escape closes it.
-function toggleCohostTip(force) {
-    var btn = document.getElementById('eCohostTipBtn');
-    if (!btn) return;
+// A ? hint: a tap opens and closes it; a tap elsewhere or Escape closes it.
+// One open at a time. (Hover and keyboard focus show it through CSS.)
+function toggleEeTip(btn, force) {
+    if (!btn || !btn.classList) return;
     var open = typeof force === 'boolean' ? force : !btn.classList.contains('open');
+    document.querySelectorAll('.ee-tip.open').forEach(function (b) {
+        if (b !== btn) { b.classList.remove('open'); b.setAttribute('aria-expanded', 'false'); }
+    });
     btn.classList.toggle('open', open);
+    if (open) btn.classList.remove('shut');
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
+function toggleCohostTip(force) { toggleEeTip(document.getElementById('eCohostTipBtn'), force); }
+// A hint made for a row built in script (a wave's header).
+var _tipSeq = 0;
+function eeTip(kind, label, text) {
+    var w = document.createElement('span'); w.className = 'ee-tip-wrap';
+    var b = document.createElement('button'); b.type = 'button'; b.className = 'ee-tip'; b.textContent = '?';
+    var id = 'eTip' + kind + (++_tipSeq);
+    b.setAttribute('aria-label', label); b.setAttribute('aria-describedby', id); b.setAttribute('aria-expanded', 'false');
+    b.addEventListener('click', function (e) { e.stopPropagation(); toggleEeTip(b); });
+    var t = document.createElement('span'); t.className = 'ee-tip-text'; t.id = id; t.setAttribute('role', 'tooltip'); t.textContent = text;
+    w.appendChild(b); w.appendChild(t);
+    return w;
+}
 document.addEventListener('click', function (e) {
-    var btn = document.getElementById('eCohostTipBtn');
-    if (btn && btn.classList.contains('open') && !btn.contains(e.target)) toggleCohostTip(false);
+    document.querySelectorAll('.ee-tip.open').forEach(function (b) { if (!b.contains(e.target)) toggleEeTip(b, false); });
 });
 document.addEventListener('keydown', function (e) {
-    var btn = document.getElementById('eCohostTipBtn');
-    if (e.key === 'Escape' && btn && btn.classList.contains('open')) toggleCohostTip(false);
+    if (e.key !== 'Escape') return;
+    document.querySelectorAll('.ee-tip.open').forEach(function (b) { toggleEeTip(b, false); });
+    var f = document.activeElement;
+    if (f && f.classList && f.classList.contains('ee-tip')) f.classList.add('shut');
 });
+document.addEventListener('focusout', function (e) { if (e.target.classList) e.target.classList.remove('shut'); });
 
 function removeCohost(n) {
     cohostNames = cohostNames.filter(function (c) { return c.toLowerCase() !== n.toLowerCase(); });
@@ -3343,6 +3396,7 @@ function regenWalkinFromEdit() {
 
     // Build panes: invited list from server rows, all-users list (admin preload or async).
     buildAllUsersList();
+    firstSchedPlace(null);   // its switch may sit in a header about to go
     document.getElementById('eInvitedList').innerHTML = '';
     // A line for every wave that is still to go out and has people or a time.
     var waveNeeded = {};
