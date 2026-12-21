@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.57.3] - 2026-12-21
+
 ### Fixed
 
 - **Manage Game no longer lists guests who have not said yes as players.** Everyone on the guest list was on the roster from the moment they were added, answered or not, and even before their invitation went out, and they counted toward the player total on the console, the Table Manager and the timer. Now only Yes guests, walk-ins, people waiting for your approval and anyone bought in or checked in show under All. Guests with no answer, a Maybe, or no invitation yet fold under a "haven't said yes · Show" line at the foot of the list, as the "said no" ones already did, and are not counted. Someone who turns up without answering is one tap away: press Show (or search for them in the Table Manager) and buy them in. Raised on the PokerChipForum thread (post 3002754). `www/checkin.js` and `www/table_manager.js` (`isWaiting()`), the player count in `calc_pool()`.
