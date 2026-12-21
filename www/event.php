@@ -1246,10 +1246,26 @@ function renderInvPanel() {
         }
         var unsent    = approved.filter(function(i){ return !i.sent && !i.no_contact && i.delivery !== 'sending'; });
         var noContact = approved.filter(function(i){ return i.no_contact; });
-        if (unsent.length) {
+        // The first invitations can be on a timer (issue 191): then this says
+        // when they go out, with the same buttons a later wave has.
+        var first = (invSeating && invSeating.first) || {};
+        var fBtn = 'font-size:.78rem;padding:.3rem .8rem;border-radius:6px;font-weight:600;cursor:pointer;border:1.5px solid var(--bd-cbd5e1, #cbd5e1);background:var(--bg-ffffff, #ffffff);color:var(--fg-334155, #334155)';
+        var sendBtn = '<button type="button" class="btn-send-invites"' + (first.send_at_label ? ' data-early="' + escH(first.send_at_label) + '"' : '') + ' style="font-size:.78rem;padding:.3rem .8rem;border-radius:6px;border:0;background:#2563eb;color:#fff;font-weight:600;cursor:pointer">' + (first.send_at_label ? 'Send now' : 'Send Invitations') + '</button>';
+        if (unsent.length && first.send_at_label) {
+            ih += '<div class="ev-first-timer" style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;background:var(--bg-eff6ff, #eff6ff);border:1px solid var(--bd-bfdbfe, #bfdbfe);border-radius:8px;padding:.55rem .7rem;margin-bottom:.7rem">'
+                + '<span style="flex:1;min-width:10rem;font-size:.8rem;color:var(--fg-1e40af, #1e40af);font-weight:600">&#9200; Invitations go out ' + escH(first.send_at_label) + ' to ' + unsent.length + ' ' + (unsent.length===1?'person':'people')
+                + '<br><span style="font-weight:400;color:var(--fg-475569, #475569)">Nobody is sent anything before then.</span></span>'
+                + (EV_CANCELLED ? '' : '<span style="display:inline-flex;gap:.35rem;flex-wrap:wrap">'
+                    + '<button type="button" class="btn-wave-time" data-wave="1" data-cur="' + escH(first.send_at_input || '') + '" style="' + fBtn + '">Change time</button>'
+                    + '<button type="button" class="btn-wave-clear" data-wave="1" style="' + fBtn + '">Clear time</button>' + sendBtn + '</span>')
+                + '</div>';
+        } else if (unsent.length) {
+            var passed = first.skipped_label ? '<br><span style="font-weight:400">They were due to go out ' + escH(first.skipped_label) + ', but the event had started.</span>' : '';
             ih += '<div style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;background:var(--bg-fffbeb, #fffbeb);border:1px solid var(--bd-fde68a, #fde68a);border-radius:8px;padding:.55rem .7rem;margin-bottom:.7rem">'
-                + '<span style="flex:1;min-width:0;font-size:.8rem;color:var(--fg-92400e, #92400e);font-weight:600">&#9888; Invitations not sent to ' + unsent.length + ' ' + (unsent.length===1?'person':'people') + '</span>'
-                + '<button type="button" class="btn-send-invites" style="font-size:.78rem;padding:.3rem .8rem;border-radius:6px;border:0;background:#2563eb;color:#fff;font-weight:600;cursor:pointer">Send Invitations</button></div>';
+                + '<span style="flex:1;min-width:0;font-size:.8rem;color:var(--fg-92400e, #92400e);font-weight:600">&#9888; Invitations not sent to ' + unsent.length + ' ' + (unsent.length===1?'person':'people') + passed + '</span>'
+                + '<span style="display:inline-flex;gap:.35rem;flex-wrap:wrap">'
+                + (EV_CANCELLED ? '' : '<button type="button" class="btn-wave-time" data-wave="1" data-cur="" style="' + fBtn + '" title="Send the invitations by themselves at a date and time you pick">Set a time</button>')
+                + sendBtn + '</span></div>';
         }
         if (noContact.length) {
             ih += '<div style="background:var(--bg-fef2f2, #fef2f2);border:1px solid var(--bd-fecaca, #fecaca);border-radius:8px;padding:.5rem .7rem;margin-bottom:.7rem;font-size:.78rem;color:var(--fg-991b1b, #991b1b);line-height:1.45">&#9888; ' + noContact.length + ' ' + (noContact.length===1?'invitee has':'invitees have') + ' no email or phone and can’t be notified. Edit the event to add a contact for them.</div>';
@@ -1280,7 +1296,9 @@ function renderInvPanel() {
             + '<span style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--fg-64748b, #64748b)">Waves of invitations</span>'
             + (seatsLine ? '<span style="font-size:.76rem;color:var(--fg-475569, #475569)">' + seatsLine + '</span>' : '') + '</div>';
         if (!invSeating.first_invitations_out && waves.some(function(w){ return w.held > 0; })) {
-            ih += '<div class="ev-wave-first" style="font-size:.76rem;color:var(--fg-92400e, #92400e);background:var(--bg-fffbeb, #fffbeb);border:1px solid var(--bd-fde68a, #fde68a);border-radius:6px;padding:.3rem .5rem;margin:.3rem 0">The first invitations have not been sent yet. A wave with a time set waits for them.</div>';
+            ih += (invSeating.first && invSeating.first.send_at_label)
+                ? '<div class="ev-wave-first" style="font-size:.76rem;color:var(--fg-1e40af, #1e40af);background:var(--bg-eff6ff, #eff6ff);border:1px solid var(--bd-bfdbfe, #bfdbfe);border-radius:6px;padding:.3rem .5rem;margin:.3rem 0">The first invitations go out ' + escH(invSeating.first.send_at_label) + '. A wave timed before that waits for them.</div>'
+                : '<div class="ev-wave-first" style="font-size:.76rem;color:var(--fg-92400e, #92400e);background:var(--bg-fffbeb, #fffbeb);border:1px solid var(--bd-fde68a, #fde68a);border-radius:6px;padding:.3rem .5rem;margin:.3rem 0">The first invitations have not been sent yet. A wave with a time set waits for them.</div>';
         }
         waves.forEach(function (w) {
             var ppl = function (n) { return n + (n === 1 ? ' person' : ' people'); };
@@ -1448,13 +1466,16 @@ if (evPanel) {
     evPanel.addEventListener('click', async function (e) {
         var b;
         if ((b = e.target.closest('.btn-send-invites'))) {
+            // Before the time the host set: say so, and the timer is done with.
+            if (b.dataset.early && !(await pkConfirm('Send the invitations now instead of ' + escH(b.dataset.early) + '?', { title: 'Send now', okLabel: 'Send now' }))) return;
+            var origSend = b.textContent;
             b.disabled = true; b.textContent = 'Sending…';
             evPost('send_invites').then(function (res) {
-                if (!res.ok) { b.disabled = false; b.textContent = 'Send Invitations'; pkAlert(res.error || 'Could not send invitations.'); return; }
+                if (!res.ok) { b.disabled = false; b.textContent = origSend; pkAlert(res.error || 'Could not send invitations.'); return; }
                 if (res.sent > 0) { sawPending = true; invQueue = { pending: res.sent, dispatched: 0, failed: invQueue.failed || 0 }; evToast(res.sent + ' invitation' + (res.sent===1?'':'s') + ' queued — sending now'); renderInvPanel(); }
                 else evToast('Already sent');
                 pollInv();
-            }).catch(function () { b.disabled = false; b.textContent = 'Send Invitations'; pkAlert('Network error.'); });
+            }).catch(function () { b.disabled = false; b.textContent = origSend; pkAlert('Network error.'); });
         } else if ((b = e.target.closest('.btn-nudge'))) {
             pkBusy(b, evPost('nudge_nonresponders').then(function (res) {
                 if (!res.ok) { pkAlert(res.error || 'Could not send reminders.'); return; }
@@ -1486,8 +1507,11 @@ if (evPanel) {
             }).catch(function () { pkAlert('Network error.'); }));
         } else if ((b = e.target.closest('.btn-wave-time'))) {
             var tw = b.dataset.wave;
-            var when = await pkPrompt('When should wave ' + tw + ' go out? It is sent at that time if a seat is open. If the event is full, it is not sent and you are told.',
-                { title: 'Wave ' + tw, inputType: 'datetime-local', default: b.dataset.cur || '', okLabel: 'Set time' });
+            var when = tw === '1'
+                ? await pkPrompt('When should the invitations go out? They are sent by themselves at that time, and you are told when they have gone. Until then nobody is sent anything.',
+                    { title: 'Send the invitations later', inputType: 'datetime-local', default: b.dataset.cur || '', okLabel: 'Set time' })
+                : await pkPrompt('When should wave ' + tw + ' go out? It is sent at that time if a seat is open. If the event is full, it is not sent and you are told.',
+                    { title: 'Wave ' + tw, inputType: 'datetime-local', default: b.dataset.cur || '', okLabel: 'Set time' });
             if (when === null || when === undefined || String(when).trim() === '') return;
             pkBusy(b, evPost('set_wave_time', { wave: tw, send_at: when }).then(function (res) {
                 if (!res.ok) { pkAlert(res.error || 'The time was not saved.'); return; }

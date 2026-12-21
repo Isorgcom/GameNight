@@ -303,8 +303,9 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         }
         return [];
     };
-    // The timers of the later waves, as the editor posted them: wave => a
-    // date and time in the host's own timezone, or '' for none. A time that
+    // The timers of the waves, as the editor posted them: wave => a date and
+    // time in the host's own timezone, or '' for none. Wave 1 is the first
+    // invitations (issue 191). A time that
     // cannot be used is left out and said so in 'notes'; the save stands.
     $wave_notes = [];
     $apply_wave_times = function (int $eid) use ($db, $in, $current, $invite_occ_date, &$wave_notes): void {
@@ -318,7 +319,9 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         $posted = [];
         foreach ($in['wave_send_at'] as $w => $local) {
             $w = (int)$w;
-            if ($w < 2 || $w > GN_WAVE_MAX) continue;
+            if ($w < 1 || $w > GN_WAVE_MAX) continue;
+            // Save & Send sends the first invitations now; a time beside it means nothing.
+            if ($w === 1 && !empty($in['send_after_save'])) continue;
             $posted[$w] = true;
             if (isset($have[$w]) && $have[$w]['sent_at'] !== null) continue;
             $local = trim((string)$local);
@@ -330,11 +333,16 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
             }
             $utc = wave_local_to_utc($local, $tz);
             if ($utc !== null && isset($have[$w]) && $have[$w]['send_at'] === $utc) continue;   // unchanged
-            $h = $db->prepare("SELECT 1 FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'held' AND invite_wave = ? LIMIT 1");
-            $h->execute([$eid, $w]);
-            if (!db_val($h)) continue;   // nobody is held for it: nothing to time
+            if ($w === 1) {
+                if (get_setting('notifications_enabled', '0') !== '1') continue;
+                if (!event_first_waiting($db, $eid)) { $wave_notes[] = 'The invitations have no time set: everyone on the list has already been sent one.'; continue; }
+            } else {
+                $h = $db->prepare("SELECT 1 FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'held' AND invite_wave = ? LIMIT 1");
+                $h->execute([$eid, $w]);
+                if (!db_val($h)) continue;   // nobody is held for it: nothing to time
+            }
             $r = $utc === null ? ['ok' => false, 'message' => 'That is not a date and time.'] : event_wave_schedule($db, $eid, $w, $utc);
-            if (empty($r['ok'])) $wave_notes[] = "Wave $w has no time set: " . lcfirst((string)($r['message'] ?? 'it could not be saved.'));
+            if (empty($r['ok'])) $wave_notes[] = ($w === 1 ? 'The invitations have' : "Wave $w has") . ' no time set: ' . lcfirst((string)($r['message'] ?? 'it could not be saved.'));
         }
         // A wave whose line the host removed keeps no timer.
         foreach ($have as $w => $r) {
@@ -707,23 +715,9 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
     // action (approved base invitees with no existing 'invite' marker).
     $invites_sent = 0;
     if (!empty($in['send_after_save']) && get_setting('notifications_enabled', '0') === '1') {
-        $rows = $db->prepare(
-            "SELECT ei.username, ei.user_id FROM event_invites ei
-             WHERE ei.event_id = ? AND ei.occurrence_date IS NULL AND ei.approval_status = 'approved'
-               AND NOT EXISTS (
-                   SELECT 1 FROM event_notifications_sent ens
-                   WHERE ens.event_id = ei.event_id AND ens.notification_type = 'invite'
-                     AND ens.occurrence_date = '' AND ens.user_identifier = LOWER(ei.username)
-               )"
-        );
-        $rows->execute([(int)$notify_eid]);
-        $targets   = $rows->fetchAll();
-        $queueStmt = $db->prepare("INSERT INTO pending_notifications (event_id, username, user_id, notify_type) VALUES (?, ?, ?, 'invite')");
-        foreach ($targets as $t) { $queueStmt->execute([(int)$notify_eid, $t['username'], $t['user_id'] !== null ? (int)$t['user_id'] : null]); $invites_sent++; }
-        if ($invites_sent > 0) {
-            db_log_activity((int)$current['id'], "sent invites to $invites_sent invitee(s) on event id: $notify_eid (save & send)");
-            drain_queue_async();
-        }
+        // The same send as Send Invitations; a time set for them is done with.
+        require_once __DIR__ . '/svc/waves.php';
+        $invites_sent = event_first_send($db, (int)$notify_eid, (int)$current['id'], 'save & send');
     }
 
     return [

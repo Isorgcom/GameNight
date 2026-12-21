@@ -200,6 +200,8 @@ function eh_body_meta(string $type, string $body, array $ctx): array {
     } elseif ($type === 'wave_notice') {
         if (preg_match('/^Wave (\d+) of .* (went out to|was not sent|was due to go out)/s', $body, $m)) {
             $meta['wave'] = (int)$m[1]; $meta['wave_kind'] = $m[2] === 'went out to' ? 'sent' : 'skipped';
+        } elseif (preg_match('/^Your invitations (?:to .* )?(went out to|were not sent|were due to go out)/s', $body, $m)) {
+            $meta['wave'] = 1; $meta['wave_kind'] = $m[1] === 'went out to' ? 'sent' : 'skipped';
         }
     } elseif ($type === 'event_message') {
         $k = strtolower(trim($body));
@@ -299,6 +301,7 @@ function eh_heuristic(array $r, array $ctx): array {
     if (preg_match('/^Still deciding\? |Friendly reminder(?: from [^\n]+?)?: you haven\'t RSVPed/', $b)) return ['type' => 'rsvp_nudge', 'meta' => []];
     if (preg_match('/^(.+?) replied (YES|NO|MAYBE) to\b/', $b, $m))                     return ['type' => 'rsvp_to_creator', 'meta' => ['responder' => $m[1], 'rsvp' => strtolower($m[2])]];
     if (preg_match('/^Wave (\d+) of .* (went out to|was not sent|was due to go out)/s', $b, $m)) return ['type' => 'wave_notice', 'meta' => ['wave' => (int)$m[1], 'wave_kind' => $m[2] === 'went out to' ? 'sent' : 'skipped']];
+    if (preg_match('/^Your invitations (?:to .* )?(went out to|were not sent|were due to go out)/s', $b, $m)) return ['type' => 'wave_notice', 'meta' => ['wave' => 1, 'wave_kind' => $m[1] === 'went out to' ? 'sent' : 'skipped']];
     if (preg_match('/^Reminder(?: from [^"\n]+?)?: /', $b)) { $o = eh_offset_from_text($b); return ['type' => 'reminder', 'meta' => $o !== null ? ['offset' => $o] : []]; }
     if (preg_match('/ occurrence of ".+" has been cancelled|^One date cancelled:\n|^[^"\n]+ cancelled one date of:\n/', $b)) return ['type' => 'cancel_occurrence', 'meta' => []];
     if (preg_match('/has been cancelled|^Cancelled:\s|^[^"\n]+ cancelled:\n/', $b))     return ['type' => 'cancel_event', 'meta' => []];
@@ -528,6 +531,7 @@ function eh_label(string $type, array $meta, int $n = 1, string $direction = 'ou
             return 'Notice to hosts' . (!empty($meta['responder']) ? ': ' . $meta['responder'] . ' replied ' . strtoupper((string)($meta['rsvp'] ?? '')) : '');
         case 'wave_notice':
             if (empty($meta['wave'])) return 'Notice to hosts: a wave of invitations';
+            if ((int)$meta['wave'] === 1) return 'Notice to hosts: the invitations ' . (($meta['wave_kind'] ?? '') === 'sent' ? 'went out on their timer' : 'were not sent');
             return 'Notice to hosts: wave ' . (int)$meta['wave'] . (($meta['wave_kind'] ?? '') === 'sent' ? ' went out' : ' was not sent');
         case 'event_message': return 'Message to guests' . (!empty($meta['subject']) ? ': ' . $meta['subject'] : '');
         case 'event_poll':    return 'Poll';

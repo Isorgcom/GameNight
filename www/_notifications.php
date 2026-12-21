@@ -84,6 +84,30 @@ function pause_drain_on_rate_limit(): void {
 const HOST_NOTICE_TYPES = ['rsvp_to_creator', 'wave_notice', 'sms_optout', 'sms_reply'];
 
 /**
+ * What nothing automatic may send a guest before their invitation (issue
+ * 191): reminders, nudges and change notices.
+ */
+const AWAIT_FIRST_TYPES = ['reminder', 'rsvp_nudge', 'event_updated'];
+
+/**
+ * Is this guest waiting for invitations that are on a timer? True while the
+ * event's first invitations have a time still to come and this guest has not
+ * been sent one. Such a guest is on the list as usual, but is sent none of
+ * AWAIT_FIRST_TYPES until the invitations go out.
+ */
+function event_guest_awaits_first(PDO $db, int $event_id, string $username): bool {
+    if ($event_id <= 0 || $username === '') return false;
+    $t = $db->prepare('SELECT 1 FROM event_invite_waves WHERE event_id = ? AND wave = 1
+                       AND send_at IS NOT NULL AND sent_at IS NULL AND skipped_at IS NULL');
+    $t->execute([$event_id]);
+    if (!db_val($t)) return false;
+    $q = $db->prepare("SELECT 1 FROM event_notifications_sent WHERE event_id = ? AND notification_type = 'invite'
+                       AND occurrence_date = '' AND user_identifier = LOWER(?) LIMIT 1");
+    $q->execute([$event_id, $username]);
+    return !db_val($q);
+}
+
+/**
  * Is this person on the event's list only as a guest held for a later wave of
  * invitations? Such a guest is told nothing about the event: not queued for,
  * not sent to. Matched by account when there is one, else by the name on the
@@ -124,6 +148,8 @@ function queue_event_notification(
     // left to the sender alone: a removal or a deleted event takes the
     // guest's row away before the queue drains, and the notice would go out.
     if (!in_array($notify_type, HOST_NOTICE_TYPES, true) && event_guest_is_held($db, $event_id, $user_id, $username)) return;
+    // Nor a reminder or change notice for a guest whose invitation is still on its timer.
+    if (in_array($notify_type, AWAIT_FIRST_TYPES, true) && event_guest_awaits_first($db, $event_id, $username)) return;
 
     // Per-recipient daily cap (circuit breaker against accidental storms).
     // Reminders are exempt because they're pre-scheduled with their own dedup.
@@ -956,6 +982,12 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
         && event_guest_is_held($db, $event_id, isset($row['user_id']) && $row['user_id'] !== null ? (int)$row['user_id'] : null, $username)) {
         return true;
     }
+    // A reminder, nudge or change notice queued before the first invitations
+    // were put on a timer is dropped while this guest still waits for theirs;
+    // the send queues the reminders still to come.
+    if (in_array($type, AWAIT_FIRST_TYPES, true) && event_guest_awaits_first($db, $event_id, $username)) {
+        return true;
+    }
     // For types like cancel_event where the event may already be deleted,
     // the original title/start_date are in the payload.
     if (!$event) {
@@ -1284,6 +1316,26 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             $cnt   = (int)($payload['count'] ?? 0);
             $ppl   = $cnt . ' guest' . ($cnt !== 1 ? 's' : '');
             $thing = (int)($event['is_poker'] ?? 0) === 1 ? 'game' : 'event';
+            if ($wv === 1) {
+                // The first invitations, on the time the host set (issue 191).
+                if (($payload['kind'] ?? '') === 'sent') {
+                    $open = $payload['open'] ?? null;
+                    $openLine = $open === null ? '' : ((int)$open === 1 ? ' 1 seat is open.' : ' ' . (int)$open . ' seats are open.');
+                    $subject  = "Your invitations to \"$title\" went out to $ppl";
+                    $smsBody  = _sms_blocks(["Your invitations went out to $ppl:", $title], [$whenLine, trim($openLine)]);
+                    $htmlBody = '<p>Your invitations to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start)
+                              . ' went out to ' . $ppl . ' at the time you set.' . htmlspecialchars($openLine) . '</p>'
+                              . '<p><a href="' . htmlspecialchars($url) . '">View event</a></p>';
+                } else {
+                    $subject  = "Your invitations to \"$title\" were not sent: the $thing has started";
+                    $smsBody  = _sms_blocks(["Your invitations were not sent:", $title], [$whenLine],
+                                            ["They were due to go out, but the $thing had already started, so its $ppl " . ($cnt !== 1 ? 'were' : 'was') . ' not invited.']);
+                    $htmlBody = '<p>Your invitations to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start)
+                              . ' were due to go out, but the ' . $thing . ' had already started, so its ' . $ppl . ' ' . ($cnt !== 1 ? 'were' : 'was') . ' not invited.</p>'
+                              . '<p><a href="' . htmlspecialchars($url) . '">View event</a></p>';
+                }
+                break;
+            }
             if (($payload['kind'] ?? '') === 'sent') {
                 $open = $payload['open'] ?? null;
                 $openLine = $open === null ? '' : ((int)$open === 1 ? ' 1 seat is open.' : ' ' . (int)$open . ' seats are open.');

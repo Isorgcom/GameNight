@@ -25,25 +25,10 @@ function gn_invitations_send(PDO $db, array $actor, int $event_id): array {
     $ev = gn_event_guard($db, $actor, $event_id);
     if (isset($ev['ok'])) return $ev;
     if ($off = gn_notifications_off()) return $off;
-    $rows = $db->prepare(
-        "SELECT ei.username, ei.user_id FROM event_invites ei
-         WHERE ei.event_id = ? AND ei.occurrence_date IS NULL AND ei.approval_status = 'approved'
-           AND NOT EXISTS (
-               SELECT 1 FROM event_notifications_sent ens
-               WHERE ens.event_id = ei.event_id AND ens.notification_type = 'invite'
-                 AND ens.occurrence_date = '' AND ens.user_identifier = LOWER(ei.username)
-           )");
-    $rows->execute([$event_id]);
-    $q = $db->prepare("INSERT INTO pending_notifications (event_id, username, user_id, notify_type) VALUES (?, ?, ?, 'invite')");
-    $sent = 0;
-    foreach ($rows->fetchAll(PDO::FETCH_ASSOC) as $t) {
-        $q->execute([$event_id, $t['username'], $t['user_id'] !== null ? (int)$t['user_id'] : null]);
-        $sent++;
-    }
-    if ($sent > 0) {
-        db_log_activity((int)$actor['id'], "sent invites to $sent invitee(s) on event id: $event_id");
-        drain_queue_async();
-    }
+    // The same send as the first invitations' timer (issue 191): pressing it
+    // before the time sends them now, and the timer is done with.
+    require_once __DIR__ . '/waves.php';
+    $sent = event_first_send($db, $event_id, (int)$actor['id']);
     return gn_ok(['event_id' => $event_id, 'sent' => $sent]);
 }
 

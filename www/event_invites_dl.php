@@ -173,6 +173,9 @@ foreach ($wstate['waves'] as &$w) {
     $t = $fmt($w['skipped_at']); $w['skipped_label'] = $t['label'];
 }
 unset($w);
+// The first invitations' timer (issue 191), in the same shapes.
+$t = $fmt($wstate['first']['send_at']);    $wstate['first']['send_at_label'] = $t['label']; $wstate['first']['send_at_input'] = $t['input'];
+$t = $fmt($wstate['first']['skipped_at']); $wstate['first']['skipped_label'] = $t['label'];
 
 header('Content-Type: application/json');
 echo json_encode(['ok' => true, 'base' => $base, 'occ' => $occ, 'invite_queue' => $invite_queue, 'seating' => $wstate]);
