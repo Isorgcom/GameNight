@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.57.2] - 2026-12-21
+
 ### Changed
 
 - **The switch that sends the first invitations later sits at the top of the guest list, and looks like a wave's.** It was below the list while each wave's time was on the wave's header, so the two times sat far apart. With no waves it is a band above the first guest; once the event has a later wave, its switch and date move into the *First invitations* header as **Schedule send**, the same as Wave 2's. The explanations under the times are now **?** hints, as for co-hosts; the "pick a date and time" prompt and the warning about a wave timed earlier still show. Raised on the PokerChipForum thread (post 3002724). `www/event_edit.php` (`firstSchedPlace()`, `toggleEeTip()`, `eeTip()`), `www/help-hosts.php`.
