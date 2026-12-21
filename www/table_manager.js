@@ -1474,7 +1474,7 @@ function renderCashBox() {
     grid.appendChild(rule);
 
     var tips = parseInt(SESSION && SESSION.tips) || 0;
-    grid.appendChild(cbInputRow('Tips (host)', 'held back from the box', 'gdCbTips', tips ? tips / 100 : ''));
+    grid.appendChild(cbInputRow('Tips (host)', 'what you kept, in the box', 'gdCbTips', tips ? tips / 100 : ''));
     grid.appendChild(cbRow('Expected in box', 'starting cash + in − out + tips', 'gdCbExpected'));
     grid.appendChild(cbNote('gdCbStaysNote'));
 

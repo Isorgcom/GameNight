@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.57.1] - 2026-12-21
+
+### Fixed
+
+- **The Table Manager's cash box no longer says tips are "held back from the box".** Tips count toward what the box should hold, so the line under Tips (host) now reads "what you kept, in the box". `www/table_manager.js`.
+
 ## [v1.57.0] - 2026-12-21
 
 ### Added
