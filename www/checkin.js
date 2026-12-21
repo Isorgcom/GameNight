@@ -291,6 +291,10 @@ var FILTER = 'all';
 // Declined invitees (RSVP No, not bought in) are folded out of the All list
 // behind a "said no" line; this is that line's Show / Hide.
 var SHOW_DECLINED = false;
+// Guests who have not said yes (no answer, Maybe, or not invited yet) are
+// folded the same way behind a "haven't said yes" line, and are not counted
+// as players. Bought in, checked in or waiting for approval keeps a row out.
+var SHOW_WAITING = false;
 var VIEW_MODE = 'list';
 var SORT_KEY = '';   // '' = default (entry order); otherwise a column key
 var SORT_DIR = 1;    // 1 = ascending, -1 = descending
@@ -848,9 +852,14 @@ function playerProfit(p) {
 // renderTableView() deliberately keeps its own copy: the seating chart has
 // never branched on cash vs tournament for "playing".
 function isDeclined(p) { return p.rsvp === 'no' && !parseInt(p.bought_in); }
+function isWaiting(p) {
+    return p.rsvp !== 'yes' && p.rsvp !== 'no' && !parseInt(p.bought_in) && !parseInt(p.checked_in)
+        && p.approval_status !== 'pending';
+}
 function passesFilter(p) {
     if (FILTER === 'rsvp_yes') return p.rsvp === 'yes';
     if (FILTER === 'all' && !SHOW_DECLINED && isDeclined(p)) return false;
+    if (FILTER === 'all' && !SHOW_WAITING && isWaiting(p)) return false;
     if (isCash()) {
         if (FILTER === 'playing') return parseInt(p.bought_in) && (p.cash_out === null || p.cash_out === undefined);
         if (FILTER === 'eliminated') return p.cash_out !== null && p.cash_out !== undefined;
@@ -866,11 +875,18 @@ function passesFilter(p) {
 // stay one tap away. Only on the All view; the other views never show them.
 function declinedLine() {
     if (FILTER !== 'all') return '';
-    var n = PLAYERS.filter(isDeclined).length;
-    if (!n) return '';
-    return '<span class="pk-declined-line">' + n + ' said no'
+    var w = PLAYERS.filter(isWaiting).length, n = PLAYERS.filter(isDeclined).length, out = [];
+    if (w) out.push('<span class="pk-declined-line">' + w + ' ' + (w === 1 ? "hasn't" : "haven't") + ' said yes'
+         + ' <button type="button" class="pk-declined-btn" data-act="toggleWaiting" aria-expanded="' + (SHOW_WAITING ? 'true' : 'false') + '">'
+         + (SHOW_WAITING ? 'Hide' : 'Show') + '</button></span>');
+    if (n) out.push('<span class="pk-declined-line">' + n + ' said no'
          + ' <button type="button" class="pk-declined-btn" data-act="toggleDeclined" aria-expanded="' + (SHOW_DECLINED ? 'true' : 'false') + '">'
-         + (SHOW_DECLINED ? 'Hide' : 'Show') + '</button></span>';
+         + (SHOW_DECLINED ? 'Hide' : 'Show') + '</button></span>');
+    return out.join(' &middot; ');
+}
+function toggleWaiting() {
+    SHOW_WAITING = !SHOW_WAITING;
+    refreshUI();
 }
 function toggleDeclined() {
     SHOW_DECLINED = !SHOW_DECLINED;
@@ -3741,7 +3757,7 @@ function renderTableView() {
     var tables = {};
     for (var t = 1; t <= numTables; t++) tables[t] = [];
     var unassigned = [];
-    var declinedCount = 0;
+    var declinedCount = 0, waitingCount = 0;
 
     var activePlayers = PLAYERS.filter(function(p) { return !parseInt(p.removed); });
     // Apply current filter
@@ -3760,6 +3776,9 @@ function renderTableView() {
         } else if (isDeclined(p)) {
             // Said No and never bought in: not waiting for a seat.
             declinedCount++;
+        } else if (isWaiting(p)) {
+            // Has not said yes: not waiting for a seat either.
+            waitingCount++;
         } else {
             unassigned.push(p);
         }
@@ -3823,6 +3842,9 @@ function renderTableView() {
     }
 
     h += '</div>';
+    if (waitingCount > 0) {
+        h += '<div style="color:var(--fg-64748b, #64748b);font-size:.8rem;margin-top:.5rem">' + waitingCount + ' ' + (waitingCount === 1 ? "hasn't" : "haven't") + ' said yes and ' + (waitingCount === 1 ? 'is' : 'are') + ' not listed.</div>';
+    }
     if (declinedCount > 0) {
         h += '<div style="color:var(--fg-64748b, #64748b);font-size:.8rem;margin-top:.5rem">' + declinedCount + ' said no and ' + (declinedCount === 1 ? 'is' : 'are') + ' not listed.</div>';
     }
