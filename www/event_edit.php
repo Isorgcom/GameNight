@@ -116,6 +116,9 @@ $eid   = (int)($_GET['id'] ?? 0);
 $event = null;
 $eventInvitesRows = [];
 $wavesSent = []; $waveTimes = [];   // later waves already sent; timers still to come (wave => datetime-local, host's timezone)
+// The first invitations' timer (issue 191): its time still to come, and
+// whether the control is offered (not once the invitations have gone out).
+$firstTime = ''; $firstSchedOn = get_setting('notifications_enabled', '0') === '1' && !$occDate;
 $pokerRow = null;
 $isCopy = false;
 
@@ -176,10 +179,17 @@ if ($eid > 0) {
         $wq->execute([$eid]);
         $wtz = new DateTimeZone(display_timezone((int)$current['id']));
         foreach ($wq->fetchAll(PDO::FETCH_ASSOC) as $r) {
-            if ($r['sent_at'] !== null) { $wavesSent[] = (int)$r['wave']; continue; }
+            if ($r['sent_at'] !== null) { if ((int)$r['wave'] > 1) $wavesSent[] = (int)$r['wave']; continue; }
             if ($r['send_at'] !== null && $r['skipped_at'] === null) {
-                try { $waveTimes[(int)$r['wave']] = (new DateTime($r['send_at'], new DateTimeZone('UTC')))->setTimezone($wtz)->format('Y-m-d\\TH:i'); } catch (Throwable $x) {}
+                try {
+                    $loc = (new DateTime($r['send_at'], new DateTimeZone('UTC')))->setTimezone($wtz)->format('Y-m-d\\TH:i');
+                    if ((int)$r['wave'] === 1) $firstTime = $loc; else $waveTimes[(int)$r['wave']] = $loc;
+                } catch (Throwable $x) {}
             }
+        }
+        if ($firstSchedOn && $firstTime === '') {
+            require_once __DIR__ . '/svc/waves.php';
+            $firstSchedOn = !event_first_invites_sent($db, $eid);
         }
     }
 
@@ -473,6 +483,15 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         .inv-col-rsvp    { width:4.4rem;flex-shrink:0; }   /* wide enough for the Waitlist and Pending badges */
         .inv-col-mgr     { width:3.4rem;flex-shrink:0; }
         /* Co-hosts who are not playing (issue 190), under the guest list. */
+        .ee-first-send { margin-top:.6rem;padding:.5rem .65rem;border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:8px;background:var(--bg-f8fafc, #f8fafc);display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .75rem; }
+        .ee-fs-switch { display:inline-flex;align-items:center;gap:.45rem;cursor:pointer;font-size:.82rem;font-weight:700;color:var(--fg-1e293b, #1e293b); }
+        .ee-fs-row { flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .75rem; }
+        .ee-fs-row[hidden] { display:none; }
+        .ee-fs-when { display:inline-flex;align-items:center;gap:.4rem;font-size:.8rem;font-weight:600;color:var(--fg-334155, #334155);white-space:nowrap; }
+        .ee-fs-when input { font:inherit;font-weight:500;min-height:30px;padding:.15rem .35rem;border:1px solid var(--bd-cbd5e1, #cbd5e1);border-radius:5px;background:var(--bg-ffffff, #ffffff);color:var(--fg-0f172a, #0f172a); }
+        .ee-fs-row small { flex:1 1 14rem;font-size:.76rem;color:var(--fg-64748b, #64748b); }
+        .ee-fs-row small.warn { color:var(--fg-92400e, #92400e); }
+        @media (pointer: coarse) { .ee-fs-when input { min-height:44px; } }
         .ee-cohosts { margin-top:.6rem;padding:.55rem .65rem;border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:8px;background:var(--bg-f8fafc, #f8fafc); }
         .ee-cohosts-head { position:relative;display:flex;align-items:center;gap:.35rem;margin-bottom:.35rem; }
         .ee-cohosts-title { font-weight:700;font-size:.82rem;color:var(--fg-1e293b, #1e293b); }
@@ -1043,6 +1062,22 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                     <div class="inv-info-note" id="eListNote" style="display:none"></div>
                     <ul class="invite-pane-list" id="eInvitedList" role="listbox" aria-multiselectable="true" aria-label="Invited"></ul>
                     <?php if (!$occDate): ?>
+                    <?php if ($firstSchedOn): ?>
+                    <?php /* The first invitations on a timer (issue 191): off, they are
+                             sent with Save & Send or from the event page; on, they go
+                             out by themselves at the date and time picked. */ ?>
+                    <div class="ee-first-send" id="eFirstSend">
+                        <label class="ee-fs-switch" title="Off: you send the invitations yourself. On: they go out by themselves at the date and time you pick.">
+                            <input type="checkbox" class="pk-toggle-input" id="eFirstSched" role="switch" aria-controls="eFirstRow" data-act-change="toggleFirstSched" data-change-a1="@checked">
+                            <span class="pk-toggle-slider"></span>
+                            <span class="ee-fs-label">Send the invitations later</span>
+                        </label>
+                        <span class="ee-fs-row" id="eFirstRow" hidden>
+                            <label class="ee-fs-when">Send on <input type="datetime-local" id="eFirstTime" aria-label="When the invitations go out"></label>
+                            <small id="eFirstHint"></small>
+                        </span>
+                    </div>
+                    <?php endif; ?>
                     <div class="inv-wave-bar" id="eWaveBar">
                         <button type="button" id="eAddWaveBtn" data-act="addWave" title="Invite some people later: they are not invited until you send their wave">+ Add a later wave</button>
                         <span id="eWaveBarHint">For people you want to hold back: they are not invited until you send their wave.</span>
@@ -1124,6 +1159,7 @@ const EVENT             = <?= js_json($event ?: null) ?>;
 const EVENT_INVITES     = <?= js_json($eventInvitesRows, JSON_HEX_TAG) ?>;
 const WAVES_SENT        = <?= js_json(array_values(array_map('intval', $wavesSent)), JSON_HEX_TAG) ?>;
 const WAVE_TIMES        = <?= js_json((object)$waveTimes, JSON_HEX_TAG) ?>;
+const FIRST_TIME        = <?= js_json($firstTime, JSON_HEX_TAG) ?>;
 const WAVES_ON          = <?= $occDate ? 'false' : 'true' ?>;
 <?php
 // Co-hosts who are not playing (issue 190): the event's, or the copied
@@ -1586,6 +1622,7 @@ function setWaveSched(li, on) {
     paintWaveSched(li);
 }
 function paintWaveSched(li) {
+    if (typeof paintFirstSched === 'function') paintFirstSched();
     li.querySelector('.wv-time-hint').textContent = li.querySelector('.wv-time').value
         ? 'It goes out then, if a seat is open.'
         : 'Pick a date and time. Until you do, this wave waits for you to send it.';
@@ -1711,6 +1748,50 @@ function renderCohosts() {
     // Someone who may not change them sees the line only when there is someone on it.
     if (!CAN_SET_COHOSTS) wrap.style.display = cohostNames.length ? '' : 'none';
 }
+// ── The first invitations on a timer (issue 191) ────────────────────────────
+// Off: the invitations are sent with Save & Send, or from the event page. On:
+// a date and time, posted as wave_send_at[1], and Save & Send is hidden (the
+// timer sends them). The time last picked is kept while the switch is off.
+var _firstKept = '';
+function firstSchedOn() { var c = document.getElementById('eFirstSched'); return !!(c && c.checked); }
+function toggleFirstSched(on) {
+    var t = document.getElementById('eFirstTime'), row = document.getElementById('eFirstRow');
+    if (!t || !row) return;
+    if (!on && t.value) { _firstKept = t.value; t.value = ''; }
+    else if (on && !t.value && _firstKept) t.value = _firstKept;
+    document.getElementById('eFirstSched').checked = !!on;
+    row.hidden = !on;
+    paintFirstSched();
+    syncSaveButtons();
+}
+function paintFirstSched() {
+    var t = document.getElementById('eFirstTime'), h = document.getElementById('eFirstHint');
+    if (!t || !h) return;
+    var warn = '';
+    if (t.value) {
+        // A later wave timed before the first invitations waits for them.
+        var early = Array.from(document.querySelectorAll('#eInvitedList li.inv-wave-divider')).filter(function (li) {
+            var w = li.querySelector('.wv-time'); return w && w.value && w.value < t.value;
+        }).map(function (li) { return 'Wave ' + li.dataset.wave; });
+        if (early.length) warn = early.join(' and ') + (early.length === 1 ? ' is' : ' are') + ' timed before this, so ' + (early.length === 1 ? 'it waits' : 'they wait') + ' for the invitations.';
+    }
+    h.className = warn ? 'warn' : '';
+    h.textContent = warn || (t.value
+        ? 'They go out by themselves then, and you are told. Nobody is sent anything before that, not even a reminder.'
+        : 'Pick a date and time. Until you do, the invitations wait for you to send them.');
+}
+(function () {
+    var t = document.getElementById('eFirstTime');
+    if (!t) return;
+    t.value = FIRST_TIME || '';
+    t.addEventListener('input', paintFirstSched);
+    t.addEventListener('change', paintFirstSched);
+    t.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+    document.getElementById('eFirstSched').checked = !!FIRST_TIME;
+    document.getElementById('eFirstRow').hidden = !FIRST_TIME;
+    paintFirstSched();
+})();
+
 // The co-host hint: a tap opens and closes it; a tap elsewhere or Escape closes it.
 function toggleCohostTip(force) {
     var btn = document.getElementById('eCohostTipBtn');
@@ -2124,11 +2205,12 @@ function syncInviteState() {
 function syncSaveButtons() {
     var named = document.querySelectorAll('#eInvitedList li[data-iname]').length
               + Array.from(document.querySelectorAll('#eInvitedList li.custom-row .cr-name')).filter(function(i){ return i.value.trim() !== ''; }).length;
-    var has = named > 0;
-    document.querySelectorAll('[data-save="send"]').forEach(function(b){ b.style.display = has ? '' : 'none'; });
+    var has = named > 0, later = typeof firstSchedOn === 'function' && firstSchedOn();
+    document.querySelectorAll('[data-save="send"]').forEach(function(b){ b.style.display = has && !later ? '' : 'none'; });
     document.querySelectorAll('[data-save="quiet"]').forEach(function(b){
-        b.textContent = EDIT_MODE ? 'Save Changes' : (has ? 'Save without sending' : 'Add Event');
-        if (has) b.title = 'Save the event; invitations stay unsent until you send them from the event page';
+        b.textContent = EDIT_MODE ? 'Save Changes' : (has && !later ? 'Save without sending' : 'Add Event');
+        if (has && later) b.title = 'Save the event; the invitations go out by themselves at the time you picked';
+        else if (has) b.title = 'Save the event; invitations stay unsent until you send them from the event page';
         else b.removeAttribute('title');
     });
     // The phone bar holds three buttons in 374px: the quiet one reads Save or
@@ -2579,6 +2661,8 @@ function snapshot() {
     });
     var t = document.getElementById('eTimeNative'), d = document.getElementById('eDuration');
     parts.push('time=' + (t ? t.value : '') + ' dur=' + (d ? d.value : ''));
+    var ft = document.getElementById('eFirstTime');
+    parts.push('first=' + (ft && firstSchedOn() ? ft.value : ''));
     document.querySelectorAll('#eInvitedList li').forEach(function (li) {
         if (li.hasAttribute('data-iname')) parts.push('inv:' + li.dataset.iname + '|' + li.dataset.irole + '|' + li.dataset.iemail + '|' + li.dataset.iphone);
         else if (li.classList.contains('custom-row')) parts.push('cr:' + ((li.querySelector('.cr-name') || {}).value || '') + '|' + ((li.querySelector('.cr-contact') || {}).value || ''));
@@ -2630,6 +2714,17 @@ document.getElementById('editForm').addEventListener('submit', function(e) {
     // what was typed.
     var guests = document.querySelectorAll('#eInvitedList li[data-iname]').length
                + Array.from(document.querySelectorAll('#eInvitedList li.custom-row .cr-name')).filter(function(i){ return i.value.trim() !== ''; }).length;
+    // Send the invitations later, switched on with no time: say so here.
+    var fsT = document.getElementById('eFirstTime');
+    var fsSend = e.submitter && e.submitter.getAttribute('data-save') === 'send';
+    if (fsT && firstSchedOn() && !fsSend) {
+        if (!fsT.value) {
+            e.preventDefault();
+            (window.pkAlert || alert)('Pick when the invitations go out, or switch off "Send the invitations later".');
+            fsT.focus();
+            return;
+        }
+    }
     if (guests > MAX_INVITEES) {
         e.preventDefault();
         (window.pkAlert || alert)('Too many guests (' + guests + '). The limit is ' + MAX_INVITEES + ' per event.');
@@ -2737,6 +2832,11 @@ document.getElementById('editForm').addEventListener('submit', function(e) {
         addHidden('invite_role[]',       'invitee');
         addHidden('invite_sort_order[]', sortIdx);
     });
+
+    // The first invitations' time ('' clears it). Only when the control is on the page.
+    if (document.getElementById('eFirstTime')) {
+        addHidden('wave_send_at[1]', firstSchedOn() ? document.getElementById('eFirstTime').value : '');
+    }
 
     // Co-hosts who are not playing: posted only by someone who may change them.
     if (WAVES_ON && CAN_SET_COHOSTS && document.getElementById('eCohosts')) {

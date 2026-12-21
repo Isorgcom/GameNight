@@ -174,11 +174,11 @@ function v2_routes(): array {
 
         ['POST', '/events/{id}/invitations/send', 'messages', 'Host. Send invitations to every approved guest who has not had one. Safe to repeat. Guests held for a later wave are not included: see /waves.',
             fn($a, $p, $q, $b) => gn_invitations_send($db, $a, $p['id'])],
-        ['GET', '/events/{id}/waves', 'read', 'Host. The later waves of invitations: for each, how many people, how many still held, when it went out or is timed to, and whether a timer was passed over (skip_reason full, first_not_sent or started). Also seating, capacity, open seats and whether the first invitations are out.',
+        ['GET', '/events/{id}/waves', 'read', 'Host. The waves of invitations. first: the first invitations\' timer (send_at), when they went out by it (sent_at), a timer passed over (skipped_at, skip_reason started) and how many guests still wait for one (waiting). waves: each later wave, with how many people, how many still held, when it went out or is timed to, and whether a timer was passed over (skip_reason full, first_not_sent or started). Also seating, capacity, open seats and whether the first invitations are out.',
             fn($a, $p, $q) => gn_waves_get($db, $a, $p['id'])],
         ['POST', '/events/{id}/waves/{n}/send', 'messages', 'Host. Send wave {n} (2 to 9) now: its held guests are invited and can answer, first yes first seated. Works whether or not seats are open.',
             fn($a, $p, $q, $b) => gn_wave_send($db, $a, $p['id'], $p['n'])],
-        ['PUT', '/events/{id}/waves/{n}', 'events', 'Host. Set when wave {n} goes out by itself. Body: {"send_at": a time with its UTC offset, before the event starts}, or {"send_at": null} for no timer. At that time the wave is sent only if a seat is open and the first invitations are out; otherwise it is not sent and the hosts are told.',
+        ['PUT', '/events/{id}/waves/{n}', 'events', 'Host. Set when wave {n} goes out by itself. Body: {"send_at": a time with its UTC offset, before the event starts}, or {"send_at": null} for no timer. Wave 1 is the first invitations: at that time they go to every approved guest without one, as /invitations/send does (which sends them early and ends the timer). A later wave is sent at its time only if a seat is open and the first invitations are out (it waits while they are still on their own timer); otherwise it is not sent and the hosts are told.',
             fn($a, $p, $q, $b) => gn_wave_schedule_body($db, $a, $p['id'], $p['n'], $b)],
         ['POST', '/events/{id}/invites/{iid}/resend', 'messages', 'Host. Send one guest their invitation again.',
             fn($a, $p, $q, $b) => v2_invite_resend($db, $a, $p['id'], $p['iid'])],
