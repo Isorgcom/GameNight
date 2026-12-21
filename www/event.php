@@ -378,7 +378,7 @@ if ($token === '' && $page_eid > 0) {
             <a class="btn btn-primary" style="text-decoration:none" href="/event_edit.php?id=<?= $page_eid ?>">Edit</a>
             <?php if ((int)$ev['is_poker'] === 1): ?>
             <a class="btn" style="background:#059669;color:#fff;text-decoration:none" href="/checkin.php?event_id=<?= $page_eid ?>">Manage Game</a>
-            <a class="btn" style="background:#0f172a;color:#fff;text-decoration:none" href="/table_manager.php?event_id=<?= $page_eid ?>" title="Phone-first table console">&#128242; Table Manager</a>
+            <a class="btn" style="background:#334155;color:#fff;border:1px solid #475569;text-decoration:none" href="/table_manager.php?event_id=<?= $page_eid ?>" title="Phone-first table console">&#128242; Table Manager</a>
             <?php elseif (!$evCancelled): ?>
             <?php /* Not a poker game yet: the way to one, where Manage Game would be (v1.40.0). */ ?>
             <form method="post" action="/event.php?id=<?= $page_eid ?>" style="margin:0"

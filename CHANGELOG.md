@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.55.1] - 2026-12-21
+
+### Fixed
+
+- **The Table Manager button shows in dark mode.** On a poker game's page the host's Table Manager button was filled with the same dark blue as the page's cards in dark mode, so it looked like an empty gap beside Manage Game. It is now a slate button with a lighter edge, which stands out in both modes (`www/event.php`). Reported on the forum.
+
 ## [v1.55.0] - 2026-12-21
 
 ### Added
