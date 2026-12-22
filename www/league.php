@@ -271,6 +271,9 @@ function lg_ago(?string $utc): string {
 $knownById = [];
 foreach ($members as $_m) { if (!empty($_m['user_id']) && !empty($_m['known_as']) && strcasecmp((string)$_m['known_as'], (string)($_m['user_username'] ?? '')) !== 0) $knownById[(int)$_m['user_id']] = (string)$_m['known_as']; }
 $knownTag = function ($uid) use ($knownById): string { $k = $knownById[(int)$uid] ?? ''; return $k !== '' ? ' <span class="pk-known" title="Known as">(' . htmlspecialchars($k) . ')</span>' : ''; };
+// The league's switch (v1.58.0): lead with the known-as name, screen name in the tag.
+$knownFirst = max(0, min(2, (int)($league['known_as_first'] ?? 0)));   // 0 screen name first, 1 known-as first, 2 known-as only
+$lgName = function (string $name, $uid) use ($knownById, $knownFirst): string { return league_name_html($name, $knownById[(int)$uid] ?? null, $knownFirst, 'Known as'); };
 
 // Load events visible to viewer (scoped to this league)
 $vis = event_visibility_sql('e', $uid);
@@ -916,9 +919,10 @@ function ordinal($n) {
                 // Editability: managers+owners can edit pending rows; only owner can change linked role.
                 $editPending = $canManageMembers && $isPending;
                 $editRole    = $canManageMembers && !$isPending && $m['role'] !== 'owner' && $isOwner;
-                // Known as: owners and managers name a LINKED member for the whole league.
+                // Known as: owners and managers name a member for the whole league;
+                // on a pending row it waits there and is kept when they join (v1.58.0).
                 $knownAs     = (string)($m['known_as'] ?? '');
-                $editKnown   = $canManageMembers && !$isPending;
+                $editKnown   = $canManageMembers;
             ?>
                 <tr data-member-id="<?= $memId ?>"<?= $isPending ? ' class="mg-pending' . (isset($lgAlike[$memId]) ? ' mg-dup' : '') . '"' : '' ?>>
                     <td class="mg-status-col">
@@ -945,7 +949,7 @@ function ordinal($n) {
                                 <button type="button" class="mg-alike-btn" data-act="mergeMember" data-a1="<?= $memId ?>" data-a2="<?= (int)$_al['member_id'] ?>" data-a3="<?= htmlspecialchars($_alName, ENT_QUOTES | ENT_SUBSTITUTE) ?>" data-a4="<?= htmlspecialchars($dispName, ENT_QUOTES | ENT_SUBSTITUTE) ?>">Merge</button></div>
                             <?php endif; ?>
                         <?php else: ?>
-                            <div class="mg-cell-ro"><?= htmlspecialchars($dispName) ?><?php if (!$isPending && $knownAs !== ''): ?> <span class="pk-known" title="Known as">(<?= htmlspecialchars($knownAs) ?>)</span><?php endif; ?></div>
+                            <div class="mg-cell-ro"><?= $isPending || $knownFirst === 2 ? htmlspecialchars($dispName) : league_name_html((string)$dispName, $knownAs, $knownFirst, 'Known as') ?></div>
                             <?php if ($canManageMembers && !$isPending && !empty($m['referrer'])): ?><div class="mg-ref">Invited by <?= htmlspecialchars($m['referrer']) ?></div><?php endif; ?>
                         <?php endif; ?>
                     </td>
@@ -1023,7 +1027,7 @@ function ordinal($n) {
         </div>
         <div id="mgSaved" style="display:none;margin-top:.5rem;font-size:.75rem;color:var(--fg-16a34a, #16a34a)">&#10003; Saved</div>
         <?php if ($canManageMembers): ?>
-        <p class="mg-own-note">A member who has joined keeps their own name, email and phone, and changes them in Settings on their account. You can set the name this league knows them by.
+        <p class="mg-own-note">A member who has joined keeps their own name, email and phone, and changes them in Settings on their account. You can set the name this league knows them by<?php if ($knownFirst): ?>, and the league shows members by that name<?= $knownFirst === 2 ? ' only (this list keeps their name on the site, for you)' : ' first' ?><?php elseif ($isOwner): ?>; to show members by that name first, turn on <a href="?id=<?= $league_id ?>&amp;tab=settings#knownFirst">Members' names</a> in Settings<?php endif; ?>.
             <?php if ($lgAlike): ?> Someone marked <strong>Same person as</strong> was added by hand and has also joined: <strong>Merge</strong> folds the two into one, without telling them.<?php endif; ?></p>
         <?php endif; ?>
 
@@ -1254,7 +1258,7 @@ function ordinal($n) {
             <strong><?= htmlspecialchars($_st_season['name']) ?></strong>
             <span style="color:var(--fg-64748b, #64748b)">(<?= htmlspecialchars($_st_season['start_date']) ?> &rarr; <?= htmlspecialchars($_st_season['end_date']) ?>)</span>
             <?php if ($_season_over && $_champ): ?>
-                &mdash; &#127942; Champion: <strong><?= htmlspecialchars($_champ['display_name']) ?><?= !empty($_champ['known_as']) ? ' <span class="pk-known">(' . htmlspecialchars($_champ['known_as']) . ')</span>' : '' ?></strong>
+                &mdash; &#127942; Champion: <strong><?= league_name_html((string)$_champ['display_name'], $_champ['known_as'] ?? null, $knownFirst, 'Known as') ?></strong>
                 <span style="color:var(--fg-64748b, #64748b)">(<?= $_has_points ? (int)$_champ['points'] . ' pts, ' : 'score ' . $_champ['avg_score'] . ', ' ?><?= (int)$_champ['wins'] ?> win<?= (int)$_champ['wins'] === 1 ? '' : 's' ?>, <?= lg_money((int)$_champ['net']) ?>)</span>
             <?php elseif ($_season_over): ?>
                 &mdash; season complete (no player reached the <?= $LB_MIN_GAMES ?>-game minimum)
@@ -1348,7 +1352,7 @@ function ordinal($n) {
             ?>
                 <tr class="<?= $isMe ? 'is-me' : '' ?>"<?= $qualified ? '' : ' style="opacity:.55"' ?>>
                     <td class="lb-rank<?= $rankCls ?>"><?= $qualified ? $shownRank : '<span title="Needs ' . $LB_MIN_GAMES . ' games to rank">–</span>' ?></td>
-                    <td class="lb-name"><a href="<?= htmlspecialchars($histUrl) ?>" style="color:inherit;text-decoration:none;border-bottom:1px dotted var(--bd-cbd5e1, #cbd5e1)"><?= htmlspecialchars($row['display_name']) ?></a><?= !empty($row['known_as']) && strcasecmp((string)$row['known_as'], (string)$row['display_name']) !== 0 ? ' <span class="pk-known" title="Known as">(' . htmlspecialchars($row['known_as']) . ')</span>' : '' ?><?= $isGuest ? ' <span style="font-size:.68rem;color:var(--fg-64748b, #64748b);font-weight:600" title="Guest / walk-in (no account)">guest</span>' : '' ?></td>
+                    <td class="lb-name"><a href="<?= htmlspecialchars($histUrl) ?>" style="color:inherit;text-decoration:none;border-bottom:1px dotted var(--bd-cbd5e1, #cbd5e1)"><?php $_lk = !empty($row['known_as']) && strcasecmp((string)$row['known_as'], (string)$row['display_name']) !== 0 ? (string)$row['known_as'] : ''; ?><?= htmlspecialchars($_lk !== '' && $knownFirst ? $_lk : $row['display_name']) ?></a><?= $_lk !== '' && $knownFirst !== 2 ? ' <span class="pk-known" title="' . ($knownFirst ? 'Their name on the site' : 'Known as') . '">(' . htmlspecialchars($knownFirst ? $row['display_name'] : $_lk) . ')</span>' : '' ?><?= $isGuest ? ' <span style="font-size:.68rem;color:var(--fg-64748b, #64748b);font-weight:600" title="Guest / walk-in (no account)">guest</span>' : '' ?></td>
                     <td><?= $games ?><?= $tGames > 0 && $games > $tGames ? '<span class="lb-hide-mobile" style="color:var(--fg-64748b, #64748b);font-size:.75rem"> (' . $tGames . 'T)</span>' : '' ?></td>
                     <td class="stat-gold"><?= $tGames > 0 ? $wins : '—' ?></td>
                     <td><?= $winPct !== null ? $winPct . '%' : '—' ?></td>
@@ -1631,7 +1635,7 @@ function ordinal($n) {
                     <span title="This post has a public share link" style="font-size:.7rem;font-weight:600;color:var(--fg-166534, #166534);background:var(--bg-dcfce7, #dcfce7);border:1px solid var(--bd-86efac, #86efac);border-radius:999px;padding:.1rem .5rem">&#128279; Public link</span>
                 <?php endif; ?>
                 <span>&#128197; <?= htmlspecialchars((new DateTime($lp['created_at'], new DateTimeZone('UTC')))->setTimezone(new DateTimeZone(display_timezone()))->format('F j, Y')) ?></span>
-                <?php if (!empty($lp['author_name'])): ?><span>by <?= htmlspecialchars($lp['author_name']) ?><?= $knownTag($lp['author_id'] ?? 0) ?></span><?php endif; ?>
+                <?php if (!empty($lp['author_name'])): ?><span>by <?= $lgName((string)$lp['author_name'], $lp['author_id'] ?? 0) ?></span><?php endif; ?>
                 <?php if ($canPost && !empty($lp['notified_at'])):
                     $__tl = $lpTally[(int)$lp['id']] ?? [];
                     $__left = ($__tl['waiting'] ?? 0) + ($__tl['sending'] ?? 0);
@@ -1745,7 +1749,7 @@ function ordinal($n) {
                         <?= avatar_html($c['username'], $c['avatar_path'] ?? null, 30) ?>
                         <div class="comment-content" style="flex:1;min-width:0">
                             <div style="font-size:.75rem;color:var(--fg-64748b, #64748b);margin-bottom:.15rem">
-                                <strong style="color:var(--fg-334155, #334155)"><?= htmlspecialchars($c['username']) ?></strong><?= $knownTag($c['user_id'] ?? 0) ?>
+                                <strong style="color:var(--fg-334155, #334155)"><?= $lgName((string)$c['username'], $c['user_id'] ?? 0) ?></strong>
                                 <?= htmlspecialchars((new DateTime($c['created_at'], new DateTimeZone('UTC')))->setTimezone(new DateTimeZone(display_timezone()))->format('M j, Y g:i A')) ?>
                             </div>
                             <div style="font-size:.9rem;color:var(--fg-334155, #334155)"><?= htmlspecialchars($c['body']) ?></div>
@@ -2010,6 +2014,21 @@ function ordinal($n) {
                     <span class="lg-joins-hint">It is on their Members tab. Whoever joins with it <?= $lgAuto ? 'joins straight away' : 'asks to join, and you or a manager say yes' ?>, as with your link, and you see who invited them. Managers can always invite. Turning this off stops members' links.</span></span>
             </label>
             <div id="membersInviteSaved" role="status" class="lg-joins-saved"></div>
+        </div>
+        <div class="lg-card" style="display:block">
+            <h3 style="margin:0 0 .5rem">Members' names</h3>
+            <p class="lg-joins-hint" style="margin:0 0 .5rem">How this league's pages and its games show a member who has a known-as name (set on the Members tab): the guest lists, Manage Game, the Table Manager, the timer, results and standings. Everyone who looks sees the same. Members without one always show by their name on the site.</p>
+            <div role="radiogroup" aria-label="Members' names" class="lg-known-modes">
+            <?php foreach ([0 => ['Their name on the site first', 'mike42 <span class="pk-known">(Big Mike)</span>'],
+                            1 => ['The known-as name first', 'Big Mike <span class="pk-known">(mike42)</span>'],
+                            2 => ['The known-as name only', 'Big Mike']] as $_km => [$_kl, $_kx]): ?>
+                <label class="lg-joins">
+                    <input type="radio" name="knownMode" value="<?= $_km ?>" data-act-change="saveKnownFirst"<?= $knownFirst === $_km ? ' checked' : '' ?>>
+                    <span><?= $_kl ?> <span class="lg-joins-hint" style="display:inline">&middot; <?= $_kx ?></span></span>
+                </label>
+            <?php endforeach; ?>
+            </div>
+            <div id="knownFirstSaved" role="status" class="lg-joins-saved"></div>
         </div>
         <div class="lg-card" style="display:block">
             <h3 style="margin:0 0 .5rem">When someone joins</h3>
@@ -2652,6 +2671,18 @@ function setGameNotices(memberId, box) {
         if (el) { el.style.display = 'block'; setTimeout(function () { el.style.display = 'none'; }, 1500); }
         if (typeof pkAnnounce === 'function') pkAnnounce(j.on ? 'Game notices on' : 'Game notices off');
     }).catch(function() { box.checked = !box.checked; pkAlert('Network error.'); });
+}
+var _knownModeSaved = <?= $knownFirst ?>;
+function saveKnownFirst() {
+    var pick = document.querySelector('input[name="knownMode"]:checked'), out = document.getElementById('knownFirstSaved');
+    if (!pick) return;
+    var back = function () { var r = document.querySelector('input[name="knownMode"][value="' + _knownModeSaved + '"]'); if (r) r.checked = true; };
+    post({ action: 'set_known_as_first', league_id: LEAGUE_ID, mode: pick.value }).then(function(j) {
+        if (!j.ok) { back(); pkAlert(escapeHtml(j.error || 'Failed')); return; }
+        _knownModeSaved = j.mode;
+        out.textContent = ['\u2713 Saved: names on the site come first.', '\u2713 Saved: known-as names come first.', '\u2713 Saved: known-as names only.'][j.mode] || '\u2713 Saved';
+        if (typeof pkAnnounce === 'function') pkAnnounce(out.textContent);
+    }).catch(function() { back(); pkAlert('Network error.'); });
 }
 function saveNotifyJoins() {
     var box = document.getElementById('notifyJoins'), out = document.getElementById('notifyJoinsSaved');

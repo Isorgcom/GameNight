@@ -406,6 +406,7 @@ if (!empty($event['league_id'])) {
 }
 ?>
 var KNOWN_AS = <?= js_json($knownByName, JSON_FORCE_OBJECT) ?>;
+var KNOWN_FIRST = <?= !empty($event['league_id']) ? league_known_first($db, (int)$event['league_id']) : 0 ?>;   // 0 screen name first, 1 known-as first, 2 known-as only
 <?php /* One-time Tournament Timer ask: any tournament game whose setup has been
          saved, while the user has never answered (users.beta_timer IS NULL).
          Not before setup: a host opening a brand-new game met this on top of

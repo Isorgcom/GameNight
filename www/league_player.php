@@ -64,6 +64,7 @@ $who_params = [str_starts_with($pk, 'g_') ? substr($pk, 2) : (int)$pk];
 $player_name = $games ? $games[0]['display_name'] : ($who_params[0] ?? 'Player');
 $player_known = $games && !empty($games[0]['known_as']) && strcasecmp((string)$games[0]['known_as'], (string)$player_name) !== 0 ? (string)$games[0]['known_as'] : '';
 if (!$games && str_starts_with($pk, 'g_')) $player_name = substr($pk, 2);
+$knownFirst = max(0, min(2, (int)($league['known_as_first'] ?? 0)));   // v1.58.0: 0 screen name first, 1 known-as first, 2 known-as only
 $is_guest = str_starts_with($pk, 'g_');
 
 // Aggregates
@@ -105,7 +106,7 @@ $site_name = get_setting('site_name', 'Game Night');
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><?= htmlspecialchars($player_name . ($player_known !== '' ? ' (' . $player_known . ')' : '')) ?> &ndash; <?= htmlspecialchars($league['name']) ?> stats &ndash; <?= htmlspecialchars($site_name) ?></title>
+    <title><?= htmlspecialchars($player_known !== '' && $knownFirst === 2 ? $player_known : ($player_known !== '' && $knownFirst ? $player_known . ' (' . $player_name . ')' : $player_name . ($player_known !== '' ? ' (' . $player_known . ')' : ''))) ?> &ndash; <?= htmlspecialchars($league['name']) ?> stats &ndash; <?= htmlspecialchars($site_name) ?></title>
     <link rel="stylesheet" href="/style.css?v=<?= htmlspecialchars(APP_VERSION . '.' . (@filemtime(__DIR__ . '/style.css') ?: 0)) ?>">
     <style>
         .lp-wrap { max-width: 760px; margin: 1.25rem auto 2rem; padding: 0 1rem; }
@@ -127,7 +128,7 @@ $site_name = get_setting('site_name', 'Game Night');
     <a href="<?= htmlspecialchars($backUrl) ?>" style="font-size:.85rem;color:var(--fg-2563eb, #2563eb);text-decoration:none">&larr; <?= htmlspecialchars($league['name']) ?> leaderboard</a>
     <div class="lp-card" style="margin-top:.6rem">
         <h1 style="font-size:1.35rem;font-weight:800;color:var(--fg-1e293b, #1e293b);margin:0">
-            <?= htmlspecialchars($player_name) ?><?= $player_known !== '' ? ' <span class="pk-known" style="font-size:.7em" title="Known as">(' . htmlspecialchars($player_known) . ')</span>' : '' ?>
+            <?= str_replace('<span class="pk-known"', '<span class="pk-known" style="font-size:.7em"', league_name_html((string)$player_name, $player_known, $knownFirst, 'Known as')) ?>
             <?php if ($is_guest): ?><span style="font-size:.7rem;color:var(--fg-64748b, #64748b);font-weight:600">guest</span><?php endif; ?>
         </h1>
         <div style="font-size:.82rem;color:var(--fg-64748b, #64748b);margin-top:.2rem">

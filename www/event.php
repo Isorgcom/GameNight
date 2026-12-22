@@ -737,8 +737,11 @@ if ($token === '' && $page_eid > 0) {
                                     WHERE i.event_id = ? AND i.occurrence_date IS NULL AND lm.known_as IS NOT NULL AND lm.known_as <> ''");
                 $rk->execute([(int)$ev['league_id'], $page_eid]);
                 foreach ($rk->fetchAll() as $r) { if (strcasecmp((string)$r['known_as'], (string)$r['n']) !== 0) $rosterKnown[$r['n']] = (string)$r['known_as']; }
+                // A pending contact is a typed-in guest under the name the league typed (v1.58.0).
+                $rosterKnown += league_pending_known($db, (int)$ev['league_id']);
             } catch (Throwable $e) {}
         }
+        $knownFirst = !empty($ev['league_id']) && $rosterKnown ? league_known_first($db, (int)$ev['league_id']) : 0;
         ?>
         <!-- Who's coming: managers get the live panel (delivery status, approvals,
              on-behalf RSVPs — ported from the old calendar popup); guests keep the
@@ -759,10 +762,10 @@ if ($token === '' && $page_eid > 0) {
                 foreach ($ra->fetchAll() as $r) $rosterAvatars[$r['n']] = $r['avatar_path'];
             } catch (Throwable $e) {}
             ?>
-            <?= ev_names_block('Going', $going, '#16a34a', $rosterAvatars, $rosterKnown)
-              . ev_names_block('Maybe', $maybe, '#d97706', $rosterAvatars, $rosterKnown)
-              . ev_names_block('Invited', $pendingR, '#64748b', $rosterAvatars, $rosterKnown)
-              . ev_names_block("Can't make it", $declined, '#94a3b8', $rosterAvatars, $rosterKnown) ?>
+            <?= ev_names_block('Going', $going, '#16a34a', $rosterAvatars, $rosterKnown, $knownFirst)
+              . ev_names_block('Maybe', $maybe, '#d97706', $rosterAvatars, $rosterKnown, $knownFirst)
+              . ev_names_block('Invited', $pendingR, '#64748b', $rosterAvatars, $rosterKnown, $knownFirst)
+              . ev_names_block("Can't make it", $declined, '#94a3b8', $rosterAvatars, $rosterKnown, $knownFirst) ?>
         </div>
         <?php elseif (count($going) > 0): ?>
         <div style="margin-top:1.25rem;padding-top:1.1rem;border-top:1px solid var(--bd-e2e8f0, #e2e8f0);font-size:.9rem;color:var(--fg-475569, #475569)">
@@ -819,7 +822,7 @@ if ($token === '' && $page_eid > 0) {
             <div class="evp-comment" id="evc-<?= (int)$c['id'] ?>" style="display:flex;gap:.5rem;align-items:flex-start">
                 <?= avatar_html($c['username'], $c['avatar_path'] ?? null, 28) ?>
                 <div style="flex:1;min-width:0">
-                    <span class="who"><?= htmlspecialchars($c['username']) ?><?= isset($rosterKnown[strtolower((string)$c['username'])]) ? ' <span class="pk-known" title="Known as in the league">(' . htmlspecialchars($rosterKnown[strtolower((string)$c['username'])]) . ')</span>' : '' ?><?= '' ?></span><span class="when"><?= htmlspecialchars($c['created_at']) ?></span>
+                    <span class="who"><?= league_name_html((string)$c['username'], $rosterKnown[strtolower((string)$c['username'])] ?? null, (int)($knownFirst ?? 0)) ?></span><span class="when"><?= htmlspecialchars($c['created_at']) ?></span>
                     <?php if ($canModC): ?>
                     <span style="float:right;display:inline-flex;gap:.3rem">
                         <button aria-label="Edit" type="button" title="Edit" data-act="editComment" data-a1="<?= (int)$c['id'] ?>" style="background:none;border:0;color:var(--fg-64748b, #64748b);cursor:pointer;font-size:.85rem;padding:0">&#9998;</button>
@@ -1205,6 +1208,13 @@ var ALLOW_MAYBE = <?= $allowMaybe ? 'true' : 'false' ?>;
 var invBase = [], invQueue = {}, sawPending = false, invSeating = null;
 var EV_KNOWN = <?= js_json($rosterKnown ?? [], JSON_FORCE_OBJECT) ?>;   // lower(roster name) -> the league's known-as name
 function knownTag(name) { var k = EV_KNOWN[String(name || '').toLowerCase()]; return k ? ' <span class="pk-known" title="Known as in the league">(' + escH(k) + ')</span>' : ''; }
+var EV_KNOWN_FIRST = <?= (int)($knownFirst ?? 0) ?>;   // 0 screen name first, 1 known-as first, 2 known-as only (v1.58.0)
+function evName(name) {
+    var k = EV_KNOWN[String(name || '').toLowerCase()];
+    if (k && EV_KNOWN_FIRST === 2) return escH(k);
+    if (k && EV_KNOWN_FIRST) return escH(k) + ' <span class="pk-known" title="Their name on the site">(' + escH(name) + ')</span>';
+    return escH(name) + knownTag(name);
+}
 // How a guest put themselves on the list (event_invites.join_source).
 function viaTag(inv) {
     if (inv.via === 'share')  return ' <span class="inv-via-tag" title="Joined through your shared invite link">via link</span>';
@@ -1347,7 +1357,7 @@ function renderInvPanel() {
     // way the declined list below reads.
     function invRow(inv) {
         ih += '<div style="font-size:.875rem;color:var(--fg-334155, #334155);display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">' + rsvpSel(inv)
-            + '<span style="flex:1;min-width:0">' + escH(inv.username) + knownTag(inv.username) + viaTag(inv)
+            + '<span style="flex:1;min-width:0">' + evName(inv.username) + viaTag(inv)
             + (inv.no_contact ? ' <span class="inv-nocontact-tag" title="No email or phone on file">no contact</span>' : '')
             + (inv.texts_stopped ? ' <span class="inv-stopped-tag" title="' + (inv.can_email
                 ? 'Replied STOP, so the site cannot text them. Their invitations and reminders go by email instead.'
@@ -1383,7 +1393,7 @@ function renderInvPanel() {
         ih += '<div style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--fg-d97706, #d97706);margin-top:.7rem;margin-bottom:.4rem">&#9203; Pending Approval (' + pending.length + ')</div>';
         pending.forEach(function(inv) {
             ih += '<div style="font-size:.875rem;color:var(--fg-334155, #334155);display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;background:var(--bg-fefce8, #fefce8);border:1px solid var(--bd-fde68a, #fde68a);border-radius:6px;padding:.35rem .5rem;margin-bottom:.3rem">'
-                + '<span style="flex:1;min-width:0">' + escH(inv.username) + knownTag(inv.username) + viaTag(inv) + '</span>'
+                + '<span style="flex:1;min-width:0">' + evName(inv.username) + viaTag(inv) + '</span>'
                 + (EV_CANCELLED ? '' : '<button type="button" class="btn-approve-inv" data-username="' + escH(inv.username) + '" style="font-size:.75rem;padding:.2rem .55rem;border-radius:5px;border:0;background:#16a34a;color:#fff;font-weight:600;cursor:pointer">Approve</button>'
                 + '<button type="button" class="btn-deny-inv" data-username="' + escH(inv.username) + '" style="font-size:.75rem;padding:.2rem .55rem;border-radius:5px;border:0;background:#dc2626;color:#fff;font-weight:600;cursor:pointer">Deny</button>') + '</div>';
         });
@@ -1395,7 +1405,7 @@ function renderInvPanel() {
         waitlisted.forEach(function(inv) {
             ih += '<div style="font-size:.82rem;color:var(--fg-475569, #475569);padding:.15rem 0;display:flex;align-items:center;gap:.5rem">'
                 + (firstYes && inv.place ? '<span class="ev-wait-place" style="min-width:1.4rem;font-weight:700;color:var(--fg-1e40af, #1e40af)">' + inv.place + '.</span>' : '')
-                + '<span style="flex:1;min-width:0">' + escH(inv.username) + knownTag(inv.username) + '</span>'
+                + '<span style="flex:1;min-width:0">' + evName(inv.username) + '</span>'
                 + (firstYes && !EV_CANCELLED ? '<button type="button" class="btn-give-seat" data-username="' + escH(inv.username) + '" title="Seat this guest now, whatever the seat count says" style="font-size:.7rem;padding:.15rem .5rem;border-radius:5px;border:1px solid var(--bd-bfdbfe, #bfdbfe);background:var(--bg-ffffff, #ffffff);color:var(--fg-1e40af, #1e40af);font-weight:600;cursor:pointer">Give seat</button>' : '')
                 + '</div>';
         });
@@ -1410,7 +1420,7 @@ function renderInvPanel() {
             ih += '<div class="ev-held-head" style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--fg-64748b, #64748b);margin-top:.7rem;margin-bottom:.4rem">Wave ' + wv + ': not invited yet (' + byWave[wv].length + ')</div>';
             ih += '<div class="ev-held" style="opacity:.75;max-height:10rem;overflow-y:auto">';
             byWave[wv].forEach(function (inv) {
-                ih += '<div style="font-size:.82rem;color:var(--fg-475569, #475569);padding:.15rem 0">' + escH(inv.username) + knownTag(inv.username)
+                ih += '<div style="font-size:.82rem;color:var(--fg-475569, #475569);padding:.15rem 0">' + evName(inv.username)
                     + (inv.no_contact ? ' <span class="inv-nocontact-tag" title="No email or phone on file">no contact</span>' : '') + '</div>';
             });
             ih += '</div>';
