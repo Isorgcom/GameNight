@@ -76,6 +76,18 @@ $cs = $db->prepare(
 $cs->execute([(int)$post['id']]);
 $comments = $cs->fetchAll();
 
+// Reactions and Mute replies (issue 199). Signed out: counts without names,
+// as the replies above show "A member".
+require_once __DIR__ . '/_post_social.php';
+$__uid = $user ? (int)$user['id'] : 0;
+$prPost = post_reactions_for($db, 'post', [(int)$post['id']], $__uid)[(int)$post['id']] ?? [];
+$prCmts = post_reactions_for($db, 'comment', array_column($comments, 'id'), $__uid);
+if (!$user) {
+    $prPost = post_reactions_nameless($prPost);
+    foreach ($prCmts as $k => $g) $prCmts[$k] = post_reactions_nameless($g);
+}
+$prReply = $can_comment ? post_reply_state($db, (int)$post['id'], $__uid) : ['involved' => false, 'muted' => false];
+
 $csrf  = $user ? csrf_token() : '';
 $redir = '/post_public.php?token=' . urlencode($token);
 ?>
@@ -152,6 +164,7 @@ $redir = '/post_public.php?token=' . urlencode($token);
         </div>
         <div class="post-title"><?= htmlspecialchars($post['title']) ?></div>
         <div class="post-body"><?= sanitize_html($post['content']) ?></div>
+        <?= post_react_bar_html('post', (int)$post['id'], $prPost, (bool)$can_comment) ?>
 
         <div class="comments-section" id="csec-<?= (int)$post['id'] ?>" style="margin-top:1.5rem;padding-top:1rem;border-top:1px solid var(--bd-e2e8f0, #e2e8f0)">
             <div style="font-size:.85rem;font-weight:600;color:var(--fg-475569, #475569);margin-bottom:.75rem">
@@ -170,9 +183,11 @@ $redir = '/post_public.php?token=' . urlencode($token);
                         <span><?= htmlspecialchars((new DateTime($c['created_at'], new DateTimeZone('UTC')))->setTimezone($local_tz)->format('M j, Y g:i A')) ?></span>
                     </div>
                     <div class="comment-body"><?= htmlspecialchars($c['body']) ?></div>
+                    <?= post_react_bar_html('comment', (int)$c['id'], $prCmts[(int)$c['id']] ?? [], (bool)$can_comment) ?>
                 </div>
             </div>
             <?php endforeach; ?>
+            <?= post_reply_mute_html((int)$post['id'], $prReply) ?>
 
             <?php if ($can_comment): ?>
             <form method="post" action="/comment.php" class="comment-form" style="margin-top:1rem">

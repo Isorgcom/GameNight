@@ -69,6 +69,17 @@ try {
     error_log('cron_drain league post drain failed: ' . $e->getMessage());
 }
 
+// Replies to posts (_post_social.php): the email or text for a reply, or
+// for the replies counted inside someone's hour once it is up.
+$post_replies = 0;
+try {
+    require_once __DIR__ . '/sms.php';
+    require_once __DIR__ . '/_post_social.php';
+    $post_replies = post_reply_sweep($db, 300);
+} catch (Throwable $e) {
+    error_log('cron_drain post reply sweep failed: ' . $e->getMessage());
+}
+
 // Pick up unsent rows that are either unscheduled or due.
 $pending = $db->prepare(
     "SELECT id, event_id, username, user_id, notify_type, occurrence_date, payload
@@ -118,4 +129,4 @@ foreach ($rows as $qrow) {
     }
 }
 
-echo "Drain: $sent sent, $failed failed" . ($dm_alerts > 0 ? ", $dm_alerts chat alert(s)" : '') . ($league_posts > 0 ? ", $league_posts league post(s)" : '') . ".\n";
+echo "Drain: $sent sent, $failed failed" . ($dm_alerts > 0 ? ", $dm_alerts chat alert(s)" : '') . ($league_posts > 0 ? ", $league_posts league post(s)" : '') . ($post_replies > 0 ? ", $post_replies post reply notice(s)" : '') . ".\n";

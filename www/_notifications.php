@@ -702,6 +702,7 @@ function _notify_category(string $type): string {
         'security_alert'                                             => 'security',
         'reward_ticket'                                              => 'rewards',
         'league_post'                                                => 'league_news',
+        'post_reply'                                                 => 'post_replies',
         default                                                      => 'other',
     };
 }
@@ -717,19 +718,24 @@ function _notify_category(string $type): string {
 function notify_user_direct(
     PDO $db, int $user_id, string $notify_type,
     string $subject, string $inbox_body, string $link,
-    ?string $smsBody = null, ?string $htmlBody = null, bool $outbound = true
+    ?string $smsBody = null, ?string $htmlBody = null, bool $outbound = true,
+    bool $inbox = true
 ): void {
-    try {
-        $db->prepare('INSERT INTO user_notifications (user_id, event_id, notify_type, subject, body, link)
-                      VALUES (?, NULL, ?, ?, ?, ?)')
-           ->execute([$user_id, $notify_type, $subject, mb_substr($inbox_body, 0, 500), $link]);
-    } catch (Throwable $e) { /* inbox is best-effort */ }
-    // Browser push rides the inbox write: opted-in devices get everything the
-    // inbox gets. Best-effort — a push failure never blocks delivery.
-    try {
-        require_once __DIR__ . '/webpush.php';
-        webpush_notify_user($db, $user_id, $subject, $inbox_body, $link);
-    } catch (Throwable $e) { /* best-effort */ }
+    // $inbox false: email or text only, for a summary of things the bell
+    // already showed one by one (replies to a post, _post_social.php).
+    if ($inbox) {
+        try {
+            $db->prepare('INSERT INTO user_notifications (user_id, event_id, notify_type, subject, body, link)
+                          VALUES (?, NULL, ?, ?, ?, ?)')
+               ->execute([$user_id, $notify_type, $subject, mb_substr($inbox_body, 0, 500), $link]);
+        } catch (Throwable $e) { /* inbox is best-effort */ }
+        // Browser push rides the inbox write: opted-in devices get everything the
+        // inbox gets. Best-effort — a push failure never blocks delivery.
+        try {
+            require_once __DIR__ . '/webpush.php';
+            webpush_notify_user($db, $user_id, $subject, $inbox_body, $link);
+        } catch (Throwable $e) { /* best-effort */ }
+    }
 
     if (!$outbound || get_setting('notifications_enabled', '0') !== '1') return;
     $stmt = $db->prepare('SELECT username, email, phone, preferred_contact, notify_prefs FROM users WHERE id = ?');

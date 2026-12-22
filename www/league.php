@@ -1627,6 +1627,11 @@ function ordinal($n) {
             $lp_comments_stmt = $db->prepare("SELECT c.*, u.username, u.avatar_path FROM comments c JOIN users u ON u.id = c.user_id WHERE c.type='post' AND c.content_id = ? ORDER BY c.created_at ASC");
             $lp_comments_stmt->execute([$lp['id']]);
             $lp_comments = $lp_comments_stmt->fetchAll();
+            // Reactions and Mute replies (issue 199, _post_social.php).
+            require_once __DIR__ . '/_post_social.php';
+            $lp_react  = post_reactions_for($db, 'post', [(int)$lp['id']], $uid, $knownById, $knownFirst)[(int)$lp['id']] ?? [];
+            $lp_creact = post_reactions_for($db, 'comment', array_column($lp_comments, 'id'), $uid, $knownById, $knownFirst);
+            $lp_reply  = post_reply_state($db, (int)$lp['id'], $uid);
         ?>
         <div class="lg-card" style="display:block" id="post-<?= (int)$lp['id'] ?>">
             <div style="display:flex;align-items:center;gap:.75rem;margin-bottom:.5rem;font-size:.78rem;color:var(--fg-64748b, #64748b);flex-wrap:wrap">
@@ -1735,6 +1740,7 @@ function ordinal($n) {
             <?php endif; ?>
             <h3 style="margin:0 0 .5rem;font-size:1.15rem"><?= htmlspecialchars($lp['title']) ?></h3>
             <div class="post-body" style="line-height:1.75;color:var(--fg-334155, #334155)"><?= sanitize_html($lp['content']) ?></div>
+            <?= post_react_bar_html('post', (int)$lp['id'], $lp_react, true) ?>
 
             <div class="comments-section" id="csec-<?= (int)$lp['id'] ?>" style="margin-top:1rem;padding-top:.75rem;border-top:1px solid var(--bd-e2e8f0, #e2e8f0)">
                 <div class="comments-heading" data-act="toggleComments" data-a1="<?= (int)$lp['id'] ?>" role="button" tabindex="0" aria-expanded="false" aria-controls="cmts-body-<?= (int)$lp['id'] ?>" style="cursor:pointer;user-select:none">
@@ -1745,7 +1751,7 @@ function ordinal($n) {
                 </div>
                 <div class="comments-body" id="cmts-body-<?= (int)$lp['id'] ?>" style="display:none;margin-top:.65rem">
                     <?php foreach ($lp_comments as $c): ?>
-                    <div class="comment" style="display:flex;gap:.6rem;margin-bottom:.6rem">
+                    <div class="comment" id="cmt-<?= (int)$c['id'] ?>" style="display:flex;gap:.6rem;margin-bottom:.6rem">
                         <?= avatar_html($c['username'], $c['avatar_path'] ?? null, 30) ?>
                         <div class="comment-content" style="flex:1;min-width:0">
                             <div style="font-size:.75rem;color:var(--fg-64748b, #64748b);margin-bottom:.15rem">
@@ -1754,9 +1760,11 @@ function ordinal($n) {
                             </div>
                             <div style="font-size:.9rem;color:var(--fg-334155, #334155)"><?= htmlspecialchars($c['body']) ?></div>
                             <?= pictures_html(attachment_list($c['attachment'] ?? null), COMMENT_UPLOAD_URL) ?>
+                            <?= post_react_bar_html('comment', (int)$c['id'], $lp_creact[(int)$c['id']] ?? [], true) ?>
                         </div>
                     </div>
                     <?php endforeach; ?>
+                    <?= post_reply_mute_html((int)$lp['id'], $lp_reply) ?>
                     <form method="post" action="/comment.php" enctype="multipart/form-data" class="comment-form cm-form" style="margin-top:.5rem">
                         <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
                         <input type="hidden" name="action" value="add">

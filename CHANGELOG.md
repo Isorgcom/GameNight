@@ -11,6 +11,14 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+### Added
+
+- **A reply on a post tells the people in the conversation, and posts and replies take emoji reactions.** A league post reached its members, but a reply to it told nobody, so the author had to keep going back to find out someone had answered. Now the post's author and everyone who has already replied are told about each new reply: in the bell and by push at once, and by their usual email or text at most once an hour for each post. Replies that come inside that hour are sent together as one "3 new replies" message when it is up. Nobody is told about their own reply, about a post they can no longer see or have hidden from their feed, or about a post they muted with the new **Mute replies** button under its replies. A new **Replies to posts** switch in Settings (on by default) stops the emails and texts; the bell keeps them. The link in the notice opens the post with its replies showing. Posts and replies, on a league's Posts tab, the home feed and a post's public link, also take emoji reactions like the ones in chats: one per person, six quick choices and a "+" for more, the names behind each one on hover, and nobody is told. A public link shows the counts without names to someone signed out. Raised on the PokerChipForum thread (closes #199). Not in the API or the connector. New `www/_post_social.php`, `www/post_social_dl.php`, `www/pk-post-react.js`; tables `post_reactions`, `comment_reactions`, `post_reply_watch`; notice type `post_reply`, Settings category `post_replies`; the hour's replies are sent by `post_reply_sweep()` from the background drain and cron.
+
+### Fixed
+
+- **The box for writing a reply under a post is full width again on a computer.** Since replies could carry pictures, the box sat in a narrow column at the left of the post. `.comment-form > .cm-compose` in `www/style.css` now fills the row.
+
 ## [v1.58.0] - 2026-12-22
 
 ### Added

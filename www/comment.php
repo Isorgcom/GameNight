@@ -99,8 +99,15 @@ if ($action === 'add') {
         foreach ($names as $n) db_log_activity($user['id'], 'uploaded image: comments/' . $n);
         db_log_activity($user['id'], "commented on $type id $content_id");
 
+        // A reply on a post tells its author and the others who replied
+        // (issue 199): bell now, email or text from the background drain.
+        if ($type === 'post') {
+            require_once __DIR__ . '/_post_social.php';
+            post_reply_tell($db, $content_id, $new_id, (int)$user['id']);
+        }
+
         // Notify the event circle (owner, managers, yes/maybe attendees) that a
-        // comment was posted. Post comments stay silent — events only. Storm
+        // comment was posted. Storm
         // control: the hourly cap above bounds the sender; queue_event_notification
         // applies its per-recipient daily cap on top.
         if ($type === 'event' && get_setting('notifications_enabled', '0') === '1') {
