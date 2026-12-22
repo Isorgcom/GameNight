@@ -63,12 +63,12 @@ if (!defined('APP_SECRET')) {
 /**
  * The name a league shows for a member: the "known as" name an owner or
  * manager gave them (league_members.known_as) when there is one, else the
- * account's screen name. A typed name that only differs from the screen
- * name in case is not a known-as name.
+ * account's screen name. A known-as name that only differs from the screen
+ * name in capitals is that name as the member spells it (v1.59.2).
  */
 function league_display_name(?string $known_as, string $username): string {
     $k = trim((string)$known_as);
-    return ($k !== '' && strcasecmp($k, $username) !== 0) ? $k : $username;
+    return $k !== '' ? $k : $username;
 }
 
 /**
@@ -84,7 +84,7 @@ function league_pending_known(PDO $db, int $league_id): array {
     $q = $db->prepare("SELECT LOWER(TRIM(contact_name)) AS n, TRIM(known_as) AS k FROM league_members
                         WHERE league_id = ? AND user_id IS NULL AND known_as IS NOT NULL AND TRIM(known_as) <> '' AND TRIM(COALESCE(contact_name, '')) <> ''");
     $q->execute([$league_id]);
-    foreach ($q->fetchAll() as $r) { if (strcasecmp((string)$r['k'], (string)$r['n']) !== 0 && !isset($out[$r['n']])) $out[$r['n']] = (string)$r['k']; }
+    foreach ($q->fetchAll() as $r) { if ((string)$r['k'] !== (string)$r['n'] && !isset($out[$r['n']])) $out[$r['n']] = (string)$r['k']; }
     return $out;
 }
 
@@ -100,11 +100,13 @@ function league_known_first(PDO $db, ?int $league_id): int {
  * A member's name as markup by the league's $mode (league_known_first()):
  * 0 the screen name with the league's name for them after it in a small tag,
  * 1 the other way round, 2 the known-as name alone (the screen name on hover).
- * A known-as name that only differs in case is no name.
+ * A known-as name that only differs in capitals takes the screen name's
+ * place in every mode, with no tag (v1.59.2: "Jim (jim)" says nothing).
  */
 function league_name_html(string $username, ?string $known_as, int $mode, string $tag_title = 'Known as in the league'): string {
     $k = trim((string)$known_as);
-    if ($k === '' || strcasecmp($k, $username) === 0) return htmlspecialchars($username, ENT_QUOTES | ENT_SUBSTITUTE);
+    if ($k === '' || $k === $username) return htmlspecialchars($username, ENT_QUOTES | ENT_SUBSTITUTE);
+    if (strcasecmp($k, $username) === 0) return htmlspecialchars($k, ENT_QUOTES | ENT_SUBSTITUTE);
     if ($mode === 2) return '<span title="' . htmlspecialchars($username, ENT_QUOTES | ENT_SUBSTITUTE) . '">' . htmlspecialchars($k, ENT_QUOTES | ENT_SUBSTITUTE) . '</span>';
     [$main, $other, $title] = $mode === 1 ? [$k, $username, 'Their name on the site'] : [$username, $k, $tag_title];
     return htmlspecialchars($main, ENT_QUOTES | ENT_SUBSTITUTE)

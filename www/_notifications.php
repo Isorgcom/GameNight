@@ -244,6 +244,31 @@ function queue_wave_notice(PDO $db, int $event_id, array $payload): void {
  * $extra['place'] is their number in line) or 'seat' (a waiting guest who got
  * a seat that opened). $extra is merged into the payload.
  */
+/**
+ * The name an event's league shows for $username (an account's screen name,
+ * or a typed-in guest's name matched to a pending contact), by the league's
+ * known_as_first. Display only: a name confers nothing.
+ */
+function rsvp_responder_league_name(PDO $db, int $event_id, string $username): string {
+    try {
+        $q = $db->prepare('SELECT e.league_id, lg.known_as_first FROM events e JOIN leagues lg ON lg.id = e.league_id WHERE e.id = ?');
+        $q->execute([$event_id]);
+        $ev = db_one($q);
+        if (!$ev) return $username;
+        $k = $db->prepare("SELECT TRIM(lm.known_as) FROM league_members lm JOIN users u ON u.id = lm.user_id
+                            WHERE lm.league_id = ? AND LOWER(u.username) = LOWER(?) AND TRIM(COALESCE(lm.known_as, '')) <> ''");
+        $k->execute([(int)$ev['league_id'], $username]);
+        $known = (string)db_val($k);
+        if ($known === '') $known = (string)(league_pending_known($db, (int)$ev['league_id'])[strtolower(trim($username))] ?? '');
+        if ($known === '' || $known === $username) return $username;
+        if (strcasecmp($known, $username) === 0) return $known;
+        $mode = (int)$ev['known_as_first'];
+        return $mode === 2 ? $known : ($mode === 1 ? $known . ' (' . $username . ')' : $username);
+    } catch (Throwable $e) {
+        return $username;
+    }
+}
+
 function queue_rsvp_reply_notifications(
     PDO $db,
     int $event_id,
@@ -257,6 +282,13 @@ function queue_rsvp_reply_notifications(
     if ($event_id <= 0 || $rsvp === '') return;
 
     $recips = event_host_recipients($db, $event_id);
+
+    // On a league game the host is told the name the league shows (v1.59.2):
+    // the known-as name when the league leads with it, "Known (screen)" in
+    // mode 1, and always when it only differs from the screen name in capitals.
+    if ($responder_display === $responder_username) {
+        $responder_display = rsvp_responder_league_name($db, $event_id, $responder_username);
+    }
 
     // Never notify the responder about their own reply.
     foreach ($recips as $k => $r) {

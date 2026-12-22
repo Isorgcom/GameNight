@@ -60,7 +60,7 @@ function eh_load(PDO $db, int $eid): array {
                          JOIN league_members lm ON lm.user_id = i.user_id AND lm.league_id = ?
                          WHERE i.event_id = ? AND i.occurrence_date IS NULL AND lm.known_as IS NOT NULL AND lm.known_as <> ''",
                         [(int)$d['event']['league_id'], $eid]) as $r) {
-                if (strcasecmp((string)$r['known_as'], (string)$r['n']) !== 0) $d['known'][$r['n']] = (string)$r['known_as'];
+                if ((string)$r['known_as'] !== (string)$r['n']) $d['known'][$r['n']] = (string)$r['known_as'];
             }
         } catch (Throwable $e) {}
     }
@@ -811,8 +811,9 @@ function eh_entry_html(array $e): string {
 /** A By-guest thread. */
 function eh_thread_html(array $t): string {
     $h = '<div class="eh-thread' . ($t['on_list'] ? '' : ' eh-gone') . '" data-failed="' . ($t['failed'] ? '1' : '0') . '"' . ($t['host_only'] ? ' data-host="1"' : '') . '>';
-    $h .= '<div class="eh-thread-head"><span class="eh-thread-name">' . eh_h($t['name'])
-        . ($t['known'] !== '' ? ' <span class="pk-known">(' . eh_h($t['known']) . ')</span>' : '') . '</span>';
+    $caseOnly = $t['known'] !== '' && strcasecmp($t['known'], $t['name']) === 0;   // only the capitals differ (v1.59.2)
+    $h .= '<div class="eh-thread-head"><span class="eh-thread-name">' . eh_h($caseOnly ? $t['known'] : $t['name'])
+        . ($t['known'] !== '' && !$caseOnly ? ' <span class="pk-known">(' . eh_h($t['known']) . ')</span>' : '') . '</span>';
     if ($t['role'] === 'manager') $h .= '<span class="eh-tag">co-host</span>';
     elseif ($t['is_host'] && !$t['on_list']) $h .= '<span class="eh-tag">host</span>';
     if (!$t['on_list'] && !$t['is_host']) $h .= '<span class="eh-tag">no longer on the list</span>';

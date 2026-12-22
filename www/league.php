@@ -269,7 +269,7 @@ function lg_ago(?string $utc): string {
 // The league's known-as names by account id (v1.13.0): post and comment
 // authors are shown as "screen name (known as)" like everywhere else here.
 $knownById = [];
-foreach ($members as $_m) { if (!empty($_m['user_id']) && !empty($_m['known_as']) && strcasecmp((string)$_m['known_as'], (string)($_m['user_username'] ?? '')) !== 0) $knownById[(int)$_m['user_id']] = (string)$_m['known_as']; }
+foreach ($members as $_m) { if (!empty($_m['user_id']) && !empty($_m['known_as']) && (string)$_m['known_as'] !== (string)($_m['user_username'] ?? '')) $knownById[(int)$_m['user_id']] = (string)$_m['known_as']; }
 $knownTag = function ($uid) use ($knownById): string { $k = $knownById[(int)$uid] ?? ''; return $k !== '' ? ' <span class="pk-known" title="Known as">(' . htmlspecialchars($k) . ')</span>' : ''; };
 // The league's switch (v1.58.0): lead with the known-as name, screen name in the tag.
 $knownFirst = max(0, min(2, (int)($league['known_as_first'] ?? 0)));   // 0 screen name first, 1 known-as first, 2 known-as only
@@ -899,8 +899,8 @@ function ordinal($n) {
             <thead>
                 <tr>
                     <th class="mg-status-col">Status</th>
-                    <th class="mg-name-col">Name</th>
-                    <th class="mg-known-col" title="The name this league knows the member by, beside their screen name">Known as</th>
+                    <th class="mg-known-col" title="The name this league knows the member by (their known-as name)">Name</th>
+                    <th class="mg-name-col" title="Their screen name on the site, or the name you typed for someone who has not joined">Username</th>
                     <?php if ($lgGroups): ?><th class="mg-groups-col" title="Groups this member is in. Only the owner and managers see them.">Groups</th><?php endif; ?>
                     <?php if ($canManageMembers): ?><th class="mg-contact-col">Email / Phone</th><?php endif; ?>
                     <th class="mg-role-col">Role</th>
@@ -941,6 +941,13 @@ function ordinal($n) {
                             <span class="lg-role lg-role-member" style="background:var(--bg-dcfce7, #dcfce7);color:var(--fg-166534, #166534)">Member</span>
                         <?php endif; ?>
                     </td>
+                    <td class="mg-known-col">
+                        <?php if ($editKnown): ?>
+                            <input type="text" class="mg-cell-input" data-field="known_as" value="<?= htmlspecialchars($knownAs, ENT_QUOTES | ENT_SUBSTITUTE) ?>" placeholder="Known as" maxlength="60" aria-label="Known as, <?= htmlspecialchars($dispName, ENT_QUOTES | ENT_SUBSTITUTE) ?>">
+                        <?php else: ?>
+                            <div class="mg-cell-ro"><?= htmlspecialchars($knownAs) ?></div>
+                        <?php endif; ?>
+                    </td>
                     <td class="mg-name-col">
                         <?php if ($editPending): ?>
                             <input type="text" class="mg-cell-input" data-field="contact_name" value="<?= htmlspecialchars($dispName) ?>" placeholder="Name">
@@ -949,15 +956,8 @@ function ordinal($n) {
                                 <button type="button" class="mg-alike-btn" data-act="mergeMember" data-a1="<?= $memId ?>" data-a2="<?= (int)$_al['member_id'] ?>" data-a3="<?= htmlspecialchars($_alName, ENT_QUOTES | ENT_SUBSTITUTE) ?>" data-a4="<?= htmlspecialchars($dispName, ENT_QUOTES | ENT_SUBSTITUTE) ?>">Merge</button></div>
                             <?php endif; ?>
                         <?php else: ?>
-                            <div class="mg-cell-ro"><?= $isPending || $knownFirst === 2 ? htmlspecialchars($dispName) : league_name_html((string)$dispName, $knownAs, $knownFirst, 'Known as') ?></div>
+                            <div class="mg-cell-ro"><?= htmlspecialchars($dispName) ?></div>
                             <?php if ($canManageMembers && !$isPending && !empty($m['referrer'])): ?><div class="mg-ref">Invited by <?= htmlspecialchars($m['referrer']) ?></div><?php endif; ?>
-                        <?php endif; ?>
-                    </td>
-                    <td class="mg-known-col">
-                        <?php if ($editKnown): ?>
-                            <input type="text" class="mg-cell-input" data-field="known_as" value="<?= htmlspecialchars($knownAs, ENT_QUOTES | ENT_SUBSTITUTE) ?>" placeholder="Known as" maxlength="60" aria-label="Known as, <?= htmlspecialchars($dispName, ENT_QUOTES | ENT_SUBSTITUTE) ?>">
-                        <?php else: ?>
-                            <div class="mg-cell-ro"><?= htmlspecialchars($knownAs) ?></div>
                         <?php endif; ?>
                     </td>
                     <?php if ($lgGroups): ?><td class="mg-groups-col"><div class="mg-cell-ro"><?php foreach ($lgChips[$memId] ?? [] as $_gn): ?><span class="lg-chip"><?= htmlspecialchars($_gn) ?></span><?php endforeach; ?></div></td><?php endif; ?>
@@ -1352,7 +1352,7 @@ function ordinal($n) {
             ?>
                 <tr class="<?= $isMe ? 'is-me' : '' ?>"<?= $qualified ? '' : ' style="opacity:.55"' ?>>
                     <td class="lb-rank<?= $rankCls ?>"><?= $qualified ? $shownRank : '<span title="Needs ' . $LB_MIN_GAMES . ' games to rank">–</span>' ?></td>
-                    <td class="lb-name"><a href="<?= htmlspecialchars($histUrl) ?>" style="color:inherit;text-decoration:none;border-bottom:1px dotted var(--bd-cbd5e1, #cbd5e1)"><?php $_lk = !empty($row['known_as']) && strcasecmp((string)$row['known_as'], (string)$row['display_name']) !== 0 ? (string)$row['known_as'] : ''; ?><?= htmlspecialchars($_lk !== '' && $knownFirst ? $_lk : $row['display_name']) ?></a><?= $_lk !== '' && $knownFirst !== 2 ? ' <span class="pk-known" title="' . ($knownFirst ? 'Their name on the site' : 'Known as') . '">(' . htmlspecialchars($knownFirst ? $row['display_name'] : $_lk) . ')</span>' : '' ?><?= $isGuest ? ' <span style="font-size:.68rem;color:var(--fg-64748b, #64748b);font-weight:600" title="Guest / walk-in (no account)">guest</span>' : '' ?></td>
+                    <td class="lb-name"><a href="<?= htmlspecialchars($histUrl) ?>" style="color:inherit;text-decoration:none;border-bottom:1px dotted var(--bd-cbd5e1, #cbd5e1)"><?php $_lk = !empty($row['known_as']) && strcasecmp((string)$row['known_as'], (string)$row['display_name']) !== 0 ? (string)$row['known_as'] : ''; $_ln = !empty($row['known_as']) && $_lk === '' ? trim((string)$row['known_as']) : (string)$row['display_name']; ?><?= htmlspecialchars($_lk !== '' && $knownFirst ? $_lk : $_ln) ?></a><?= $_lk !== '' && $knownFirst !== 2 ? ' <span class="pk-known" title="' . ($knownFirst ? 'Their name on the site' : 'Known as') . '">(' . htmlspecialchars($knownFirst ? $row['display_name'] : $_lk) . ')</span>' : '' ?><?= $isGuest ? ' <span style="font-size:.68rem;color:var(--fg-64748b, #64748b);font-weight:600" title="Guest / walk-in (no account)">guest</span>' : '' ?></td>
                     <td><?= $games ?><?= $tGames > 0 && $games > $tGames ? '<span class="lb-hide-mobile" style="color:var(--fg-64748b, #64748b);font-size:.75rem"> (' . $tGames . 'T)</span>' : '' ?></td>
                     <td class="stat-gold"><?= $tGames > 0 ? $wins : '—' ?></td>
                     <td><?= $winPct !== null ? $winPct . '%' : '—' ?></td>

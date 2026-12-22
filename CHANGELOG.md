@@ -11,6 +11,19 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.59.2] - 2026-12-22
+
+### Changed
+
+- **The event editor's Visibility setting is now "Who can join".** Its choices read "Invited players only" and "All league members" (and "Anyone (public)" for site admins), in place of "Invitees only" and "League members only". A host had chosen League members only and found members joining before their invitations went out: the setting decides who can join, not only who can see the game, and the old name did not say so. The Host Guide's step on adding an event says the same, and that Invited players only is the one to use with waves. Nothing about what each choice does has changed. Suggested by TheYeti on the PokerChipForum thread (post 3003101).
+- **A league's Members tab leads with the name the league knows each member by.** The known-as column comes first and is now called "Name"; the old Name column is "Username" and shows the screen name alone, without the known-as tag it used to repeat. Asked for on the PokerChipForum thread (post 3002960). Issue 202.
+- **A host is told about an RSVP by the name their league uses.** On a league game, the "replied YES" notice (bell, email and text) names the guest the way the league shows them: the known-as name when the league leads with it, "Known (username)" when it shows both with the known-as name first, and the username otherwise. The name is worked out once, in `queue_rsvp_reply_notifications()` (`www/_notifications.php`, new `rsvp_responder_league_name()`), so every way of answering gets it. Issue 202.
+
+### Fixed
+
+- **A known-as name that only changes the capitals is used.** A member whose username is "jim" and whose league knows them as "Jim" was still shown as "jim" on the invite list, the game roster and everywhere else, because every check treated a name that matched apart from case as no known-as name at all. Such a name now takes the username's place in every display mode, with no "(Jim)" tag beside it: in `league_name_html()` and `league_display_name()` (`www/db.php`), the event page, the editor, the check-in console, the Table Manager, the clock on the TV, standings, the player page, the group editor, the event history and the API's `known_as` fields. Issue 202.
+- **Someone who signs up through their league invite link with a new phone number is no longer listed twice.** The invite link used to be dropped on the way to sign-up, and a signed-in account whose proven email or phone did not match the contact was refused with "Account mismatch". The link now comes back after sign-up, and opening it takes the place the host made, whatever the account's details are: the link was sent to the person the host typed, and it works once. When they had already joined the league another way, the two rows are folded into one (`league_link_pending()`). An invitation addressed to an existing account is still that account's alone (`www/league_invite.php`). Issue 202.
+
 ## [v1.59.1] - 2026-12-22
 
 ### Added

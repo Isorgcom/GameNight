@@ -78,7 +78,8 @@ function gdScrollBehavior() {
 function gdNameParts(p) {
     var n = p && p.display_name ? String(p.display_name) : '';
     var k = p && p.known_as ? String(p.known_as).trim() : '';
-    if (!k || k.toLowerCase() === n.toLowerCase()) return { main: n, tag: '' };
+    if (!k || k === n) return { main: n, tag: '' };
+    if (k.toLowerCase() === n.toLowerCase()) return { main: k, tag: '' };   // only the capitals differ (v1.59.2)
     var mode = parseInt(p.known_first, 10) || 0;   // 0 screen name first, 1 known-as first, 2 known-as only
     return mode === 2 ? { main: k, tag: '' } : (mode === 1 ? { main: k, tag: n } : { main: n, tag: k });
 }

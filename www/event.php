@@ -736,7 +736,7 @@ if ($token === '' && $page_eid > 0) {
                                     JOIN league_members lm ON lm.user_id = i.user_id AND lm.league_id = ?
                                     WHERE i.event_id = ? AND i.occurrence_date IS NULL AND lm.known_as IS NOT NULL AND lm.known_as <> ''");
                 $rk->execute([(int)$ev['league_id'], $page_eid]);
-                foreach ($rk->fetchAll() as $r) { if (strcasecmp((string)$r['known_as'], (string)$r['n']) !== 0) $rosterKnown[$r['n']] = (string)$r['known_as']; }
+                foreach ($rk->fetchAll() as $r) { if ((string)$r['known_as'] !== (string)$r['n']) $rosterKnown[$r['n']] = (string)$r['known_as']; }
                 // A pending contact is a typed-in guest under the name the league typed (v1.58.0).
                 $rosterKnown += league_pending_known($db, (int)$ev['league_id']);
             } catch (Throwable $e) {}
@@ -1207,10 +1207,11 @@ var NOTIFS_ON   = <?= ($notifsEnabled && !$evCancelled) ? 'true' : 'false' ?>;
 var ALLOW_MAYBE = <?= $allowMaybe ? 'true' : 'false' ?>;
 var invBase = [], invQueue = {}, sawPending = false, invSeating = null;
 var EV_KNOWN = <?= js_json($rosterKnown ?? [], JSON_FORCE_OBJECT) ?>;   // lower(roster name) -> the league's known-as name
-function knownTag(name) { var k = EV_KNOWN[String(name || '').toLowerCase()]; return k ? ' <span class="pk-known" title="Known as in the league">(' + escH(k) + ')</span>' : ''; }
+function knownTag(name) { var k = EV_KNOWN[String(name || '').toLowerCase()]; return k && k.toLowerCase() !== String(name || '').toLowerCase() ? ' <span class="pk-known" title="Known as in the league">(' + escH(k) + ')</span>' : ''; }
 var EV_KNOWN_FIRST = <?= (int)($knownFirst ?? 0) ?>;   // 0 screen name first, 1 known-as first, 2 known-as only (v1.58.0)
 function evName(name) {
     var k = EV_KNOWN[String(name || '').toLowerCase()];
+    if (k && k.toLowerCase() === String(name || '').toLowerCase()) return escH(k);   // only the capitals differ (v1.59.2)
     if (k && EV_KNOWN_FIRST === 2) return escH(k);
     if (k && EV_KNOWN_FIRST) return escH(k) + ' <span class="pk-known" title="Their name on the site">(' + escH(name) + ')</span>';
     return escH(name) + knownTag(name);

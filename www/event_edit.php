@@ -846,11 +846,11 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                         <?php endforeach; ?>
                     </select>
                 </label>
-                <label class="ef-vis">Visibility
+                <label class="ef-vis">Who can join
                     <select name="visibility" id="eVisibility">
-                        <option value="invitees_only">Invitees only</option>
-                        <option value="league" id="eVisLeagueOpt" disabled>League members only</option>
-                        <?php if ($isAdmin): ?><option value="public">Public</option><?php endif; ?>
+                        <option value="invitees_only">Invited players only</option>
+                        <option value="league" id="eVisLeagueOpt" disabled>All league members</option>
+                        <?php if ($isAdmin): ?><option value="public">Anyone (public)</option><?php endif; ?>
                     </select>
                 </label>
                 <label class="edit-title-label"><span>Title <span class="req" aria-hidden="true" title="Required">*</span></span>
@@ -1194,7 +1194,7 @@ if (!empty($event['league_id'])) {
     try {
         $kq = $db->prepare("SELECT LOWER(u.username) AS n, lm.known_as FROM league_members lm JOIN users u ON u.id = lm.user_id WHERE lm.league_id = ? AND lm.known_as IS NOT NULL AND lm.known_as <> ''");
         $kq->execute([(int)$event['league_id']]);
-        foreach ($kq->fetchAll() as $r) { if (strcasecmp((string)$r['known_as'], (string)$r['n']) !== 0) $knownByName[$r['n']] = (string)$r['known_as']; }
+        foreach ($kq->fetchAll() as $r) { if ((string)$r['known_as'] !== (string)$r['n']) $knownByName[$r['n']] = (string)$r['known_as']; }
         $knownByName += league_pending_known($db, (int)$event['league_id']);   // pending contacts, by the typed name (v1.58.0)
     } catch (Throwable $e) {}
 }
@@ -1297,7 +1297,8 @@ function buildAllUsersList() {
         li.dataset.groups   = (u.groups && u.groups.length) ? ',' + u.groups.join(',') + ',' : '';
         li.setAttribute('role', 'option'); li.setAttribute('aria-selected', 'false'); li.tabIndex = -1;
         const hasKnown = u.known_as && String(u.known_as).toLowerCase() !== String(display).toLowerCase();
-        li.textContent = hasKnown && PICK_KNOWN_FIRST ? u.known_as : display;
+        const caseOnly = u.known_as && !hasKnown && String(u.known_as) !== String(display);   // only the capitals differ (v1.59.2)
+        li.textContent = (hasKnown && PICK_KNOWN_FIRST) || caseOnly ? u.known_as : display;
         if (hasKnown && PICK_KNOWN_FIRST === 2) li.title = display;
         if (hasKnown && PICK_KNOWN_FIRST !== 2) {
             const kn = document.createElement('span'); kn.className = 'pk-known';
@@ -1359,8 +1360,10 @@ var PICK_GROUPS = [], _pickSeq = 0;
 // Only the text and the tag are replaced; anything else in the span stays.
 function invNameFill(span, username) {
     Array.from(span.childNodes).forEach(function (n) { if (n.nodeType === 3 || (n.classList && n.classList.contains('pk-known'))) n.remove(); });
-    const k = (KNOWN_AS && typeof KNOWN_AS === 'object') ? KNOWN_AS[String(username).toLowerCase()] : '';
-    const first = document.createTextNode(k && KNOWN_FIRST ? k : username);
+    let k = (KNOWN_AS && typeof KNOWN_AS === 'object') ? KNOWN_AS[String(username).toLowerCase()] : '';
+    const caseOnly = !!k && String(k).toLowerCase() === String(username).toLowerCase();   // only the capitals differ (v1.59.2)
+    const first = document.createTextNode(caseOnly || (k && KNOWN_FIRST) ? k : username);
+    if (caseOnly) k = '';
     span.insertBefore(first, span.firstChild);
     span.title = k && KNOWN_FIRST === 2 ? username : '';
     if (k && KNOWN_FIRST !== 2) {
@@ -3138,7 +3141,7 @@ function leagueChangeAsked() {
     var msg = next !== '0'
         ? 'Moving this event to <strong>' + esc(nameOf(next)) + '</strong> does more than change who you can pick from:'
           + '<ul style="margin:.5rem 0 .6rem 1.1rem;padding:0">'
-          + '<li>its members can see the event when Visibility is League members only</li>'
+          + '<li>its members can see and join the event when Who can join is All league members</li>'
           + '<li>its owner and managers can run the game</li>'
           + '<li>guests who are not members are invited to join the league</li>'
           + '<li>the game counts in its standings</li></ul>'

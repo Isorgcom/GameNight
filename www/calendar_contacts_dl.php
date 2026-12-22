@@ -104,7 +104,7 @@ $finish = function (array $users) use ($db, $actor, $league_id, $membersOnly, $m
     if ($memberOf > 0) {
         $kq = $db->prepare("SELECT LOWER(u.username) AS n, lm.known_as FROM league_members lm JOIN users u ON u.id = lm.user_id WHERE lm.league_id = ? AND lm.known_as IS NOT NULL AND lm.known_as <> ''");
         $kq->execute([$memberOf]);
-        foreach ($kq->fetchAll() as $r) { if (strcasecmp((string)$r['known_as'], (string)$r['n']) !== 0) $eventKnown[$r['n']] = (string)$r['known_as']; }
+        foreach ($kq->fetchAll() as $r) { if ((string)$r['known_as'] !== (string)$r['n']) $eventKnown[$r['n']] = (string)$r['known_as']; }
         // Pending contacts, by the name the league typed: for those who see them in the picker.
         if (!empty($actor['is_admin']) || in_array(league_role($memberOf, (int)$actor['id']), ['owner', 'manager'], true)) $eventKnown += league_pending_known($db, $memberOf);
     }

@@ -5011,7 +5011,9 @@ function focusNextCashInput(el) {
 function nameParts(p) {
     var n = p && p.display_name ? String(p.display_name) : '';
     var k = p && p.known_as ? String(p.known_as).trim() : '';
-    if (!k || k.toLowerCase() === n.toLowerCase()) return { main: n, tag: '', title: '', hover: '' };
+    if (!k || k === n) return { main: n, tag: '', title: '', hover: '' };
+    // Only the capitals differ: their name as they spell it, no tag (v1.59.2).
+    if (k.toLowerCase() === n.toLowerCase()) return { main: k, tag: '', title: '', hover: '' };
     var mode = parseInt(p.known_first, 10) || 0;
     if (mode === 2) return { main: k, tag: '', title: '', hover: n };
     return mode === 1 ? { main: k, tag: n, title: 'Their name on the site', hover: '' } : { main: n, tag: k, title: 'Known as in the league', hover: '' };
@@ -5024,10 +5026,11 @@ function nameK(p) {
 function nameT(p) { var x = nameParts(p); return x.main + (x.tag ? ' (' + x.tag + ')' : ''); }
 function nameMain(p) { return nameParts(p).main; }
 // The same tag for a bare name (the walk-in suggestions), from the page's KNOWN_AS map.
-function knownTagByName(name) { var k = (typeof KNOWN_AS === 'object' && KNOWN_AS) ? KNOWN_AS[String(name || '').toLowerCase()] : ''; return k ? ' <span class="pk-known" title="Known as in the league">(' + escHtml(k) + ')</span>' : ''; }
+function knownTagByName(name) { var k = (typeof KNOWN_AS === 'object' && KNOWN_AS) ? KNOWN_AS[String(name || '').toLowerCase()] : ''; return k && k.toLowerCase() !== String(name || '').toLowerCase() ? ' <span class="pk-known" title="Known as in the league">(' + escHtml(k) + ')</span>' : ''; }
 function walkinLabel(u) {
     var k = (typeof KNOWN_AS === 'object' && KNOWN_AS) ? KNOWN_AS[String(u || '').toLowerCase()] : '';
     var mode = typeof KNOWN_FIRST !== 'undefined' ? (parseInt(KNOWN_FIRST, 10) || 0) : 0;
+    if (k && k.toLowerCase() === String(u || '').toLowerCase()) return escHtml(k);   // only the capitals differ
     if (k && mode === 2) return escHtml(k);
     if (k && mode === 1) return escHtml(k) + ' <span class="pk-known" title="Their name on the site">(' + escHtml(u) + ')</span>';
     return escHtml(u) + knownTagByName(u);

@@ -332,7 +332,8 @@ if ($action === 'get_state') {
     $tvFrom = "FROM poker_players pp LEFT JOIN users u ON u.id = pp.user_id
                             LEFT JOIN poker_sessions ps ON ps.id = pp.session_id LEFT JOIN events e ON e.id = ps.event_id LEFT JOIN leagues lg ON lg.id = e.league_id
                             LEFT JOIN league_members lm ON lm.league_id = e.league_id AND lm.user_id = pp.user_id AND pp.user_id IS NOT NULL";
-    $tvName = "CASE WHEN lg.known_as_first >= 1 AND " . $tvKnown . " IS NOT NULL THEN " . $tvKnown . " ELSE pp.display_name END AS display_name";
+    // A known-as name that only differs in capitals is shown in every mode (v1.59.2).
+    $tvName = "CASE WHEN " . $tvKnown . " IS NOT NULL AND (lg.known_as_first >= 1 OR LOWER(" . $tvKnown . ") = LOWER(pp.display_name)) THEN " . $tvKnown . " ELSE pp.display_name END AS display_name";
     if ($session_id > 0 && $game_type === 'tournament') {
         // The exact "still in" predicate calc_pool uses. Walk-ins have
         // user_id NULL, so the join leaves their avatar null and the display
