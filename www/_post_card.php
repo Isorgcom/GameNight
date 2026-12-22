@@ -20,6 +20,12 @@ $__p_is_global = ($__p_league_id === 0);
 $__p_can_edit  = $user && user_can_edit_post($db, $post, (int)$user['id'], $isAdmin);
 $__p_showHidden = !empty($showHidden);
 $redir = '/' . ($monthFilter ? '?month=' . urlencode($monthFilter) : '') . '#post-' . (int)$post['id'];
+// Reactions and Mute replies (issue 199, _post_social.php).
+require_once __DIR__ . '/_post_social.php';
+$__p_uid   = $user ? (int)$user['id'] : 0;
+$__p_react = post_reactions_for($db, 'post', [(int)$post['id']], $__p_uid)[(int)$post['id']] ?? [];
+$__c_react = post_reactions_for($db, 'comment', array_column($comments, 'id'), $__p_uid);
+$__p_reply = $user ? post_reply_state($db, (int)$post['id'], $__p_uid) : ['involved' => false, 'muted' => false];
 ?>
 <div class="post-card<?= $post['pinned'] ? ' pinned' : '' ?>" id="post-<?= (int)$post['id'] ?>">
     <div class="post-meta">
@@ -61,6 +67,7 @@ $redir = '/' . ($monthFilter ? '?month=' . urlencode($monthFilter) : '') . '#pos
     </div>
     <div class="post-title"><?= htmlspecialchars($post['title']) ?></div>
     <div class="post-body"><?= sanitize_html($post['content']) ?></div>
+    <?= post_react_bar_html('post', (int)$post['id'], $__p_react, (bool)$user) ?>
 
     <!-- Comments -->
     <div class="comments-section" id="csec-<?= (int)$post['id'] ?>">
@@ -121,6 +128,7 @@ $redir = '/' . ($monthFilter ? '?month=' . urlencode($monthFilter) : '') . '#pos
                     </div>
                     <div class="comment-body" id="cbody-<?= (int)$c['id'] ?>"><?= htmlspecialchars($c['body']) ?></div>
                     <?= pictures_html(attachment_list($c['attachment'] ?? null), COMMENT_UPLOAD_URL) ?>
+                    <?= post_react_bar_html('comment', (int)$c['id'], $__c_react[(int)$c['id']] ?? [], (bool)$user) ?>
                     <?php if ($user && ($user['id'] == $c['user_id'] || $isAdmin)): ?>
                     <div class="comment-actions">
                         <button aria-label="Edit" type="button" class="comment-delete"
@@ -140,6 +148,7 @@ $redir = '/' . ($monthFilter ? '?month=' . urlencode($monthFilter) : '') . '#pos
             </div>
             <?php endforeach; ?>
 
+            <?= post_reply_mute_html((int)$post['id'], $__p_reply) ?>
             <?php if ($user): ?>
             <form method="post" action="/comment.php" enctype="multipart/form-data" class="comment-form cm-form">
                 <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf) ?>">

@@ -2053,6 +2053,48 @@ JSON;
     // known-as name in a small tag (the default), 1 known-as name first with
     // the screen name in the tag, 2 the known-as name only. Owner's choice.
     try { $pdo->exec("ALTER TABLE leagues ADD COLUMN known_as_first INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
+    // Emoji reactions on posts and on their replies (issue 199), one per
+    // person, from the same allow-list as chats (DM_REACTIONS_* in _dm.php).
+    // They go with the post, the reply or the account. Nobody is told.
+    try { $pdo->exec("CREATE TABLE IF NOT EXISTS post_reactions (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        post_id    INTEGER NOT NULL,
+        user_id    INTEGER NOT NULL,
+        emoji      TEXT    NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (post_id, user_id),
+        FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE TABLE IF NOT EXISTS comment_reactions (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        comment_id INTEGER NOT NULL,
+        user_id    INTEGER NOT NULL,
+        emoji      TEXT    NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (comment_id, user_id),
+        FOREIGN KEY (comment_id) REFERENCES comments(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id)    REFERENCES users(id) ON DELETE CASCADE
+    )"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_post_react_user ON post_reactions(user_id, created_at)"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_comment_react_user ON comment_reactions(user_id, created_at)"); } catch (Exception $e) {}
+    // Replies to a post (issue 199): one row per post and person who has been
+    // told about a reply or muted the post. muted: Mute replies on the post.
+    // last_sent_at: the last email or text about this post; within the hour
+    // after it, replies go to the bell only and are counted in unsent, and
+    // cron sends one "N new replies" once the hour is up (_post_social.php).
+    try { $pdo->exec("CREATE TABLE IF NOT EXISTS post_reply_watch (
+        post_id      INTEGER NOT NULL,
+        user_id      INTEGER NOT NULL,
+        muted        INTEGER NOT NULL DEFAULT 0,
+        last_sent_at DATETIME,
+        unsent       INTEGER NOT NULL DEFAULT 0,
+        last_comment_id INTEGER,
+        PRIMARY KEY (post_id, user_id),
+        FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )"); } catch (Exception $e) {}
+    try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_post_reply_unsent ON post_reply_watch(unsent, last_sent_at)"); } catch (Exception $e) {}
     // Members can invite people (issues 150 and 181): the owner's switch, off
     // by default; owners and managers can always. Each member who can invite
     // has their own link (league_members.ref_code, made on first use), so a

@@ -106,6 +106,10 @@ if ($_hb_user && empty($_hb_user['timezone'])) {
 <script src="/avatar.js?v=<?= htmlspecialchars(APP_VERSION . '.' . (@filemtime(__DIR__ . '/avatar.js') ?: 0)) ?>" defer></script>
 <script src="/pk-modal.js?v=<?= htmlspecialchars(APP_VERSION . '.' . (@filemtime(__DIR__ . '/pk-modal.js') ?: 0)) ?>" defer></script>
 <script src="/pk-comment-pic.js?v=<?= htmlspecialchars(APP_VERSION . '.' . (@filemtime(__DIR__ . '/pk-comment-pic.js') ?: 0)) ?>" defer></script>
+<?php /* Reactions on posts and replies, Mute replies (_post_social.php): the
+         picker is printed only when a bar on this page can react. */ ?>
+<?php if (!empty($GLOBALS['pk_post_react_used']) && function_exists('post_react_picker_html')) echo post_react_picker_html(); ?>
+<script src="/pk-post-react.js?v=<?= htmlspecialchars(APP_VERSION . '.' . (@filemtime(__DIR__ . '/pk-post-react.js') ?: 0)) ?>" defer></script>
 <?php endif; ?>
 <script nonce="<?= csp_nonce() ?>">
 // PWA manifest + service worker for Web Push. The manifest link is injected

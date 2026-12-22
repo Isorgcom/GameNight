@@ -186,6 +186,21 @@ if ($notifications_on && !$drain_paused) {
     }
 }
 
+// ── 2d3. Replies to posts ────────────────────────────────────────────────────
+// A reply starts the background drain, which sends whoever is due; this sends
+// the replies counted inside someone's hour once the hour is up
+// (post_reply_sweep() in _post_social.php claims each one).
+if ($notifications_on && !$drain_paused) {
+    try {
+        require_once __DIR__ . '/sms.php';
+        require_once __DIR__ . '/_post_social.php';
+        $pr_sent = post_reply_sweep($db, 300);
+        if ($pr_sent > 0) echo "Post replies: $pr_sent email(s) or text(s) sent.\n";
+    } catch (\Throwable $e) {
+        error_log('cron post reply sweep failed: ' . $e->getMessage());
+    }
+}
+
 // ── 2e. Guests who replied STOP, and whose hosts were not told ───────────────
 // A host is told by the request that learns of the stop, once it has finished
 // its own work (sms_optout_flush() in _sms_optout.php). This catches a request
