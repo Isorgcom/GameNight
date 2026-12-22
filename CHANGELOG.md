@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.59.1] - 2026-12-22
+
+### Added
+
+- **A Timer Gallery shows example timer displays.** The new public page `timer-gallery.php` shows a picture and a line about every ready-made layout the site admin has shared (from each layout's Library card picture) every built-in layout, and the layout editor, so a host can see what the tournament timer can look like before building one. The Timer Guide links to it from its opening paragraph and from the section on choosing a layout, and it is in the sitemap.
+
 ## [v1.59.0] - 2026-12-22
 
 ### Added

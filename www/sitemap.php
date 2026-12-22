@@ -22,6 +22,7 @@ $pages = [
     ['help-hosts.php',  '0.8', 'monthly', 'help-hosts.php'],
     ['help-guests.php', '0.8', 'monthly', 'help-guests.php'],
     ['help-timer.php',  '0.8', 'monthly', 'help-timer.php'],
+    ['timer-gallery.php', '0.6', 'monthly', 'timer-gallery.php'],
     ['league',          '0.7', 'weekly',  'league_public.php'],
     ['register.php',    '0.5', 'monthly', 'register.php'],
     ['terms.php',       '0.2', 'yearly',  'terms.php'],
