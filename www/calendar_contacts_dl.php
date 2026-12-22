@@ -90,14 +90,27 @@ $prefOf = function (array $r) use ($hostPrefs): string {
 // Every answer leaves through here: by name, only the league's members when
 // that was asked for, each row marked as an account or not, and tagged with
 // the caller's groups it is in.
-$finish = function (array $users) use ($db, $actor, $league_id, $membersOnly): void {
+$finish = function (array $users) use ($db, $actor, $league_id, $membersOnly, $memberOf): void {
     usort($users, function ($a, $b) { return strcasecmp($a['display_name'] ?? '', $b['display_name'] ?? ''); });
     if ($membersOnly) $users = array_values(array_filter($users, fn($u) => !empty($u['is_league_member'])));
     _mark_accounts($db, $users);
     $pick = gn_groups_for_picker($db, $actor, $league_id);
     foreach ($users as &$u) $u['groups'] = $pick['by_key'][strtolower((string)($u['username'] ?? ''))] ?? [];
     unset($u);
-    echo json_encode(['ok' => true, 'users' => $users, 'groups' => $pick['groups']]);
+    // Known-as names (v1.58.0): whether the picker's league leads with them,
+    // and the event's own league's names and switch for the guest list
+    // (member_of is checked above: the caller is in it, or it is league_id).
+    $eventKnown = [];
+    if ($memberOf > 0) {
+        $kq = $db->prepare("SELECT LOWER(u.username) AS n, lm.known_as FROM league_members lm JOIN users u ON u.id = lm.user_id WHERE lm.league_id = ? AND lm.known_as IS NOT NULL AND lm.known_as <> ''");
+        $kq->execute([$memberOf]);
+        foreach ($kq->fetchAll() as $r) { if (strcasecmp((string)$r['known_as'], (string)$r['n']) !== 0) $eventKnown[$r['n']] = (string)$r['known_as']; }
+        // Pending contacts, by the name the league typed: for those who see them in the picker.
+        if (!empty($actor['is_admin']) || in_array(league_role($memberOf, (int)$actor['id']), ['owner', 'manager'], true)) $eventKnown += league_pending_known($db, $memberOf);
+    }
+    echo json_encode(['ok' => true, 'users' => $users, 'groups' => $pick['groups'],
+                      'pick_known_first' => league_known_first($db, $league_id),
+                      'event_known' => (object)$eventKnown, 'event_known_first' => league_known_first($db, $memberOf)]);
     exit;
 };
 
@@ -134,6 +147,13 @@ if ($group_id > 0) {
 
 if ($isAdmin) {
     $rows = $db->query('SELECT id, username, email, phone, preferred_contact FROM users ORDER BY LOWER(username)')->fetchAll();
+    // The shown league's known-as names (v1.58.0), as the member path has them.
+    $adminKnown = [];
+    if ($league_id > 0) {
+        $ak = $db->prepare("SELECT user_id, known_as FROM league_members WHERE league_id = ? AND user_id IS NOT NULL AND known_as IS NOT NULL AND known_as <> ''");
+        $ak->execute([$league_id]);
+        foreach ($ak->fetchAll() as $r) $adminKnown[(int)$r['user_id']] = (string)$r['known_as'];
+    }
     foreach ($rows as $r) {
         _add_seen($users, $seen, [
             'username'         => $r['username'],
@@ -143,6 +163,7 @@ if ($isAdmin) {
             'is_pending'       => 0,
             'is_league_member' => isset($leagueMemberIds[(int)$r['id']]) ? 1 : 0,
             'pref'             => strtolower((string)($r['preferred_contact'] ?? 'email')),
+            'known_as'         => $adminKnown[(int)$r['id']] ?? null,
         ]);
     }
     // Admins also need pending (not-yet-signed-up) league members in the picker
@@ -156,6 +177,7 @@ if ($isAdmin) {
                     contact_email AS email,
                     contact_phone AS phone,
                     contact_name  AS display_name,
+                    known_as,
                     1             AS is_pending,
                     " . ($memberOf === $league_id ? 1 : 0) . " AS is_league_member
              FROM league_members
@@ -250,6 +272,7 @@ if ($league_id > 0) {
                 contact_email AS email,
                 contact_phone AS phone,
                 contact_name  AS display_name,
+                known_as,
                 1             AS is_pending,
                 " . ($memberOf === $league_id ? 1 : 0) . " AS is_league_member
          FROM league_members

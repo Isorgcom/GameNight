@@ -74,7 +74,18 @@ function gdScrollBehavior() {
 // path — everything there is textContent.
 // The league's own name for a player, after the roster name (textContent, so no escaping).
 // Name + known-as as text, and escaped for markup.
-function gdNameT(p) { return (p && p.display_name ? p.display_name : '') + knownAsSuffix(p); }
+// Screen name first, or the league's known-as name first (known_first, v1.58.0).
+function gdNameParts(p) {
+    var n = p && p.display_name ? String(p.display_name) : '';
+    var k = p && p.known_as ? String(p.known_as).trim() : '';
+    if (!k || k.toLowerCase() === n.toLowerCase()) return { main: n, tag: '' };
+    var mode = parseInt(p.known_first, 10) || 0;   // 0 screen name first, 1 known-as first, 2 known-as only
+    return mode === 2 ? { main: k, tag: '' } : (mode === 1 ? { main: k, tag: n } : { main: n, tag: k });
+}
+function gdNameT(p) { var x = gdNameParts(p); return x.main + (x.tag ? ' (' + x.tag + ')' : ''); }
+function gdNameMain(p) { return gdNameParts(p).main; }
+// A search finds a player by either name.
+function gdNameMatch(p, q) { return String((p && p.display_name) || '').toLowerCase().indexOf(q) !== -1 || String((p && p.known_as) || '').toLowerCase().indexOf(q) !== -1; }
 function gdNameK(p) { return gdEsc(gdNameT(p)); }
 function knownAsSuffix(p) {
     var k = p && p.known_as ? String(p.known_as).trim() : '';
@@ -756,7 +767,7 @@ function renderPending() {
         var row = document.createElement('div');
         row.className = 'gd-pending-row';
         var name = document.createElement('span');
-        name.className = 'gd-pname'; name.textContent = p.display_name + knownAsSuffix(p);
+        name.className = 'gd-pname'; name.textContent = gdNameT(p);
         var ok = document.createElement('button');
         ok.type = 'button'; ok.className = 'gd-ok'; ok.textContent = 'Approve';
         ok.dataset.act = 'gdApprove'; ok.dataset.a1 = String(parseInt(p.id));
@@ -864,7 +875,7 @@ function buildRow(p) {
 function patchRow(els, p) {
     var pid = parseInt(p.id);
     var st = playerState(p);
-    els.name.textContent = p.display_name + knownAsSuffix(p);
+    els.name.textContent = gdNameT(p);
     els.root.classList.toggle('gd-out', playerDone(p));
     els.badge.className = 'gd-badge ' + st;
     var bits = [];
@@ -892,7 +903,7 @@ function patchRow(els, p) {
     var ao = !isCash() && st === 'playing' && SESSION && GD.status !== 'finished' && parseInt(SESSION.addon_allowed);
     els.more.style.display = (rb || ao) ? '' : 'none';
     els.more.textContent = rb && ao ? 'Rebuy / Add-on' : (rb ? 'Rebuy' : 'Add-on');
-    els.more.setAttribute('aria-label', els.more.textContent + ' for ' + p.display_name);
+    els.more.setAttribute('aria-label', els.more.textContent + ' for ' + gdNameMain(p));
 
     var prim = primaryFor(p);
     if (prim) {
@@ -911,7 +922,7 @@ function visiblePlayers() {
     var base = PLAYERS.filter(function (p) {
         if (parseInt(p.removed)) return false;
         if ((p.approval_status || 'approved') === 'pending') return false;   // strip owns them
-        if (q && String(p.display_name || '').toLowerCase().indexOf(q) === -1) return false;
+        if (q && !gdNameMatch(p, q)) return false;
         // Hidden on All unless asked for; a search still finds them, for the
         // No who turns up anyway.
         if (VIEW === 'all' && !q && !SHOW_DECLINED && isDeclined(p)) return false;
@@ -928,7 +939,7 @@ function visiblePlayers() {
         if (at !== bt) return at - bt;
         var as = parseInt(a.seat_number) || 99, bs = parseInt(b.seat_number) || 99;
         if (as !== bs) return as - bs;
-        return String(a.display_name).localeCompare(String(b.display_name));
+        return gdNameMain(a).localeCompare(gdNameMain(b));
     });
     return base;
 }
@@ -1015,7 +1026,7 @@ function renderSeats(view) {
     var live = PLAYERS.filter(function (p) {
         return playerIn(p) && !parseInt(p.removed)
             && (p.approval_status || 'approved') !== 'pending'
-            && (!q || String(p.display_name || '').toLowerCase().indexOf(q) !== -1);
+            && (!q || gdNameMatch(p, q));
     });
 
     if ((parseInt(SESSION && SESSION.num_tables) || 1) > 1 || live.some(function (p) { return !p.table_number; })) {

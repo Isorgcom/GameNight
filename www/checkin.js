@@ -765,7 +765,7 @@ function setSort(key) {
 
 function sortVal(p, key) {
     switch (key) {
-        case 'name':    return (p.display_name || '').toLowerCase();
+        case 'name':    return nameMain(p).toLowerCase();
         case 'rsvp':    { var rank = { yes: 0, maybe: 1, no: 2 }; return (p.rsvp in rank) ? rank[p.rsvp] : 3; }
         case 'buyin':   return parseInt(p.bought_in) || 0;
         case 'rebuys':  return parseInt(p.rebuys) || 0;
@@ -792,7 +792,7 @@ function sortPlayers(arr) {
         var va = sortVal(a, SORT_KEY), vb = sortVal(b, SORT_KEY);
         if (va < vb) return -SORT_DIR;
         if (va > vb) return SORT_DIR;
-        var na = (a.display_name || '').toLowerCase(), nb = (b.display_name || '').toLowerCase();
+        var na = nameMain(a).toLowerCase(), nb = nameMain(b).toLowerCase();
         return na < nb ? -1 : (na > nb ? 1 : 0);
     });
 }
@@ -904,7 +904,7 @@ function renderPlayerRows() {
     var filtered = sortPlayers(PLAYERS.filter(passesFilter));
     for (var i = 0; i < filtered.length; i++) {
         var p = filtered[i];
-        var nm = escHtml(p.display_name);   // every control in the row names the player
+        var nm = escHtml(nameMain(p));   // every control in the row names the player
         num++;
         var isElim = parseInt(p.eliminated);
         var hasCashedOut = isCash() && p.cash_out !== null && p.cash_out !== undefined;
@@ -922,7 +922,7 @@ function renderPlayerRows() {
         h += '<tr class="' + rowClass + '" data-pid="' + p.id + '">';
         h += '<td><input type="checkbox" class="pk-row-select pk-player-cb" value="' + p.id + '" aria-label="Select ' + nm + '" data-act-change="updateBulkBar"></td>';
         h += '<td>' + num + '</td>';
-        h += '<td class="name-cell">' + escHtml(p.display_name) + knownAsTag(p);
+        h += '<td class="name-cell">' + nameK(p);
         if (isWalkin) h += '<span class="walkin-badge" title="Walk-in player" aria-label="Walk-in player">&#128694;</span>';
         if (p.notes) h += ' <span title="' + escHtml(p.notes) + '" style="cursor:help">&#128221;</span>';
         h += '</td>';
@@ -1069,7 +1069,7 @@ function renderMobileCards() {
     var filtered = sortPlayers(PLAYERS.filter(passesFilter));
     for (var i = 0; i < filtered.length; i++) {
         var p = filtered[i];
-        var nm = escHtml(p.display_name);   // every control in the row names the player
+        var nm = escHtml(nameMain(p));   // every control in the row names the player
         var isElim = parseInt(p.eliminated);
         var hasCashedOut = isCash() && p.cash_out !== null && p.cash_out !== undefined;
         var isNo = p.rsvp === 'no';
@@ -1093,7 +1093,7 @@ function renderMobileCards() {
         h += '<div class="pk-mobile-card ' + cardClass + '" role="group" aria-label="' + nm + '" data-pid="' + p.id + '">';
         h += '<div class="pk-mobile-summary" data-act="toggleMobileExpand" data-a1="' + p.id + '">';
         var seatInfo = p.seat_number ? 'T' + (p.table_number || '?') + ' #' + p.seat_number : '';
-        h += '<span class="pk-mobile-name">' + escHtml(p.display_name) + knownAsTag(p) + (seatInfo ? ' <span style="color:var(--fg-64748b, #64748b);font-size:.72rem;font-weight:600">' + seatInfo + '</span>' : '') + '</span>';
+        h += '<span class="pk-mobile-name">' + nameK(p) + (seatInfo ? ' <span style="color:var(--fg-64748b, #64748b);font-size:.72rem;font-weight:600">' + seatInfo + '</span>' : '') + '</span>';
         if (isPending) {
             // Approve/deny buttons directly on the summary row instead of a status badge
             h += '<span data-stop="1" style="display:flex;align-items:center;gap:.35rem;margin-left:auto;flex-shrink:0">';
@@ -2605,7 +2605,7 @@ function addJackpotRecipient() {
     row.style.cssText = 'display:flex;gap:.4rem;align-items:center;margin-bottom:.35rem';
     var opts = '<option value="">— player —</option>';
     (PLAYERS || []).filter(function(p) { return !parseInt(p.removed); }).forEach(function(p) {
-        opts += '<option value="' + escHtml(p.display_name) + '">' + escHtml(p.display_name + (p.known_as && p.known_as.toLowerCase() !== String(p.display_name).toLowerCase() ? ' (' + p.known_as + ')' : '')) + '</option>';
+        opts += '<option value="' + escHtml(p.display_name) + '">' + escHtml(nameT(p)) + '</option>';
     });
     row.innerHTML = '<select class="jp-name" aria-label="Paid to" style="flex:2;padding:.45rem .5rem;border:1.5px solid var(--border,var(--bd-e2e8f0, #e2e8f0));border-radius:6px;font-size:.9rem">' + opts + '</select>'
         + '<span class="pk-money-wrap" style="flex:1;min-width:80px"><input type="number" class="jp-amount" aria-label="Amount paid" step="0.01" min="0" placeholder="0"></span>'
@@ -3654,7 +3654,7 @@ function balanceTables() {
         for (var j = 0; j < players.length; j++) {
             var p = players[j];
             var seatLabel = p.seat_number ? ' (Seat ' + p.seat_number + ')' : '';
-            html += '<option value="' + p.id + '">' + escHtml(p.display_name + (p.known_as && p.known_as.toLowerCase() !== String(p.display_name).toLowerCase() ? ' (' + p.known_as + ')' : '')) + seatLabel + '</option>';
+            html += '<option value="' + p.id + '">' + escHtml(nameT(p)) + seatLabel + '</option>';
         }
         html += '</select></div>';
     }
@@ -3802,14 +3802,14 @@ function renderTableView() {
             h += '<span class="pk-tv-name">' + seatTag + nameK(p) + '</span>';
             h += '<span class="pk-tv-actions">';
             if (isElim) {
-                h += '<button class="pk-act-btn" data-act="uneliminate" data-a1="' + p.id + '" title="Undo eliminate" aria-label="Undo the elimination of ' + escHtml(p.display_name) + '">Undo</button>';
+                h += '<button class="pk-act-btn" data-act="uneliminate" data-a1="' + p.id + '" title="Undo eliminate" aria-label="Undo the elimination of ' + escHtml(nameMain(p)) + '">Undo</button>';
             } else if (parseInt(p.finish_position) === 1) {
                 h += '<span title="Winner" aria-label="Winner" style="color:var(--fg-a16207, #a16207);font-weight:700">\ud83c\udfc6</span>';
             } else {
                 if (!isCash()) {
-                    h += '<button class="pk-act-btn" data-act="eliminatePlayer" data-a1="' + p.id + '" title="Eliminate" aria-label="Eliminate ' + escHtml(p.display_name) + '" style="color:var(--fg-dc2626, #dc2626);font-weight:700">&#10005;</button>';
+                    h += '<button class="pk-act-btn" data-act="eliminatePlayer" data-a1="' + p.id + '" title="Eliminate" aria-label="Eliminate ' + escHtml(nameMain(p)) + '" style="color:var(--fg-dc2626, #dc2626);font-weight:700">&#10005;</button>';
                 }
-                h += '<select class="pk-tv-move" aria-label="Move ' + escHtml(p.display_name) + '" data-act-change="movePlayer" data-change-a1="' + p.id + '" data-change-a2="@value">';
+                h += '<select class="pk-tv-move" aria-label="Move ' + escHtml(nameMain(p)) + '" data-act-change="movePlayer" data-change-a1="' + p.id + '" data-change-a2="@value">';
                 h += '<option value="">Move\u2026</option>';
                 for (var mt = 1; mt <= numTables; mt++) {
                     if (mt !== t) h += '<option value="' + mt + '">Table ' + mt + ' (' + tables[mt].length + ')</option>';
@@ -3832,7 +3832,7 @@ function renderTableView() {
             var p = unassigned[j];
             h += '<div class="pk-tv-player">';
             h += '<span class="pk-tv-name">' + nameK(p) + '</span>';
-            h += '<select class="pk-tv-move" aria-label="Assign ' + escHtml(p.display_name) + ' to a table" data-act-change="movePlayer" data-change-a1="' + p.id + '" data-change-a2="@value">';
+            h += '<select class="pk-tv-move" aria-label="Assign ' + escHtml(nameMain(p)) + ' to a table" data-act-change="movePlayer" data-change-a1="' + p.id + '" data-change-a2="@value">';
             h += '<option value="">Assign\u2026</option>';
             for (var mt = 1; mt <= numTables; mt++) h += '<option value="' + mt + '">Table ' + mt + ' (' + tables[mt].length + ')</option>';
             h += '</select>';
@@ -3873,7 +3873,7 @@ function eliminatePlayer(pid) {
             msg += '<br><br><label style="font-size:.8rem;font-weight:600;color:var(--fg-0e7490, #0e7490)">🎯 Knocked out by</label><br>'
                  + '<select id="elimBy" style="margin-top:.25rem;padding:.35rem .5rem;border:1.5px solid var(--bd-e2e8f0, #e2e8f0);border-radius:6px;width:100%;font-size:.85rem">'
                  + '<option value="0">— not recorded —</option>'
-                 + others.map(function(p) { return '<option value="' + p.id + '">' + escHtml(p.display_name + (p.known_as && p.known_as.toLowerCase() !== String(p.display_name).toLowerCase() ? ' (' + p.known_as + ')' : '')) + '</option>'; }).join('')
+                 + others.map(function(p) { return '<option value="' + p.id + '">' + escHtml(nameT(p)) + '</option>'; }).join('')
                  + '</select>';
         }
     }
@@ -3905,7 +3905,7 @@ function bulkRemoveConfirm() {
 
 function showWinner(w) {
     var amt = (w && parseInt(w.payout)) || payoutForPlace(1);
-    document.getElementById('winnerMsg').textContent = (w && w.display_name ? w.display_name : 'Winner') + ' wins!';
+    document.getElementById('winnerMsg').textContent = (w && w.display_name ? nameMain(w) : 'Winner') + ' wins!';
     document.getElementById('winnerSub').innerHTML = '1st place' + (amt > 0 ? ' &middot; ' + formatMoney(amt) : '') + '<br>The game is now finished.';
     openModal('winnerModal', '.pk-save');
 }
@@ -3963,7 +3963,7 @@ function adjustMoney(pid, direction) {
     cashAdjustPid = pid;
     cashAdjustDir = direction;
     var p = PLAYERS.find(function(p) { return parseInt(p.id) === pid; });
-    var name = p ? p.display_name : 'player';
+    var name = p ? nameMain(p) : 'player';
     document.getElementById('cashAdjustTitle').textContent = (direction < 0 ? 'Remove Money — ' : 'Add Money — ') + name;
     var ok = document.getElementById('cashAdjustOk');
     ok.textContent = direction < 0 ? 'Remove' : 'Add';
@@ -4080,7 +4080,7 @@ async function bulkAction(action) {
 
     function nameOf(pid) {
         var p = (PLAYERS || []).find(function(x) { return parseInt(x.id) === pid; });
-        return p ? p.display_name : ('#' + pid);
+        return p ? nameMain(p) : ('#' + pid);
     }
 
     function processNext() {
@@ -4146,7 +4146,7 @@ function walkinSuggest(val) {
         // Name rides in a data attribute rather than inside the inline handler's
         // JS string: attribute values are HTML-decoded before JS parses them, so
         // an escaped quote would come back and break out of the literal.
-        return '<div class="walkin-dropdown-item" role="option" id="wkopt_' + i + '" aria-selected="false" data-u="' + escHtml(u) + '" data-act-mousedown="walkinPick" data-mousedown-a1="@dataU">' + escHtml(u) + knownTagByName(u) + '</div>';
+        return '<div class="walkin-dropdown-item" role="option" id="wkopt_' + i + '" aria-selected="false" data-u="' + escHtml(u) + '" data-act-mousedown="walkinPick" data-mousedown-a1="@dataU">' + walkinLabel(u) + '</div>';
     }).join('');
     dd.classList.add('open');
     var inp = document.getElementById('walkinName');
@@ -4532,7 +4532,7 @@ function addonCostLine(list, money) {
     var each = money(parseInt(SESSION.addon_amount)) + ' each';
     if (!paid.length) return 'All free with the buy-in; nothing to collect.';
     if (!free.length) return each + '.';
-    var shown = paid.slice(0, 3).map(function (p) { return escHtmlAny(p.display_name); });
+    var shown = paid.slice(0, 3).map(function (p) { return escHtmlAny(nameMain(p)); });
     var names = paid.length > 3 ? shown.join(', ') + ' and ' + (paid.length - 3) + ' more' : (shown.length > 1 ? shown.slice(0, -1).join(', ') + ' and ' + shown[shown.length - 1] : shown[0]);
     return 'Free for ' + free.length + ' (came with the buy-in). ' + names + ' used their free rebuy and pay ' + each + '.';
 }
@@ -4562,7 +4562,7 @@ function fmtLocalTime(ts, fallback) {
 function openLedger(pid) {
     LEDGER_PID = pid;
     var p = PLAYERS.filter(function(x){ return x.id == pid; })[0];
-    document.getElementById('ledgerTitle').textContent = 'Ledger — ' + (p ? p.display_name : '');
+    document.getElementById('ledgerTitle').textContent = 'Ledger — ' + (p ? nameMain(p) : '');
     document.getElementById('ledgerList').innerHTML = '<div class="pk-ledger-empty">Loading&hellip;</div>';
     openModal('ledgerModal');
     fetch('/checkin_dl.php?action=get_ledger&player_id=' + pid)
@@ -5005,9 +5005,33 @@ function focusNextCashInput(el) {
 // league events): a muted suffix after the roster name, which stays the
 // invite name the row is keyed on.
 // The roster name with the league's known-as name after it, escaped for markup.
-function nameK(p) { return escHtml(p && p.display_name ? p.display_name : '') + knownAsTag(p); }
+// The name a row leads with and the one in its small tag, by the league's
+// known_first (v1.58.0): 0 screen name first, 1 known-as name first, 2 the
+// known-as name only (the screen name on hover).
+function nameParts(p) {
+    var n = p && p.display_name ? String(p.display_name) : '';
+    var k = p && p.known_as ? String(p.known_as).trim() : '';
+    if (!k || k.toLowerCase() === n.toLowerCase()) return { main: n, tag: '', title: '', hover: '' };
+    var mode = parseInt(p.known_first, 10) || 0;
+    if (mode === 2) return { main: k, tag: '', title: '', hover: n };
+    return mode === 1 ? { main: k, tag: n, title: 'Their name on the site', hover: '' } : { main: n, tag: k, title: 'Known as in the league', hover: '' };
+}
+function nameK(p) {
+    var x = nameParts(p);
+    if (x.hover) return '<span title="' + escHtml(x.hover).replace(/"/g, '&quot;') + '">' + escHtml(x.main) + '</span>';
+    return escHtml(x.main) + (x.tag ? ' <span class="pk-known" title="' + x.title + '">(' + escHtml(x.tag) + ')</span>' : '');
+}
+function nameT(p) { var x = nameParts(p); return x.main + (x.tag ? ' (' + x.tag + ')' : ''); }
+function nameMain(p) { return nameParts(p).main; }
 // The same tag for a bare name (the walk-in suggestions), from the page's KNOWN_AS map.
 function knownTagByName(name) { var k = (typeof KNOWN_AS === 'object' && KNOWN_AS) ? KNOWN_AS[String(name || '').toLowerCase()] : ''; return k ? ' <span class="pk-known" title="Known as in the league">(' + escHtml(k) + ')</span>' : ''; }
+function walkinLabel(u) {
+    var k = (typeof KNOWN_AS === 'object' && KNOWN_AS) ? KNOWN_AS[String(u || '').toLowerCase()] : '';
+    var mode = typeof KNOWN_FIRST !== 'undefined' ? (parseInt(KNOWN_FIRST, 10) || 0) : 0;
+    if (k && mode === 2) return escHtml(k);
+    if (k && mode === 1) return escHtml(k) + ' <span class="pk-known" title="Their name on the site">(' + escHtml(u) + ')</span>';
+    return escHtml(u) + knownTagByName(u);
+}
 function knownAsTag(p) {
     var k = p && p.known_as ? String(p.known_as).trim() : '';
     if (!k || k.toLowerCase() === String(p.display_name || '').toLowerCase()) return '';
@@ -5104,7 +5128,7 @@ function checkWalkinArrivals(players) {
     if (!fresh.length) return;
     var names = (players || [])
         .filter(function(p) { return fresh.indexOf(parseInt(p.id)) !== -1; })
-        .map(function(p) { return p.display_name; });
+        .map(function(p) { return nameMain(p); });
     walkinToast('🚶 ' + names.join(', ') + ' just checked in via QR — awaiting approval');
     walkinChirp();
 }
@@ -5175,7 +5199,7 @@ function renderChopView() {
     for (var i = 0; i < remaining.length; i++) {
         h += '<tr data-player-id="' + remaining[i].id + '" style="border-bottom:1px solid var(--bd-f1f5f9, #f1f5f9)">';
         h += '<td style="padding:.4rem">' + nameK(remaining[i]) + '</td>';
-        h += '<td style="padding:.4rem"><input type="number" class="deal-chips" aria-label="Chips for ' + escHtml(remaining[i].display_name) + '" min="0" step="1" value="" placeholder="0" style="width:100%;padding:.3rem .5rem;border:1.5px solid var(--bd-e2e8f0, #e2e8f0);border-radius:4px;text-align:right;font-size:.9rem" data-act-input="recalcDeal"></td>';
+        h += '<td style="padding:.4rem"><input type="number" class="deal-chips" aria-label="Chips for ' + escHtml(nameMain(remaining[i])) + '" min="0" step="1" value="" placeholder="0" style="width:100%;padding:.3rem .5rem;border:1.5px solid var(--bd-e2e8f0, #e2e8f0);border-radius:4px;text-align:right;font-size:.9rem" data-act-input="recalcDeal"></td>';
         h += '<td style="padding:.4rem;text-align:right;font-weight:600" class="deal-payout">-</td>';
         h += '</tr>';
     }

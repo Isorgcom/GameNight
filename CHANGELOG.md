@@ -11,6 +11,16 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.58.0] - 2026-12-22
+
+### Added
+
+- **A league can show its members by the name it knows them by.** An owner or manager can already give a member a "known as" name on the Members tab, but it only showed as a small tag after the screen name, so a league that knows its players as "Big Mike" still saw "mike42" first. A new choice in the league's Settings, **Members' names** (owner only), has three settings: the name on the site first as before ("mike42 (Big Mike)", the default), the known-as name first with the screen name in the small tag ("Big Mike (mike42)"), or the known-as name only ("Big Mike", with the screen name shown when you hover over it; the Members tab still lists the screen name beside the Known as column so you can tell the accounts apart). It applies on the league's Members tab, standings, player pages, posts and comments, and on its games: the event page's guest list, the event editor's guest list, Manage Game, the Table Manager, and the timer, which shows the known-as name alone. A search in the Table Manager, and in the event editor's list of people, now finds a player by either name, and that list shows pending contacts' known-as names too. Someone added by email or phone who has not joined yet can now be given a known-as name too (it was only for members who had joined): keep their real name for the invitation and the league's name for them; it shows on the league's games before they join (matched on the name you typed for them), and is kept when they join, or when their row is merged into the account they joined with. Members without a known-as name, chats, messages, emails, texts and the API are unchanged. Raised on the PokerChipForum thread (closes #198). `known_as` is accepted on a pending contact through `PATCH /leagues/{id}/members/{mid}` and the connector's `update_league_member` too. New column `leagues.known_as_first`, action `set_known_as_first` in `leagues_dl.php`, `league_known_first()` and `league_name_html()` in `www/db.php`.
+
+### Changed
+
+- **The event editor's list of people starts with Hide non-members on for a league event.** Picking a league showed its members mixed in with all of your own contacts, so people from your other leagues turned up in a game you meant for one league. Now Hide non-members is switched on when you pick a league, and the list shows that league's members only; switch it off to add a friend from your contacts (they are invited to join the league, as before). It starts off when People from is set to your contacts or another league, and your own choice stays put until you change the league or People from.
+
 ## [v1.57.3] - 2026-12-21
 
 ### Fixed

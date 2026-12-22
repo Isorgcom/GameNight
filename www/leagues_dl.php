@@ -143,6 +143,18 @@ case 'set_notify_joins': {
     ok(['on' => $on]);
 }
 
+case 'set_known_as_first': {
+    // How the league shows its members (v1.58.0): 0 screen name first,
+    // 1 known-as name first, 2 known-as name only.
+    $league_id = (int)($_POST['league_id'] ?? 0);
+    league_role_or_fail($db, $league_id, $uid, ['owner'], $isAdmin);
+    $mode = isset($_POST['mode']) ? (int)$_POST['mode'] : (($_POST['on'] ?? '0') === '1' ? 1 : 0);
+    if ($mode < 0 || $mode > 2) fail('Invalid choice.');
+    $db->prepare('UPDATE leagues SET known_as_first = ? WHERE id = ?')->execute([$mode, $league_id]);
+    db_log_activity($uid, 'set members\' names to ' . ['screen name first', 'known-as first', 'known-as only'][$mode] . " for league id=$league_id");
+    ok(['mode' => $mode, 'on' => $mode > 0 ? 1 : 0]);
+}
+
 case 'set_game_notices': {
     // A manager (or the owner) gets every league game's host notices and
     // chat without a seat (issue 190). Owner only, per person.
@@ -505,7 +517,7 @@ case 'update_member': {
     // Allowed fields:
     //   - linked rows:  role  (only owner can change; owner role cannot be set here — use transfer_ownership)
     //                   known_as (owner or manager: the name this league knows the member by)
-    //   - pending rows: contact_name, contact_email, contact_phone
+    //   - pending rows: contact_name, contact_email, contact_phone, known_as (kept when they join)
     $league_id = (int)($_POST['league_id'] ?? 0);
     $member_id = (int)($_POST['member_id'] ?? 0);
     $field     = (string)($_POST['field'] ?? '');
@@ -541,7 +553,7 @@ case 'update_member': {
         db_log_activity($uid, "changed member role to $value in league id=$league_id (user #" . (int)$row['user_id'] . ")");
         ok();
     }
-    $map = !empty($row['user_id']) ? ['known_as' => 'known_as'] : ['contact_name' => 'name', 'contact_email' => 'email', 'contact_phone' => 'phone'];
+    $map = !empty($row['user_id']) ? ['known_as' => 'known_as'] : ['contact_name' => 'name', 'contact_email' => 'email', 'contact_phone' => 'phone', 'known_as' => 'known_as'];
     if (!isset($map[$field])) fail(!empty($row['user_id']) ? 'This field is not editable on a linked member.' : 'This field is not editable.');
     $res = gn_league_member_update($db, gn_web_actor($current), $league_id, $member_id, [$map[$field] => $value]);
     if (empty($res['ok'])) fail((string)$res['message'], (int)($res['http'] ?? 400) === 409 ? 400 : (int)($res['http'] ?? 400));

@@ -1195,10 +1195,16 @@ if (!empty($event['league_id'])) {
         $kq = $db->prepare("SELECT LOWER(u.username) AS n, lm.known_as FROM league_members lm JOIN users u ON u.id = lm.user_id WHERE lm.league_id = ? AND lm.known_as IS NOT NULL AND lm.known_as <> ''");
         $kq->execute([(int)$event['league_id']]);
         foreach ($kq->fetchAll() as $r) { if (strcasecmp((string)$r['known_as'], (string)$r['n']) !== 0) $knownByName[$r['n']] = (string)$r['known_as']; }
+        $knownByName += league_pending_known($db, (int)$event['league_id']);   // pending contacts, by the typed name (v1.58.0)
     } catch (Throwable $e) {}
 }
 ?>
-const KNOWN_AS          = <?= js_json($knownByName, JSON_FORCE_OBJECT) ?>;
+// The event's league's known-as names and switch (v1.58.0); refreshUserList()
+// replaces both whenever the picker loads, so a new event or a change of
+// league gets them too. PICK_KNOWN_FIRST is the switch of the picker's league.
+let KNOWN_AS            = <?= js_json($knownByName, JSON_FORCE_OBJECT) ?>;
+let KNOWN_FIRST         = <?= !empty($event['league_id']) ? league_known_first($db, (int)$event['league_id']) : 0 ?>;   // 0 screen name first, 1 known-as first, 2 known-as only
+let PICK_KNOWN_FIRST    = KNOWN_FIRST;
 const EVENT_POKER       = <?= js_json($pokerRow ?: null) ?>;
 const PREFILL_DATE      = <?= js_json($prefillDate, JSON_HEX_TAG) ?>;
 const LAST_POKER_DEFAULT = <?= ((int)($current['last_poker_default'] ?? 1)) ? 'true' : 'false' ?>;
@@ -1258,9 +1264,17 @@ function buildAllUsersList() {
     const leagueSelected = !!(lgSel && parseInt(lgSel.value, 10) > 0);
     const hideWrap = document.getElementById('eHideNonMembersWrap');
     if (hideWrap) hideWrap.style.display = leagueSelected ? 'flex' : 'none';
-    if (!leagueSelected) {
-        const hideCb = document.getElementById('eHideNonMembers');
-        if (hideCb) hideCb.checked = false;
+    // Hide non-members starts ON for a league event showing its own league's
+    // people, and off when People from is another league (whose people are
+    // not members) or there is no league. The host's own flick of the switch
+    // stands until the league or People from changes.
+    const hideCb = document.getElementById('eHideNonMembers');
+    if (hideCb) {
+        const key = leagueSelected ? (lgSel.value + ':' + peopleFromId()) : '';
+        if (hideCb.dataset.defaultFor !== key) {
+            hideCb.checked = leagueSelected && peopleFromId() === eventLeagueId();
+            hideCb.dataset.defaultFor = key;
+        }
     }
     ALL_USERS.forEach(u => {
         const display = u.display_name || u.username;
@@ -1273,6 +1287,7 @@ function buildAllUsersList() {
         li.dataset.email    = (u.email    || '').toLowerCase();
         li.dataset.phone    = (u.phone    || '').replace(/\D/g,'');
         li.dataset.display  = (display    || '').toLowerCase();
+        li.dataset.known    = u.known_as ? String(u.known_as).toLowerCase() : '';
         li.dataset.uname    = savedName;
         li.dataset.uemail   = u.email     || '';
         li.dataset.uphone   = u.phone     || '';
@@ -1281,9 +1296,13 @@ function buildAllUsersList() {
         li.dataset.member   = u.is_league_member ? '1' : '0';
         li.dataset.groups   = (u.groups && u.groups.length) ? ',' + u.groups.join(',') + ',' : '';
         li.setAttribute('role', 'option'); li.setAttribute('aria-selected', 'false'); li.tabIndex = -1;
-        li.textContent = display;
-        if (u.known_as && String(u.known_as).toLowerCase() !== String(display).toLowerCase()) {
-            const kn = document.createElement('span'); kn.className = 'pk-known'; kn.title = 'Known as in the league'; kn.textContent = ' (' + u.known_as + ')'; li.appendChild(kn);
+        const hasKnown = u.known_as && String(u.known_as).toLowerCase() !== String(display).toLowerCase();
+        li.textContent = hasKnown && PICK_KNOWN_FIRST ? u.known_as : display;
+        if (hasKnown && PICK_KNOWN_FIRST === 2) li.title = display;
+        if (hasKnown && PICK_KNOWN_FIRST !== 2) {
+            const kn = document.createElement('span'); kn.className = 'pk-known';
+            kn.title = PICK_KNOWN_FIRST ? (u.is_pending ? 'The name you typed' : 'Their name on the site') : 'Known as in the league';
+            kn.textContent = ' (' + (PICK_KNOWN_FIRST ? display : u.known_as) + ')'; li.appendChild(kn);
         }
         if (u.is_pending) {
             const tag = document.createElement('span');
@@ -1335,6 +1354,22 @@ function buildAllUsersList() {
 // leaves the event where it is. Member / Not a member is always said about
 // the event's own league.
 var PICK_GROUPS = [], _pickSeq = 0;
+// A guest list row's name: the screen name with the league's name in a small
+// tag, or the other way round when the league leads with known-as names.
+// Only the text and the tag are replaced; anything else in the span stays.
+function invNameFill(span, username) {
+    Array.from(span.childNodes).forEach(function (n) { if (n.nodeType === 3 || (n.classList && n.classList.contains('pk-known'))) n.remove(); });
+    const k = (KNOWN_AS && typeof KNOWN_AS === 'object') ? KNOWN_AS[String(username).toLowerCase()] : '';
+    const first = document.createTextNode(k && KNOWN_FIRST ? k : username);
+    span.insertBefore(first, span.firstChild);
+    span.title = k && KNOWN_FIRST === 2 ? username : '';
+    if (k && KNOWN_FIRST !== 2) {
+        const kn = document.createElement('span'); kn.className = 'pk-known';
+        kn.title = KNOWN_FIRST ? 'Their name on the site' : 'Known as in the league';
+        kn.textContent = ' (' + (KNOWN_FIRST ? username : k) + ')';
+        span.insertBefore(kn, first.nextSibling);
+    }
+}
 function eventLeagueId() { var s = document.getElementById('eLeagueId'); return s ? (parseInt(s.value, 10) || 0) : 0; }
 function peopleFromId() { var s = document.getElementById('ePeopleFrom'); return s ? (parseInt(s.value, 10) || 0) : eventLeagueId(); }
 function onPeopleFromChange() { refreshUserList(); }
@@ -1363,6 +1398,10 @@ function refreshUserList() {
             if (j && j.ok) {
                 ALL_USERS = j.users || [];
                 PICK_GROUPS = j.groups || [];
+                PICK_KNOWN_FIRST = parseInt(j.pick_known_first, 10) || 0;
+                KNOWN_AS = j.event_known || {};
+                KNOWN_FIRST = parseInt(j.event_known_first, 10) || 0;
+                document.querySelectorAll('#eInvitedList li[data-iname] .inv-name-text').forEach(function (sp) { invNameFill(sp, sp.closest('li').dataset.iname); });
                 buildCohostOptions();
                 buildGroupFilter();
                 buildAllUsersList();
@@ -1384,6 +1423,7 @@ function filterAllUsers(q) {
         const textMatch = !raw ||
             (li.dataset.username && li.dataset.username.includes(raw)) ||
             (li.dataset.display  && li.dataset.display.includes(raw))  ||
+            (li.dataset.known    && li.dataset.known.includes(raw))    ||
             (li.dataset.email    && li.dataset.email.includes(raw))    ||
             (digits && li.dataset.phone && li.dataset.phone.includes(digits));
         const memberMatch = !hideNonMembers || li.dataset.member === '1';
@@ -1427,10 +1467,8 @@ function inviteUser(username, phone, email, rsvp, role, approvalStatus, pref, ac
     li.setAttribute('role', 'option'); li.setAttribute('aria-selected', 'false'); li.tabIndex = -1;
 
     const nameSpan = document.createElement('span');
-    nameSpan.textContent = username;
     nameSpan.className = 'inv-name-text';
-    const knownName = (typeof KNOWN_AS === 'object' && KNOWN_AS) ? KNOWN_AS[String(username).toLowerCase()] : '';
-    if (knownName) { const kn = document.createElement('span'); kn.className = 'pk-known'; kn.title = 'Known as in the league'; kn.textContent = ' (' + knownName + ')'; nameSpan.appendChild(kn); }
+    invNameFill(nameSpan, username);
     li.appendChild(nameSpan);
 
     // Clickable contact indicator: shows an email/phone glyph for whatever is on file (or

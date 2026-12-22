@@ -426,10 +426,10 @@ function gn_mcp_tools(): array {
                 return isset($m['ok']) ? $m : gn_league_member_merge($db, $a, (int)$x['league_id'], $p['id'], $m['id']);
             }],
         'update_league_member' => ['title' => 'Edit someone on a league roster', 'scope' => 'events', 'hints' => $wr + ['idempotentHint' => true], 'required' => ['league_id', 'member'],
-            'description' => 'League owner or manager. Change someone on a league\'s roster, as the Members tab does. For a pending contact (added by contact, not joined yet; pending in get_league) you can change name, email and phone; they keep at least an email or a phone. For a member with an account you can change only known_as, the name the league shows for them; their own name, email and phone are theirs to change. The owner can also switch game_notices for the owner or a manager. Only what you send changes. Roles are changed on the site.',
+            'description' => 'League owner or manager. Change someone on a league\'s roster, as the Members tab does. For a pending contact (added by contact, not joined yet; pending in get_league) you can change name, email, phone and known_as (kept when they join); they keep at least an email or a phone. For a member with an account you can change only known_as, the name the league shows for them; their own name, email and phone are theirs to change. The owner can also switch game_notices for the owner or a manager. Only what you send changes. Roles are changed on the site.',
             'args' => ['league_id' => mcp_i('The league\'s id.'), 'member' => mcp_ref('Their name or email, or their member_id from get_league.'),
                        'name' => mcp_s('Pending contact: their name.'), 'email' => mcp_s('Pending contact: their email, or "" to clear it.'), 'phone' => mcp_s('Pending contact: their phone, or "" to clear it.'),
-                       'known_as' => mcp_s('Member with an account: the name the league knows them by, or "" to clear it.'),
+                       'known_as' => mcp_s('The name the league knows them by, or "" to clear it. On a pending contact it is kept when they join.'),
                        'game_notices' => mcp_b('League owner only, for the owner or a manager: true gives them the host\'s notices (RSVP replies, waves, comments) and the event chat on every game in the league, without being on a guest list or taking a seat. false stops it.')],
             'run' => function ($db, $a, $x) {
                 $m = mcp_league_member($db, $a, (int)$x['league_id'], $x['member'] ?? '');

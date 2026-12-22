@@ -72,6 +72,46 @@ function league_display_name(?string $known_as, string $username): string {
 }
 
 /**
+ * Known-as names of a league's pending contacts (added by email or phone, not
+ * joined), keyed by the lower-cased name the league typed for them. On a
+ * league game such a person is a typed-in guest under that name, so this is
+ * how their known-as name is found there (v1.58.0). Display only: a name
+ * confers nothing.
+ */
+function league_pending_known(PDO $db, int $league_id): array {
+    $out = [];
+    if ($league_id <= 0) return $out;
+    $q = $db->prepare("SELECT LOWER(TRIM(contact_name)) AS n, TRIM(known_as) AS k FROM league_members
+                        WHERE league_id = ? AND user_id IS NULL AND known_as IS NOT NULL AND TRIM(known_as) <> '' AND TRIM(COALESCE(contact_name, '')) <> ''");
+    $q->execute([$league_id]);
+    foreach ($q->fetchAll() as $r) { if (strcasecmp((string)$r['k'], (string)$r['n']) !== 0 && !isset($out[$r['n']])) $out[$r['n']] = (string)$r['k']; }
+    return $out;
+}
+
+/** How this league shows its members' names: 0 screen name first, 1 known-as first, 2 known-as only. */
+function league_known_first(PDO $db, ?int $league_id): int {
+    if (!$league_id) return 0;
+    $q = $db->prepare('SELECT known_as_first FROM leagues WHERE id = ?');
+    $q->execute([$league_id]);
+    return max(0, min(2, (int)db_val($q)));
+}
+
+/**
+ * A member's name as markup by the league's $mode (league_known_first()):
+ * 0 the screen name with the league's name for them after it in a small tag,
+ * 1 the other way round, 2 the known-as name alone (the screen name on hover).
+ * A known-as name that only differs in case is no name.
+ */
+function league_name_html(string $username, ?string $known_as, int $mode, string $tag_title = 'Known as in the league'): string {
+    $k = trim((string)$known_as);
+    if ($k === '' || strcasecmp($k, $username) === 0) return htmlspecialchars($username, ENT_QUOTES | ENT_SUBSTITUTE);
+    if ($mode === 2) return '<span title="' . htmlspecialchars($username, ENT_QUOTES | ENT_SUBSTITUTE) . '">' . htmlspecialchars($k, ENT_QUOTES | ENT_SUBSTITUTE) . '</span>';
+    [$main, $other, $title] = $mode === 1 ? [$k, $username, 'Their name on the site'] : [$username, $k, $tag_title];
+    return htmlspecialchars($main, ENT_QUOTES | ENT_SUBSTITUTE)
+         . ' <span class="pk-known" title="' . htmlspecialchars($title, ENT_QUOTES | ENT_SUBSTITUTE) . '">(' . htmlspecialchars($other, ENT_QUOTES | ENT_SUBSTITUTE) . ')</span>';
+}
+
+/**
  * Comment pictures live under uploads/comments/ as u<uid>_<32 hex>.<ext>.
  * comment_unlink_attachments() removes the files of the comments matched by
  * $where (a comments WHERE clause with ? placeholders); every path that
@@ -2009,6 +2049,10 @@ JSON;
     // Tell the owner (and whoever added them) when someone joins (v1.53.4,
     // issue 164). On by default; the switch is on the league's Settings tab.
     try { $pdo->exec("ALTER TABLE leagues ADD COLUMN notify_joins INTEGER NOT NULL DEFAULT 1"); } catch (Exception $e) {}
+    // How a league shows its members (v1.58.0): 0 screen name first with the
+    // known-as name in a small tag (the default), 1 known-as name first with
+    // the screen name in the tag, 2 the known-as name only. Owner's choice.
+    try { $pdo->exec("ALTER TABLE leagues ADD COLUMN known_as_first INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
     // Members can invite people (issues 150 and 181): the owner's switch, off
     // by default; owners and managers can always. Each member who can invite
     // has their own link (league_members.ref_code, made on first use), so a
@@ -3627,9 +3671,10 @@ function public_short_name(string $n): string {
 /**
  * One group of a guest list ("Going (4)" and its name chips), for the event
  * page, the personal link and the invite link. $avatars and $known are keyed
- * by lower(name) and are only passed where the viewer may see them.
+ * by lower(name) and are only passed where the viewer may see them;
+ * $known_first is the league's name mode (league_known_first(), v1.58.0).
  */
-function ev_names_block(string $label, array $names, string $color, array $avatars = [], array $known = []): string {
+function ev_names_block(string $label, array $names, string $color, array $avatars = [], array $known = [], int $known_first = 0): string {
     if (empty($names)) return '';
     $out  = '<div style="margin-top:1rem"><div style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:' . $color . ';margin-bottom:.35rem">'
           . htmlspecialchars($label) . ' (' . count($names) . ')</div>';
@@ -3637,7 +3682,7 @@ function ev_names_block(string $label, array $names, string $color, array $avata
     foreach ($names as $n) {
         $av = $avatars ? avatar_html($n, $avatars[strtolower($n)] ?? null, 20) . ' ' : '';
         $kn = $known[strtolower($n)] ?? '';
-        $out .= '<span style="display:inline-flex;align-items:center;gap:.35rem;font-size:.85rem;color:var(--fg-334155, #334155);background:var(--bg-f1f5f9, #f1f5f9);border-radius:999px;padding:.2rem .7rem .2rem ' . ($av ? '.3rem' : '.7rem') . '">' . $av . htmlspecialchars($n) . ($kn !== '' ? ' <span class="pk-known" title="Known as in the league">(' . htmlspecialchars($kn) . ')</span>' : '') . '</span>';
+        $out .= '<span style="display:inline-flex;align-items:center;gap:.35rem;font-size:.85rem;color:var(--fg-334155, #334155);background:var(--bg-f1f5f9, #f1f5f9);border-radius:999px;padding:.2rem .7rem .2rem ' . ($av ? '.3rem' : '.7rem') . '">' . $av . league_name_html((string)$n, $kn, $known_first) . '</span>';
     }
     return $out . '</div></div>';
 }
@@ -5446,7 +5491,7 @@ function league_invite_account(PDO $db, int $league_id, int $user_id, string $ty
  * two rows are not a pending row and a joined member of the same league.
  */
 function league_fold_pending_into(PDO $db, int $pending_id, int $member_id): bool {
-    $p = $db->prepare('SELECT id, league_id, contact_name FROM league_members WHERE id = ? AND user_id IS NULL');
+    $p = $db->prepare('SELECT id, league_id, contact_name, known_as FROM league_members WHERE id = ? AND user_id IS NULL');
     $p->execute([$pending_id]);
     $pend = db_one($p);
     $m = $db->prepare('SELECT lm.id, lm.league_id, u.username FROM league_members lm JOIN users u ON u.id = lm.user_id WHERE lm.id = ?');
@@ -5459,7 +5504,8 @@ function league_fold_pending_into(PDO $db, int $pending_id, int $member_id): boo
         $db->prepare("UPDATE league_members
                          SET known_as = COALESCE(known_as, CASE WHEN LOWER(TRIM(COALESCE(?, ''))) IN ('', LOWER(?)) THEN NULL ELSE TRIM(?) END)
                        WHERE id = ?")
-           ->execute([(string)($pend['contact_name'] ?? ''), (string)$mem['username'], (string)($pend['contact_name'] ?? ''), $member_id]);
+           // The pending row's own known-as name, if the league gave it one, else the typed name.
+           ->execute([$_pk = (string)(($pend['known_as'] ?? '') !== '' ? $pend['known_as'] : ($pend['contact_name'] ?? '')), (string)$mem['username'], $_pk, $member_id]);
         // A group the member is already in keeps its one row (OR IGNORE).
         $db->prepare('UPDATE OR IGNORE people_group_members SET league_member_id = ? WHERE league_member_id = ?')->execute([$member_id, $pending_id]);
         $db->prepare('DELETE FROM people_group_members WHERE league_member_id = ?')->execute([$pending_id]);

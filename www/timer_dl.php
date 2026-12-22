@@ -327,6 +327,12 @@ if ($action === 'get_state') {
 
     $players = [];
     $players_out = [];
+    // The known-as name, an account's or (a typed-in guest) a pending contact's by its typed name.
+    $tvKnown = "COALESCE(NULLIF(TRIM(lm.known_as), ''), (SELECT TRIM(lp.known_as) FROM league_members lp WHERE pp.user_id IS NULL AND lp.league_id = e.league_id AND lp.user_id IS NULL AND LOWER(TRIM(lp.contact_name)) = LOWER(TRIM(pp.display_name)) AND TRIM(COALESCE(lp.known_as, '')) <> '' LIMIT 1))";
+    $tvFrom = "FROM poker_players pp LEFT JOIN users u ON u.id = pp.user_id
+                            LEFT JOIN poker_sessions ps ON ps.id = pp.session_id LEFT JOIN events e ON e.id = ps.event_id LEFT JOIN leagues lg ON lg.id = e.league_id
+                            LEFT JOIN league_members lm ON lm.league_id = e.league_id AND lm.user_id = pp.user_id AND pp.user_id IS NOT NULL";
+    $tvName = "CASE WHEN lg.known_as_first >= 1 AND " . $tvKnown . " IS NOT NULL THEN " . $tvKnown . " ELSE pp.display_name END AS display_name";
     if ($session_id > 0 && $game_type === 'tournament') {
         // The exact "still in" predicate calc_pool uses. Walk-ins have
         // user_id NULL, so the join leaves their avatar null and the display
@@ -334,10 +340,12 @@ if ($action === 'get_state') {
         // WINNER is a still-in row (eliminate_player / update_status write
         // finish_position = 1 on the last survivor without eliminating them),
         // so the <players> list reads 1st off this list, not players_out.
-        $pq = $db->prepare('SELECT pp.display_name, pp.table_number, pp.seat_number, pp.finish_position, u.avatar_path
-                            FROM poker_players pp LEFT JOIN users u ON u.id = pp.user_id
+        // A league that shows its members by their known-as names (v1.58.0)
+        // has the clock show that name too: a TV has no room for the tag.
+        $pq = $db->prepare("SELECT $tvName, pp.table_number, pp.seat_number, pp.finish_position, u.avatar_path
+                            $tvFrom
                             WHERE pp.session_id = ? AND pp.removed = 0 AND pp.bought_in = 1 AND pp.eliminated = 0
-                            ORDER BY pp.table_number, pp.seat_number LIMIT 100');
+                            ORDER BY pp.table_number, pp.seat_number LIMIT 100");
         $pq->execute([$session_id]);
         foreach ($pq->fetchAll(PDO::FETCH_ASSOC) as $pr) {
             $av = (string)($pr['avatar_path'] ?? '');
@@ -355,10 +363,10 @@ if ($action === 'get_state') {
         // players bust, so the lowest number is the most recent knockout);
         // a row without a place sorts last. No table/seat: eliminate_player
         // NULLs both, and the seat map must never see these rows anyway.
-        $oq = $db->prepare('SELECT pp.display_name, pp.finish_position, u.avatar_path
-                            FROM poker_players pp LEFT JOIN users u ON u.id = pp.user_id
+        $oq = $db->prepare("SELECT $tvName, pp.finish_position, u.avatar_path
+                            $tvFrom
                             WHERE pp.session_id = ? AND pp.removed = 0 AND pp.eliminated = 1
-                            ORDER BY (pp.finish_position IS NULL), pp.finish_position ASC LIMIT 100');
+                            ORDER BY (pp.finish_position IS NULL), pp.finish_position ASC LIMIT 100");
         $oq->execute([$session_id]);
         foreach ($oq->fetchAll(PDO::FETCH_ASSOC) as $orow) {
             $av = (string)($orow['avatar_path'] ?? '');
@@ -377,9 +385,9 @@ if ($action === 'get_state') {
     // playerEliminated trigger edge.
     $lastElim = null;
     if ($session_id > 0 && $game_type === 'tournament') {
-        $lq = $db->prepare('SELECT display_name, finish_position FROM poker_players
-                            WHERE session_id = ? AND removed = 0 AND eliminated = 1
-                            ORDER BY (finish_position IS NULL), finish_position ASC LIMIT 1');
+        $lq = $db->prepare("SELECT $tvName, pp.finish_position $tvFrom
+                            WHERE pp.session_id = ? AND pp.removed = 0 AND pp.eliminated = 1
+                            ORDER BY (pp.finish_position IS NULL), pp.finish_position ASC LIMIT 1");
         $lq->execute([$session_id]);
         if ($lr = db_one($lq, PDO::FETCH_ASSOC)) {
             $lastElim = ['name' => (string)$lr['display_name'],

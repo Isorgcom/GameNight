@@ -726,10 +726,18 @@ function sync_invitees_apply($db, $session_id, array $ops): int {
 function get_players($db, $session_id) {
     // known_as: the name the event's league knows the player by (v1.13.0),
     // shown beside the roster name on the console; NULL off a league event.
-    $stmt = $db->prepare("SELECT pp.*, COALESCE(ei.approval_status, 'approved') as approval_status, lm.known_as
+    // known_first: the league shows it first, screen name in the tag (v1.58.0).
+    // A typed-in guest who is one of the league's pending contacts gets that
+    // contact's known-as name, matched on the name the league typed (v1.58.0).
+    $stmt = $db->prepare("SELECT pp.*, COALESCE(ei.approval_status, 'approved') as approval_status,
+               COALESCE(NULLIF(TRIM(lm.known_as), ''), (SELECT TRIM(lp.known_as) FROM league_members lp
+                    WHERE pp.user_id IS NULL AND lp.league_id = e.league_id AND lp.user_id IS NULL
+                      AND LOWER(TRIM(lp.contact_name)) = LOWER(TRIM(pp.display_name)) AND TRIM(COALESCE(lp.known_as, '')) <> '' LIMIT 1)) AS known_as,
+               COALESCE(lg.known_as_first, 0) AS known_first
         FROM poker_players pp
         LEFT JOIN poker_sessions ps ON ps.id = pp.session_id
         LEFT JOIN events e ON e.id = ps.event_id
+        LEFT JOIN leagues lg ON lg.id = e.league_id
         LEFT JOIN event_invites ei ON ei.event_id = ps.event_id AND LOWER(ei.username) = LOWER(pp.display_name) AND ei.occurrence_date IS NULL
         LEFT JOIN league_members lm ON lm.league_id = e.league_id AND lm.user_id = pp.user_id AND pp.user_id IS NOT NULL
         WHERE pp.session_id = ? AND pp.removed = 0

@@ -395,26 +395,30 @@ function gn_league_member_update(PDO $db, array $actor, int $league_id, int $mem
         }
     }
 
-    $allowed = $linked ? ['known_as'] : ['name', 'email', 'phone'];
+    // A pending contact can carry a known-as name too (v1.58.0): a real name
+    // for the invitation and the league's name for them, kept when they join.
+    $allowed = $linked ? ['known_as'] : ['name', 'email', 'phone', 'known_as'];
     $bad = array_diff(array_keys($body), $allowed);
     if ($bad) {
         return gn_err('unknown_field', $linked
             ? 'For a member with an account only known_as can be changed; their own name, email and phone are theirs to change. Unknown field: ' . implode(', ', $bad) . '.'
-            : 'For a pending contact name, email and phone can be changed. Unknown field: ' . implode(', ', $bad) . '.', 400);
+            : 'For a pending contact name, email, phone and known_as can be changed. Unknown field: ' . implode(', ', $bad) . '.', 400);
     }
     if (!$body) return gn_err('nothing_to_change', 'Send at least one field to change.', 400);
     foreach ($body as $k => $v) {
         if ($v !== null && !is_string($v)) return gn_err('bad_field', "\"$k\" must be text, or null to clear it.", 400);
     }
 
-    if ($linked) {
+    $knownSet = array_key_exists('known_as', $body);
+    if ($knownSet) {
         // Seen by every member of the league, so it is a presentable name,
-        // not a note: short, plain text, cleared when emptied.
-        $v = preg_replace('/[\x00-\x1F\x7F]/', '', trim((string)($body['known_as'] ?? '')));
-        if (mb_strlen($v) > 60) return gn_err('bad_field', 'Keep the name to 60 characters.', 400);
-        $db->prepare('UPDATE league_members SET known_as = ? WHERE id = ?')->execute([$v !== '' ? $v : null, $member_id]);
-        db_log_activity((int)$actor['id'], "set known-as name for member id=$member_id in league id=$league_id");
-    } else {
+        // not a note: short, plain text, cleared when emptied. Checked here,
+        // written after every other field has passed.
+        $knownV = preg_replace('/[\x00-\x1F\x7F]/', '', trim((string)($body['known_as'] ?? '')));
+        if (mb_strlen($knownV) > 60) return gn_err('bad_field', 'Keep the name to 60 characters.', 400);
+        unset($body['known_as']);
+    }
+    if (!$linked && $body) {
         $set = [];
         if (array_key_exists('name', $body)) {
             $v = preg_replace('/[\x00-\x1F\x7F]/', '', trim((string)$body['name']));
@@ -445,6 +449,10 @@ function gn_league_member_update(PDO $db, array $actor, int $league_id, int $mem
             $db->prepare("UPDATE league_members SET $col = ? WHERE id = ?")->execute([$v !== '' ? $v : null, $member_id]);
         }
         db_log_activity((int)$actor['id'], 'updated pending contact id=' . $member_id . ' field=' . implode(',', array_keys($set)) . " in league id=$league_id");
+    }
+    if ($knownSet) {
+        $db->prepare('UPDATE league_members SET known_as = ? WHERE id = ?')->execute([$knownV !== '' ? $knownV : null, $member_id]);
+        db_log_activity((int)$actor['id'], "set known-as name for member id=$member_id in league id=$league_id");
     }
 
     $members = gn_league_members($db, $actor, $league_id);
