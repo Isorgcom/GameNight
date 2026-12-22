@@ -62,7 +62,9 @@ if ($games === null) { http_response_code(400); exit('Bad player key'); }
 $who_params = [str_starts_with($pk, 'g_') ? substr($pk, 2) : (int)$pk];
 
 $player_name = $games ? $games[0]['display_name'] : ($who_params[0] ?? 'Player');
-$player_known = $games && !empty($games[0]['known_as']) && strcasecmp((string)$games[0]['known_as'], (string)$player_name) !== 0 ? (string)$games[0]['known_as'] : '';
+$player_known = $games && !empty($games[0]['known_as']) && (string)$games[0]['known_as'] !== (string)$player_name ? (string)$games[0]['known_as'] : '';
+// A known-as name that only differs in capitals is their name as they spell it (v1.59.2).
+if ($player_known !== '' && strcasecmp($player_known, (string)$player_name) === 0) { $player_name = $player_known; $player_known = ''; }
 if (!$games && str_starts_with($pk, 'g_')) $player_name = substr($pk, 2);
 $knownFirst = max(0, min(2, (int)($league['known_as_first'] ?? 0)));   // v1.58.0: 0 screen name first, 1 known-as first, 2 known-as only
 $is_guest = str_starts_with($pk, 'g_');

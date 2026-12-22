@@ -401,7 +401,7 @@ if (!empty($event['league_id'])) {
     try {
         $kq = $db->prepare("SELECT LOWER(u.username) AS n, lm.known_as FROM league_members lm JOIN users u ON u.id = lm.user_id WHERE lm.league_id = ? AND lm.known_as IS NOT NULL AND lm.known_as <> ''");
         $kq->execute([(int)$event['league_id']]);
-        foreach ($kq->fetchAll() as $r) { if (strcasecmp((string)$r['known_as'], (string)$r['n']) !== 0) $knownByName[$r['n']] = (string)$r['known_as']; }
+        foreach ($kq->fetchAll() as $r) { if ((string)$r['known_as'] !== (string)$r['n']) $knownByName[$r['n']] = (string)$r['known_as']; }
     } catch (Throwable $e) {}
 }
 ?>

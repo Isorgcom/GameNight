@@ -4,7 +4,7 @@
  * URL: /league_invite.php?token=XYZ
  *
  * Looks up a pending league_members row by invite_token. If the viewer is already
- * logged in, auto-link the pending row (if email/phone matches) and redirect.
+ * logged in, link the pending row to them (the link is the proof, v1.59.2) and redirect.
  * Otherwise, bounce the visitor to /register.php with their contact info pre-filled
  * — the signup hook in auth.php will claim the pending row automatically.
  */
@@ -34,9 +34,7 @@ if (!$row) {
     http_response_code(404);
     // Fall through to render a friendly error (below).
 } else {
-    // If a logged-in user lands here and a PROVEN email or phone of theirs matches
-    // the pending row, link it. A detail typed on the profile and never verified
-    // is not evidence that this is the invited person.
+    // A logged-in user who lands here with a contact's link takes that row.
     if ($current && !empty($row['invited_user_id'])) {
         // An invitation addressed to one account: only that account may accept
         // it, and no contact matching is needed (or allowed).
@@ -55,22 +53,17 @@ if (!$row) {
         $mismatch = true;
         $mismatchAccount = true;
     } elseif ($current) {
-        $acct = $db->prepare('SELECT email, phone, email_verified, phone_verified FROM users WHERE id = ?');
-        $acct->execute([(int)$current['id']]);
-        $acct  = $acct->fetch() ?: [];
-        $email = (int)($acct['email_verified'] ?? 0) === 1 ? strtolower(trim((string)($acct['email'] ?? ''))) : '';
-        $phone = (int)($acct['phone_verified'] ?? 0) === 1 ? trim((string)($acct['phone'] ?? '')) : '';
-        $match = false;
-        if ($email !== '' && !empty($row['contact_email']) && strcasecmp($email, (string)$row['contact_email']) === 0) $match = true;
-        if (!$match && $phone !== '' && !empty($row['contact_phone']) && $phone === (string)$row['contact_phone']) $match = true;
-        if ($match) {
-            league_link_pending($db, (int)$row['id'], (int)$current['id']);
-            league_fold_pending($db, (int)$current['id'], (int)$row['league_id']);
-            header('Location: /league.php?id=' . (int)$row['league_id']);
-            exit;
-        }
-        // Logged in but identity doesn't match — show a friendly mismatch page.
-        $mismatch = true;
+        // The invite link itself is the proof, whether or not the account's
+        // proven email or phone matches the contact (a new number, say:
+        // v1.59.2, Bryce's call on issue 202). It was sent to the
+        // contact the host typed, and it is used up here (the link clears
+        // invite_token). An invitation to an account (above) stays that
+        // account's alone.
+        league_link_pending($db, (int)$row['id'], (int)$current['id']);
+        league_fold_pending($db, (int)$current['id'], (int)$row['league_id']);
+        db_log_activity((int)$current['id'], 'accepted league invitation by its link (league id=' . (int)$row['league_id'] . ')');
+        header('Location: /league.php?id=' . (int)$row['league_id']);
+        exit;
     } else {
         // An invitation to an account: sign in first, then come back here.
         if (!empty($row['invited_user_id'])) {
@@ -78,9 +71,12 @@ if (!$row) {
             exit;
         }
         // Not logged in: send them to register with email pre-filled. Signup hook handles the claim.
+        // The link comes back after sign-up, so an account made with other
+        // details (a new phone) is still seen opening it (v1.59.2).
         $qs = http_build_query([
-            'email' => $row['contact_email'] ?? '',
-            'phone' => $row['contact_phone'] ?? '',
+            'email'    => $row['contact_email'] ?? '',
+            'phone'    => $row['contact_phone'] ?? '',
+            'redirect' => '/league_invite.php?token=' . $token,
         ]);
         header('Location: /register.php?' . $qs);
         exit;

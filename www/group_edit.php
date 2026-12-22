@@ -55,9 +55,10 @@ if ($league_id > 0) {
         $acct = $r['user_id'] !== null && $r['username'] !== null;
         $name = (string)($acct ? $r['username'] : $r['contact_name']);
         $known = $acct ? (string)($r['known_as'] ?? '') : '';
+        if ($known !== '' && strcasecmp($known, $name) === 0) { $name = $known; $known = ''; }   // only the capitals differ (v1.59.2)
         $sub = $acct ? '' : trim((string)($r['contact_email'] ?? '') . ((!empty($r['contact_email']) && !empty($r['contact_phone'])) ? '  ·  ' : '') . (string)($r['contact_phone'] ?? ''));
         $people[] = ['id' => (int)$r['id'], 'name' => $name !== '' ? $name : '(no name)',
-                     'known' => strcasecmp($known, $name) !== 0 ? $known : '', 'sub' => $sub, 'pending' => !$acct,
+                     'known' => ($known !== '' && strcasecmp($known, $name) !== 0) ? $known : '', 'sub' => $sub, 'pending' => !$acct,
                      'search' => strtolower($name . ' ' . $known . ' ' . $sub)];
     }
 } else {
