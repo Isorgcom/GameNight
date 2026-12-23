@@ -863,7 +863,8 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                         <option value="">—</option>
                         <option value="0.5">30m</option><option value="1">1h</option><option value="1.5">1.5h</option>
                         <option value="2">2h</option><option value="3">3h</option><option value="4">4h</option>
-                        <option value="5">5h</option><option value="6">6h</option><option value="8">8h</option>
+                        <option value="5">5h</option><option value="6">6h</option><option value="7">7h</option>
+                        <option value="8">8h</option><option value="10">10h</option><option value="12">12h</option>
                     </select>
                 </label>
                 <label class="ef-venue" style="flex:1;min-width:150px">Venue name
@@ -3421,14 +3422,30 @@ function regenWalkinFromEdit() {
     }
 
     // Pre-fill duration from start_time/end_time diff (viewer-tz inputs).
+    // An end at or before the start is the next morning: a game that runs past
+    // midnight is stored that way (issue 207). A length the list does not have
+    // (set through the API, or an older event) gets an option of its own, so
+    // the select never shows "—" and the next save never drops the end time.
     const dur = document.getElementById('eDuration');
+    dur.querySelectorAll('option[data-stored]').forEach(function (o) { o.remove(); });
     const _st_in = ev ? (ev.start_time_input || ev.start_time) : '';
     const _et_in = ev ? (ev.end_time_input   || ev.end_time)   : '';
     if (ev && _st_in && _et_in) {
         const [sh, sm] = _st_in.split(':').map(Number);
         const [eh, em] = _et_in.split(':').map(Number);
-        const diff = (eh * 60 + em) - (sh * 60 + sm);
-        dur.value = diff > 0 ? (diff / 60) : '';
+        let diff = (eh * 60 + em) - (sh * 60 + sm);
+        if (diff <= 0) diff += 1440;
+        const hours = diff / 60;
+        let match = Array.prototype.find.call(dur.options, function (o) { return o.value !== '' && parseFloat(o.value) === hours; });
+        if (!match) {
+            match = document.createElement('option');
+            match.value = String(hours);
+            match.dataset.stored = '1';
+            match.textContent = Math.floor(diff / 60) + 'h' + (diff % 60 ? ' ' + (diff % 60) + 'm' : '');
+            const after = Array.prototype.find.call(dur.options, function (o) { return o.value !== '' && parseFloat(o.value) > hours; });
+            dur.insertBefore(match, after || null);
+        }
+        dur.value = match.value;
     } else {
         dur.value = '';
     }
