@@ -1093,7 +1093,7 @@ function ordinal($n) {
                     <div>
                         <strong><?= htmlspecialchars($e['title']) ?></strong><?php if (!empty($e['cancelled_at'])): ?> <span class="pk-cancelled-tag">Cancelled</span><?php endif; ?>
                         <div style="font-size:.8rem;color:var(--fg-64748b, #64748b)">
-                            <?= htmlspecialchars($e['start_date']) ?>
+                            <?= htmlspecialchars($e['start_date_input'] ?: $e['start_date']) ?>
                             <?php if (!empty($e['start_time'])): ?> &middot; <?= htmlspecialchars($e['start_time_display'] ?: substr($e['start_time'], 0, 5)) ?><?php endif; ?>
                             &middot; <?= htmlspecialchars($e['visibility']) ?>
                         </div>
@@ -1122,7 +1122,7 @@ function ordinal($n) {
                         <div>
                             <strong><?= htmlspecialchars($e['title']) ?></strong><?php if (!empty($e['cancelled_at'])): ?> <span class="pk-cancelled-tag">Cancelled</span><?php endif; ?>
                             <div style="font-size:.8rem;color:var(--fg-64748b, #64748b)">
-                                <?= htmlspecialchars($e['start_date']) ?>
+                                <?= htmlspecialchars($e['start_date_input'] ?: $e['start_date']) ?>
                                 <?php if (!empty($e['start_time'])): ?> &middot; <?= htmlspecialchars($e['start_time_display'] ?: substr($e['start_time'], 0, 5)) ?><?php endif; ?>
                                 &middot; <?= htmlspecialchars($e['visibility']) ?>
                             </div>

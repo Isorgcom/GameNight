@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.60.1] - 2026-12-23
+
+### Fixed
+
+- **A league's Events tab shows each game on the right day for the person looking.** The time next to each game was in the viewer's own time zone, but the date beside it was the one stored in the site's zone, so for someone far enough away the two disagreed: a 7 PM Central game read "Jan 1 · 1:00am" from UTC when it is 1 AM on Jan 2 there. The date now comes from the same conversion as the time (`start_date_input` in `www/league.php`). Nobody in the site's own time zone saw a difference.
+
 ## [v1.60.0] - 2026-12-23
 
 ### Fixed
