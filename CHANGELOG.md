@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.60.0] - 2026-12-23
+
 ### Fixed
 
 - **The message that finds out a guest replied STOP still arrives, by email.** Since 1.50.0 a number that replied STOP gets its messages by email, but the site only learns of a stop that happened before it kept track when the text provider refuses a text to that number. That refused message was lost: nothing sent it again. `send_notification()` (`www/auth.php`) now sends that one message by email when the guest has an address on file and their contact preference is text only; with text and email both picked, the email has already gone. A text that fails for any other reason is not turned into an email. Operator note: the one number on live that Surge had refused before 1.50.0 and the site had not marked was marked as stopped by hand on 2026-12-23.
