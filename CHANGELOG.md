@@ -11,6 +11,19 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The message that finds out a guest replied STOP still arrives, by email.** Since 1.50.0 a number that replied STOP gets its messages by email, but the site only learns of a stop that happened before it kept track when the text provider refuses a text to that number. That refused message was lost: nothing sent it again. `send_notification()` (`www/auth.php`) now sends that one message by email when the guest has an address on file and their contact preference is text only; with text and email both picked, the email has already gone. A text that fails for any other reason is not turned into an email. Operator note: the one number on live that Surge had refused before 1.50.0 and the site had not marked was marked as stopped by hand on 2026-12-23.
+
+### Changed
+
+- **A league opens on its Events tab, and the posts tab is called Posts.** The first tab on a league page used to carry the league's name, which is already the page heading, and it was the tab the page opened on. The strip now reads Events, Posts, Rules, Members, Stats: a member arriving at a league usually wants the next game, and links to a post still go to the Posts tab. When a league has no game coming up and none in the last 30 days, the Events tab now says so and offers the past year, instead of "No events yet" (`www/league.php`). Suggested by TheYeti on the PokerChipForum thread (post 3003343). Issue 205.
+
+### Added
+
+- **A league's tabs are a grid of buttons on a phone.** The strip ran off the right edge of a phone's screen, so a member could miss that Members and Stats were there at all. On a screen 720px wide or less the tabs are now buttons in rows of three, each big enough to tap, and the owner's and managers' tabs (Requests, Settings and API) sit under a Manage button that opens them below and shows how many join requests are waiting. A computer keeps the strip. Issue 205.
+- **A Rules tab on the league page.** The league's rules had a page of their own but no tab, so the only way in was the League Rules button in the header. The tab shows when the league has rules, and to the owner and managers when it has none yet, with Write the rules. Issue 205.
+
 ## [v1.59.4] - 2026-12-23
 
 ### Fixed

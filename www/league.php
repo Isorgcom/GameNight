@@ -219,11 +219,13 @@ if ($canManageMembers && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['actio
 }
 
 $allowed_tabs = ['members', 'events', 'posts', 'stats', 'requests', 'settings', 'rules', 'api'];
-$tab = $_GET['tab'] ?? 'posts';
-if (!in_array($tab, $allowed_tabs, true)) $tab = 'posts';
-if ($tab === 'requests' && !$canManageMembers) $tab = 'posts';
-if ($tab === 'settings' && !$isOwner)          $tab = 'posts';
-if ($tab === 'api'      && !$isOwner)          $tab = 'posts';
+// Events is the first tab and the one a league opens on (issue 205): a member
+// arriving at a league usually wants the next game. Posts links carry tab=posts.
+$tab = $_GET['tab'] ?? 'events';
+if (!in_array($tab, $allowed_tabs, true)) $tab = 'events';
+if ($tab === 'requests' && !$canManageMembers) $tab = 'events';
+if ($tab === 'settings' && !$isOwner)          $tab = 'events';
+if ($tab === 'api'      && !$isOwner)          $tab = 'events';
 
 // Membership gate: a visible (non-hidden) league still exposes its member-only
 // content — posts, roster, events, stats, rules — to members and admins only.
@@ -468,6 +470,24 @@ function ordinal($n) {
         .lg-tabs { display: flex; gap: .25rem; border-bottom: 1.5px solid var(--bd-e2e8f0, #e2e8f0); margin-bottom: 1rem; overflow-x: auto; }
         .lg-tab { padding: .6rem 1rem; font-weight: 600; color: var(--fg-64748b, #64748b); border-bottom: 2.5px solid transparent; text-decoration: none; white-space: nowrap; }
         .lg-tab.active { color: var(--fg-2563eb, #2563eb); border-bottom-color: #2563eb; }
+        /* Phones: the tabs as a grid of buttons, owner and manager tabs under Manage. */
+        .lg-tabgrid { display: none; }
+        @media (max-width: 720px) {
+            .lg-tabs { display: none; }
+            .lg-tabgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; margin-bottom: 1rem; }
+            .lg-tg { display: flex; align-items: center; justify-content: center; gap: .3rem; min-block-size: 44px; padding: .45rem .25rem;
+                     border: 1.5px solid var(--bd-e2e8f0, #e2e8f0); border-radius: 9px; background: var(--bg-ffffff, #ffffff);
+                     color: var(--fg-475569, #475569); font: inherit; font-size: .82rem; font-weight: 600; text-align: center;
+                     text-decoration: none; white-space: nowrap; cursor: pointer; }
+            .lg-tg:hover { text-decoration: none; border-color: var(--bd-cbd5e1, #cbd5e1); }
+            .lg-tg.active { background: #2563eb; border-color: #2563eb; color: #ffffff; }
+            .lg-tg-mng { border-style: dashed; }
+            .lg-tg-mng.active { border-style: solid; }
+            .lg-tg-mng[aria-expanded="true"] span { display: inline-block; transform: rotate(180deg); }
+            .lg-tg-panel { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; padding: .4rem;
+                           border: 1.5px dashed var(--bd-cbd5e1, #cbd5e1); border-radius: 10px; }
+            .lg-tg-panel[hidden] { display: none; }
+        }
         .lg-card { background: var(--bg-ffffff, #ffffff); border: 1.5px solid var(--bd-e2e8f0, #e2e8f0); border-radius: 10px; padding: .9rem 1.1rem; margin-bottom: .5rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
         .lg-btn { background: #2563eb; color: #fff; border: none; border-radius: 6px; padding: .4rem .8rem; font-size: .8rem; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-block; }
         .lg-btn:hover { background: #1d4ed8; }
@@ -707,21 +727,43 @@ function ordinal($n) {
         </div>
     </div>
 
+    <?php
+    // One list of tabs, drawn twice: the strip on a computer, and on a phone a
+    // grid of buttons with the owner and manager tabs under Manage (issue 205).
+    $lgTabList = [];
+    if ($isMember) {
+        $lgTabList[] = ['events',  'Events (' . count($leagueEvents) . ')'];
+        $lgTabList[] = ['posts',   'Posts'];
+        if ($rulesPost || $canPost) $lgTabList[] = ['rules', 'Rules'];
+        $lgTabList[] = ['members', 'Members (' . $member_count . ')'];
+        $lgTabList[] = ['stats',   'Stats'];
+    }
+    if ($canManageMembers) $lgTabList[] = ['requests', 'Requests (' . count($requests) . ')', true];
+    if ($isOwner) { $lgTabList[] = ['settings', 'Settings', true]; $lgTabList[] = ['api', 'API', true]; }
+    $lgTabMain   = array_values(array_filter($lgTabList, fn($t) => empty($t[2])));
+    $lgTabManage = array_values(array_filter($lgTabList, fn($t) => !empty($t[2])));
+    $lgMngOn     = in_array($tab, array_column($lgTabManage, 0), true);
+    $lgTabLink   = function (array $t, string $cls) use ($tab, $league_id): string {
+        $on = $tab === $t[0];
+        return '<a class="' . $cls . ($on ? ' active' : '') . '" href="?id=' . $league_id . '&amp;tab=' . $t[0] . '"'
+             . ($on ? ' aria-current="page"' : '') . '>' . htmlspecialchars($t[1]) . '</a>';
+    };
+    ?>
     <div class="lg-tabs">
-        <?php if ($isMember): ?>
-        <a class="lg-tab<?= $tab==='posts'    ? ' active' : '' ?>" href="?id=<?= $league_id ?>&tab=posts"><?= htmlspecialchars($league['name']) ?></a>
-        <a class="lg-tab<?= $tab==='members'  ? ' active' : '' ?>" href="?id=<?= $league_id ?>&tab=members">Members (<?= $member_count ?>)</a>
-        <a class="lg-tab<?= $tab==='events'   ? ' active' : '' ?>" href="?id=<?= $league_id ?>&tab=events">Events (<?= count($leagueEvents) ?>)</a>
-        <a class="lg-tab<?= $tab==='stats'    ? ' active' : '' ?>" href="?id=<?= $league_id ?>&tab=stats">Stats</a>
-        <?php endif; ?>
-        <?php if ($canManageMembers): ?>
-        <a class="lg-tab<?= $tab==='requests' ? ' active' : '' ?>" href="?id=<?= $league_id ?>&tab=requests">Requests (<?= count($requests) ?>)</a>
-        <?php endif; ?>
-        <?php if ($isOwner): ?>
-        <a class="lg-tab<?= $tab==='settings' ? ' active' : '' ?>" href="?id=<?= $league_id ?>&tab=settings">Settings</a>
-        <a class="lg-tab<?= $tab==='api'      ? ' active' : '' ?>" href="?id=<?= $league_id ?>&tab=api">API</a>
+        <?php foreach ($lgTabList as $t) echo $lgTabLink($t, 'lg-tab'); ?>
+    </div>
+    <?php if ($lgTabList): ?>
+    <div class="lg-tabgrid" role="navigation" aria-label="League sections">
+        <?php foreach ($lgTabMain as $t) echo $lgTabLink($t, 'lg-tg'); ?>
+        <?php if ($lgTabManage): ?>
+        <button type="button" class="lg-tg lg-tg-mng<?= $lgMngOn ? ' active' : '' ?>" aria-expanded="<?= $lgMngOn ? 'true' : 'false' ?>" aria-controls="lgMngPanel"
+                data-act="toggleLgManage" data-a1="@self">Manage<?= ($canManageMembers && count($requests)) ? ' (' . count($requests) . ')' : '' ?> <span aria-hidden="true">&#9662;</span></button>
+        <div class="lg-tg-panel" id="lgMngPanel"<?= $lgMngOn ? '' : ' hidden' ?>>
+            <?php foreach ($lgTabManage as $t) echo $lgTabLink($t, 'lg-tg'); ?>
+        </div>
         <?php endif; ?>
     </div>
+    <?php endif; ?>
 
     <?php if ($tab === 'preview'): ?>
         <div class="lg-card" style="display:block">
@@ -1033,7 +1075,12 @@ function ordinal($n) {
 
     <?php elseif ($tab === 'events'): ?>
         <?php if (empty($leagueUpcoming) && empty($leaguePast)): ?>
+            <?php if ($leagueEvents): /* older games exist, past the window: say so, now that a league opens here */ ?>
+            <div class="lg-empty">No upcoming games, and none in the last <?= $lg_past_days ?> days.
+                <?php if ($lg_past_days < 365): ?><a href="?id=<?= $league_id ?>&amp;tab=events&amp;past_days=365">Show the past year</a>.<?php endif; ?></div>
+            <?php else: ?>
             <div class="lg-empty">No events yet. <a href="/calendar.php?league_id=<?= $league_id ?>">Create one</a>.</div>
+            <?php endif; ?>
         <?php else: ?>
 
             <h3 style="font-size:.8rem;font-weight:600;color:var(--fg-64748b, #64748b);text-transform:uppercase;letter-spacing:.07em;margin:.25rem 0 .75rem">
@@ -2474,6 +2521,13 @@ function decide(reqId, action) {
     post({ action: action, request_id: reqId }).then(function(j) {
         if (j.ok) location.reload(); else pkAlert(j.error || 'Failed');
     });
+}
+// Phone tab grid: Manage opens the owner and manager tabs below it.
+function toggleLgManage(btn) {
+    var p = document.getElementById('lgMngPanel');
+    if (!p) return;
+    p.hidden = !p.hidden;
+    btn.setAttribute('aria-expanded', p.hidden ? 'false' : 'true');
 }
 async function leaveLeague() {
     if (!(await pkConfirm('Leave this league? You can request to rejoin later.'))) return;

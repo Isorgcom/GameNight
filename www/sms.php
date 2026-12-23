@@ -326,6 +326,7 @@ function sms_sign(string $body): string {
  * it accepts means texts are back on.
  */
 function send_sms(string $to, string $body, bool $append_optout = true, bool $answering = false): ?string {
+    $GLOBALS['_sms_refused_optout'] = false;   // read by send_notification() for its email fallback
     $e164 = sms_normalize_phone($to);
     if (!$e164) return 'Invalid phone number.';
 
@@ -394,6 +395,7 @@ function send_sms(string $to, string $body, bool $append_optout = true, bool $an
         // message goes by email and the hosts are told; for a number that
         // stopped before the site kept track, this is where it is found.
         sms_optout_stop($e164, 'refused', (string)$provider);
+        $GLOBALS['_sms_refused_optout'] = true;
     } elseif ($err === null && $stopped && $provider === 'surge') {
         sms_optout_start($e164, 'accepted');
     }

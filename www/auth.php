@@ -1774,6 +1774,15 @@ function send_notification(string $username, string $email, string $phone, strin
     if ($doSms) {
         require_once __DIR__ . '/sms.php';
         $err = send_sms($phone, $smsBody);
+        if ($err !== null && !$doEmail && $email !== '' && !empty($GLOBALS['_sms_refused_optout'])) {
+            // The provider refused this text because the number replied STOP
+            // before the site knew (send_sms() has just noted the stop). This
+            // one message goes by email, as every later one will, instead of
+            // being lost. The refused text stays in the send log.
+            require_once __DIR__ . '/mail.php';
+            $mailErr = send_email($email, $username, $subject, $htmlBody, true, $attachments);
+            $err = $mailErr === null ? null : $err . ' (and by email: ' . $mailErr . ')';
+        }
         if ($err !== null) $errors[] = 'sms: ' . $err;
     }
     if ($doWhatsApp) {
