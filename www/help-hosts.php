@@ -87,14 +87,14 @@ $allow_reg   = get_setting('allow_registration', '1') === '1';
         <p>The core fields:</p>
         <ul>
             <li><strong>League</strong>: the group this event belongs to, or <strong>None</strong>.</li>
-            <li><strong>Who can join</strong>: <em>Invited players only</em> (just the people you invite can see it and join), <em>All league members</em> (everyone in the league can see it and join, or ask to), or <em>Anyone (public)</em>, for site admins.</li>
+            <li><strong>Who Can Join</strong>: <em>Invited Players Only</em> (just the people you invite can see it and join), <em>All League Members</em> (everyone in the league can see it and join, or ask to), or <em>Anyone (Public)</em>, for site admins.</li>
             <li>The <strong>colour</strong> swatch beside the heading tags the event on the calendar.</li>
             <li><strong>Title</strong> (required), <strong>Date</strong> (required; today to start), <strong>Time</strong> (7:00 PM to start) and <strong>Duration</strong> (30m to 8h, or none).</li>
             <li><strong>Venue name</strong> and <strong>Address</strong>, both optional; the event page turns an address into an <em>Open in Maps</em> link.</li>
         </ul>
         <p>Need notes for guests? Click <strong>+ Description</strong>. Then the buttons at the right of the toolbar: with nobody on the guest list yet there is just <strong>Add Event</strong>. Once you have added guests it reads <strong>Save without sending</strong>, beside a green <strong>Save &amp; Send Invites</strong> that saves and sends every invitation straight away. Either way you land on the event's page, and anything unsent can be sent from there.</p>
         <img class="help-shot" width="1600" height="331" loading="lazy" decoding="async" src="/img/help/event-create.png?v=<?= @filemtime(__DIR__ . '/img/help/event-create.png') ?: 0 ?>" alt="The Add Event page with a title, date and venue filled in, the Poker and Reminders toggles on, and a single Add Event button">
-        <div class="hint"><strong>Who can join</strong> controls who can <em>see</em> the event and put themselves on it. Sending invitations is a separate step (next): with <em>Invited players only</em> you can invite people, even in waves, without the rest of your league seeing the game or joining it before their turn.</div>
+        <div class="hint"><strong>Who Can Join</strong> controls who can <em>see</em> the event and put themselves on it. Sending invitations is a separate step (next): with <em>Invited Players Only</em> you can invite people, even in waves, without the rest of your league seeing the game or joining it before their turn.</div>
     </div>
 
     <div class="help-step">

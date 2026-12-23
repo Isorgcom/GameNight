@@ -188,6 +188,17 @@ $ev = $db->prepare(
 $ev->execute([$league_id, $today]);
 $events = $ev->fetchAll();
 
+// For the owner and managers only: how many upcoming games are left off
+// because they are set to Invited Players Only (v1.59.3), so an empty list
+// is not a mystery. Nobody else learns that such games exist.
+$hiddenGames = 0;
+if ($user && in_array(league_role($league_id, (int)$user['id']), ['owner', 'manager'], true)) {
+    $hg = $db->prepare("SELECT COUNT(*) FROM events WHERE league_id = ? AND visibility = 'invitees_only'
+                          AND cancelled_at IS NULL AND COALESCE(NULLIF(end_date, ''), start_date) >= ?");
+    $hg->execute([$league_id, $today]);
+    $hiddenGames = (int)db_val($hg);
+}
+
 // Each row links somewhere the viewer may go (v1.54.2): the event itself when
 // they can already see it, otherwise this page's join view for that game
 // (?event=<id>), which shows only what the row shows. event.php still does
@@ -358,6 +369,7 @@ $autoJoin = $user && $myRole === null && !$pending && ($_GET['join'] ?? '') === 
         .lp-table th { text-align: left; font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--fg-64748b, #64748b); background: var(--bg-f8fafc, #f8fafc); padding: .55rem .8rem; border-bottom: 1px solid var(--bd-e2e8f0, #e2e8f0); }
         .lp-table td { padding: .55rem .8rem; border-bottom: 1px solid var(--bd-f1f5f9, #f1f5f9); font-size: .92rem; color: var(--fg-334155, #334155); }
         .lp-table tr:last-child td { border-bottom: none; }
+        .lp-hidden-note { color: var(--fg-1e40af, #1e40af); background: var(--bg-eff6ff, #eff6ff); border: 1px solid var(--bd-bfdbfe, #bfdbfe); border-radius: 10px; padding: .7rem .9rem; font-size: .85rem; margin-bottom: .75rem; }
         .lp-empty { color: var(--fg-64748b, #64748b); font-size: .9rem; background: var(--bg-f8fafc, #f8fafc); border: 1px dashed var(--bd-cbd5e1, #cbd5e1); border-radius: 10px; padding: 1rem; }
         .lp-cal { margin: 0 0 1.25rem; background: var(--bg-f8fafc, #f8fafc); border: 1px solid var(--bd-e2e8f0, #e2e8f0); border-radius: 10px; padding: 1rem; }
         .lp-cal[hidden] { display: none; }
@@ -498,6 +510,9 @@ $renderJoin = function () use ($myRole, $pending, $user, $league, $league_id, $j
 
     <div class="lp-section">
         <h2>&#128197; Upcoming events</h2>
+        <?php if ($hiddenGames > 0): ?>
+            <div class="lp-hidden-note" role="note"><?= $hiddenGames ?> upcoming game<?= $hiddenGames === 1 ? ' is' : 's are' ?> not listed here because <?= $hiddenGames === 1 ? 'it is' : 'they are' ?> set to <strong>Invited Players Only</strong>. Only games set to <strong>All League Members</strong> show on this page. Only you and the league's managers see this note.</div>
+        <?php endif; ?>
         <?php if (!$events): ?>
             <div class="lp-empty">No upcoming events are scheduled right now. Check back soon.</div>
         <?php else: foreach ($events as $e):

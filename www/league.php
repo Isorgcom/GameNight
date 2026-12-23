@@ -2061,6 +2061,10 @@ function ordinal($n) {
                     posts you've shared with a public link, and a top-5 leaderboard with shortened names
                     &mdash; never member contact info, attendee lists, or the invite link.
                 </p>
+                <p style="font-size:.85rem;color:var(--fg-64748b, #64748b);margin:0 0 .75rem">
+                    Only games set to <strong>All League Members</strong> are listed there. A game set to
+                    <strong>Invited Players Only</strong> stays private and is left off.
+                </p>
                 <label style="display:flex;align-items:center;gap:.5rem;font-size:.9rem;margin-bottom:.65rem">
                     <input type="checkbox" id="ppEnabled" data-act-change="ppToggleSeo" <?= (int)($league['public_page'] ?? 0) === 1 ? 'checked' : '' ?>>
                     <span>Enable public page</span>

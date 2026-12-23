@@ -11,6 +11,16 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.59.3] - 2026-12-23
+
+### Changed
+
+- **The Who Can Join choices are in Title Case.** The event editor reads "Who Can Join", "Invited Players Only", "All League Members" and "Anyone (Public)", as TheYeti asked on the PokerChipForum thread (post 3003136); the Host Guide matches.
+
+### Added
+
+- **A league's public page says why a game is missing from it.** Only games set to All League Members are listed there, so a league whose games are all Invited Players Only showed "No upcoming events" with no reason given (TheYeti, post 3003117). The owner and managers now see a note on the public page saying how many upcoming games are left off and why, and the Public page card on the league's Settings tab says which games are listed. Nobody else learns those games exist (`www/league_public.php`, `www/league.php`).
+
 ## [v1.59.2] - 2026-12-22
 
 ### Changed

@@ -846,11 +846,11 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                         <?php endforeach; ?>
                     </select>
                 </label>
-                <label class="ef-vis">Who can join
+                <label class="ef-vis">Who Can Join
                     <select name="visibility" id="eVisibility">
-                        <option value="invitees_only">Invited players only</option>
-                        <option value="league" id="eVisLeagueOpt" disabled>All league members</option>
-                        <?php if ($isAdmin): ?><option value="public">Anyone (public)</option><?php endif; ?>
+                        <option value="invitees_only">Invited Players Only</option>
+                        <option value="league" id="eVisLeagueOpt" disabled>All League Members</option>
+                        <?php if ($isAdmin): ?><option value="public">Anyone (Public)</option><?php endif; ?>
                     </select>
                 </label>
                 <label class="edit-title-label"><span>Title <span class="req" aria-hidden="true" title="Required">*</span></span>
@@ -3141,7 +3141,7 @@ function leagueChangeAsked() {
     var msg = next !== '0'
         ? 'Moving this event to <strong>' + esc(nameOf(next)) + '</strong> does more than change who you can pick from:'
           + '<ul style="margin:.5rem 0 .6rem 1.1rem;padding:0">'
-          + '<li>its members can see and join the event when Who can join is All league members</li>'
+          + '<li>its members can see and join the event when Who Can Join is All League Members</li>'
           + '<li>its owner and managers can run the game</li>'
           + '<li>guests who are not members are invited to join the league</li>'
           + '<li>the game counts in its standings</li></ul>'
