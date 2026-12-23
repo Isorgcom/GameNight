@@ -414,16 +414,28 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
     $_site_tz_for_post   = new DateTimeZone(get_setting('timezone', 'UTC'));
     if ($_viewer_tz_for_post->getName() !== $_site_tz_for_post->getName()) {
         $_sd_viewer = $sd; // capture original viewer-tz date for the end-time calc
+        $_st_viewer = $st; // and the start time, to tell a game that runs past midnight
         if ($st !== null) {
             $_conv = form_datetime_to_site_tz($sd, $st, $_viewer_tz_for_post, $_site_tz_for_post);
             $sd = $_conv['date']; $st = $_conv['time'];
         }
         if ($et !== null) {
             $_end_date_in = $ed ?: $_sd_viewer; // user's intended end date in viewer tz
+            // The editor posts no end_date. An end at or before the start is the
+            // next morning (a game that runs past midnight), so convert it from
+            // the next day: from the start's own date it can land a day early.
+            if (!$ed && $_st_viewer !== null && substr($et, 0, 5) <= substr($_st_viewer, 0, 5)) {
+                $_end_date_in = (new DateTime($_sd_viewer))->modify('+1 day')->format('Y-m-d');
+            }
             $_conv = form_datetime_to_site_tz($_end_date_in, $et, $_viewer_tz_for_post, $_site_tz_for_post);
             $et = $_conv['time'];
-            // Only persist end_date if it differs from the converted start date
-            $ed = ($_conv['date'] !== $sd) ? $_conv['date'] : null;
+            // Only persist end_date if it differs from the converted start date.
+            // An end on the next morning, before the start's time, is stored the
+            // way the editor stores it in the site's own zone: no end_date, and
+            // every reader rolls an end at or before the start forward a day.
+            $_next = $st !== null ? (new DateTime($sd))->modify('+1 day')->format('Y-m-d') : null;
+            if ($_conv['date'] === $sd || ($_conv['date'] === $_next && $et <= substr($st, 0, 5))) $ed = null;
+            else $ed = $_conv['date'];
         }
     }
 
