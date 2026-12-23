@@ -11,6 +11,8 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.59.4] - 2026-12-23
+
 ### Fixed
 
 - **A game that runs past midnight keeps its Duration.** The event editor stores an end time, not a duration, and worked the duration back out as end minus start when the event was opened again. A 7 PM game of 6 hours ends at 1 AM, so that came out negative: Duration showed "—", and the next save, even one that changed something else, cleared the end time. The editor now reads an end at or before the start as the next morning, and a length its list does not have (set through the API or on an older event) gets an option of its own instead of a blank. The list also gains 7h, 10h and 12h. For a host whose time zone differs from the site's, `_event_save.php` now converts an end past midnight from the next day, so a late game cannot be stored with an end date before its start. Reported by TheYeti on the PokerChipForum thread (post 3003356). Issue 207.
