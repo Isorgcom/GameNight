@@ -1124,7 +1124,13 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                         <div class="ee-cohosts-head">
                             <span class="ee-cohosts-title">Co-hosts</span>
                             <button type="button" class="ee-tip" id="eCohostTipBtn" data-act="toggleCohostTip" aria-label="About co-hosts" aria-describedby="eCohostTip" aria-expanded="false">?</button>
-                            <span class="ee-tip-text" id="eCohostTip" role="tooltip">A co-host helps you with this game. Tick what each one may do. With nothing ticked they can only look, the way a guest does. Someone added here is not on the guest list and takes no seat. To make a guest a co-host, turn on Mgr on their row.</span>
+                            <span class="ee-tip-text" id="eCohostTip" role="tooltip">A co-host helps you with this game. Tick what each one may do.<br><br>
+<b>Guests</b>: add or remove guests, answer for a guest, approve someone who asked to come, give a seat, use the share link.<br>
+<b>Send</b>: send invitations and waves, reminders, messages to guests and polls, and read text replies.<br>
+<b>Edit</b>: change the date, time, place and settings, and the invite design.<br>
+<b>Game</b>: run check-in, the Table Manager, the timer and displays, and handle the money.<br><br>
+With nothing ticked (On the Rail) they can only look, the way a guest does, and get no host notices. Cancelling or deleting the game takes all four.<br><br>
+Someone added here is not on the guest list and takes no seat. To make a guest a co-host, turn on Mgr on their row.</span>
                         </div>
                         <div class="ee-cohost-rows" id="eCohostChips" aria-live="polite"></div>
                         <div class="ee-cohost-key" id="eCohostKey">
@@ -1896,7 +1902,7 @@ function coRow(n, playing) {
 document.addEventListener('DOMContentLoaded', function () {
     if (EE_RIGHTS.full) return;
     var lock = function (sel) { document.querySelectorAll(sel).forEach(function (el) { el.inert = true; el.classList.add('ee-locked'); }); };
-    if (!EE_RIGHTS.edit)   lock('#editForm .edit-top-bar, #editForm .edit-toolbar, #editForm .edit-poker-bar, #editForm .edit-desc-wrap');
+    if (!EE_RIGHTS.edit)   lock('#editForm .edit-top-bar, #editForm .edit-poker-bar, #editForm .edit-desc-wrap, #ePokerRow, #eRemRow, #eGuestOptsDD, #eDescToggle');   // not the whole toolbar: Save and Cancel live in it
     if (!EE_RIGHTS.guests) lock('#editForm .edit-invite-panel');
     document.body.classList.toggle('ee-no-send', !EE_RIGHTS.send);
     document.body.classList.toggle('ee-no-edit', !EE_RIGHTS.edit);

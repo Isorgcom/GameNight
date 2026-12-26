@@ -11,6 +11,16 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.63.1] - 2026-12-26
+
+### Changed
+
+- **The ? beside Co-hosts says what each tick box does.** The hint in the event editor's Co-hosts box now lists Guests, Send, Edit and Game with what each one allows, what On the Rail means, and that cancelling or deleting a game takes all four. `www/event_edit.php`.
+
+### Fixed
+
+- **A co-host who may change only the guest list can save.** In 1.63.0 the editor greyed out the whole toolbar for a co-host with Guests but not Edit, and Save Changes is in that toolbar, so on a computer they could change the list and not save it. Only the event's own settings are greyed out now. `www/event_edit.php`.
+
 ## [v1.63.0] - 2026-12-26
 
 ### Added
