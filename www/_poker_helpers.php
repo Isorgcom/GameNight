@@ -424,6 +424,18 @@ function pk_cash_box_save(PDO $db, int $session_id, int $user_id, array $f): voi
     }
 }
 
+/**
+ * The pool as a timer screen may have it: without the cash box. A timer is
+ * opened by its key with no sign-in (the TV, a guest's phone), and what the
+ * host started with, kept in tips and counted is the host's alone. Neither
+ * timer script reads a box_* key.
+ */
+function pool_for_timer(?array $pool): ?array {
+    if (!$pool) return $pool;
+    foreach (array_keys($pool) as $k) if (strncmp((string)$k, 'box_', 4) === 0) unset($pool[$k]);
+    return $pool;
+}
+
 function calc_pool($db, $session_id) {
     $sess = $db->prepare('SELECT buyin_amount, rebuy_amount, addon_amount, rebuys_included, addons_included, addons_share_rebuys, starting_chips, addon_chips, game_type, bounty_amount, jackpot_amount, bounty_optional, jackpot_optional, payout_round, cash_float, tips, cash_counted FROM poker_sessions WHERE id = ?');
     $sess->execute([$session_id]);

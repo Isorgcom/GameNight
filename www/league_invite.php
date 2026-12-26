@@ -3,8 +3,9 @@
  * League invite landing page.
  * URL: /league_invite.php?token=XYZ
  *
- * Looks up a pending league_members row by invite_token. If the viewer is already
- * logged in, link the pending row to them (the link is the proof, v1.59.2) and redirect.
+ * Looks up a pending league_members row by invite_token. A signed-in viewer is
+ * asked first ("Join <league>?") and the row is linked to them only when they
+ * press Join: a POST with a CSRF token. Opening the link changes nothing.
  * Otherwise, bounce the visitor to /register.php with their contact info pre-filled
  * — the signup hook in auth.php will claim the pending row automatically.
  */
@@ -34,31 +35,27 @@ if (!$row) {
     http_response_code(404);
     // Fall through to render a friendly error (below).
 } else {
-    // A logged-in user who lands here with a contact's link takes that row.
-    if ($current && !empty($row['invited_user_id'])) {
-        // An invitation addressed to one account: only that account may accept
-        // it, and no contact matching is needed (or allowed).
-        if ((int)$row['invited_user_id'] === (int)$current['id']) {
-            // The typed name becomes the league's known-as name for this
-            // member (unless it is just the screen name, which an invitation
-            // to an account stores there).
-            // Becomes their membership, or is folded into the one they already
-            // have when they joined by the league's link first (v1.53.1).
-            league_link_pending($db, (int)$row['id'], (int)$current['id']);
-            league_fold_pending($db, (int)$current['id'], (int)$row['league_id']);
-            db_log_activity((int)$current['id'], 'accepted league invitation (league id=' . (int)$row['league_id'] . ')');
-            header('Location: /league.php?id=' . (int)$row['league_id']);
-            exit;
-        }
+    // Joining is a state change, so it takes a press of Join: a POST with a
+    // CSRF token. From 1.59.2 until this fix the link joined on a bare GET
+    // for any signed-in account, so a league owner could hand someone a link
+    // (SameSite=Lax still sends the cookie on a clicked link) and one click
+    // made them a member, with their email and phone on the owner's Members
+    // tab. The same GET-renders / POST-writes split as join_league.php.
+    $forMe = empty($row['invited_user_id']) || ($current && (int)$row['invited_user_id'] === (int)$current['id']);
+    if ($current && !$forMe) {
+        // An invitation addressed to one account is that account's alone.
         $mismatch = true;
         $mismatchAccount = true;
+    } elseif ($current && league_role((int)$row['league_id'], (int)$current['id']) === null
+              && ($_SERVER['REQUEST_METHOD'] !== 'POST' || !csrf_verify())) {
+        $confirm = true;   // rendered below
     } elseif ($current) {
-        // The invite link itself is the proof, whether or not the account's
-        // proven email or phone matches the contact (a new number, say:
-        // v1.59.2, Bryce's call on issue 202). It was sent to the
-        // contact the host typed, and it is used up here (the link clears
-        // invite_token). An invitation to an account (above) stays that
-        // account's alone.
+        // Pressed Join, or already a member (the hand-added row is only folded
+        // into the membership they have, which shows the owner nothing new).
+        // The link is the proof, whether or not the account's proven email or
+        // phone matches the contact (a new number, say: v1.59.2, issue 202);
+        // it is used up here (the link clears invite_token). The typed name
+        // becomes the league's known-as name unless it is the screen name.
         league_link_pending($db, (int)$row['id'], (int)$current['id']);
         league_fold_pending($db, (int)$current['id'], (int)$row['league_id']);
         db_log_activity((int)$current['id'], 'accepted league invitation by its link (league id=' . (int)$row['league_id'] . ')');
@@ -95,7 +92,9 @@ if (!$row) {
         .li-card { background: var(--bg-ffffff, #ffffff); border: 1.5px solid var(--bd-e2e8f0, #e2e8f0); border-radius: 10px; padding: 1.5rem; text-align: center; }
         .li-card h1 { font-size: 1.35rem; margin: 0 0 .75rem; color: var(--fg-1e293b, #1e293b); }
         .li-card p  { color: var(--fg-64748b, #64748b); margin: 0 0 1rem; font-size: .95rem; }
-        .li-btn { background: #2563eb; color: #fff; padding: .55rem 1.1rem; border-radius: 6px; text-decoration: none; font-weight: 600; display: inline-block; }
+        .li-btn { background: #2563eb; color: #fff; padding: .55rem 1.1rem; border-radius: 6px; text-decoration: none; font-weight: 600; display: inline-block; border: 0; font-size: 1rem; font-family: inherit; cursor: pointer; }
+        .li-note { font-size: .88rem; }
+        .li-skip { display: inline-block; margin-top: .9rem; color: var(--fg-64748b, #64748b); font-size: .9rem; }
     </style>
 </head>
 <body>
@@ -105,6 +104,15 @@ if (!$row) {
             <h1>Invitation not found</h1>
             <p>This invite link is invalid, expired, or has already been accepted.</p>
             <a class="li-btn" href="/">Home</a>
+        <?php elseif (!empty($confirm)): ?>
+            <h1>Join <?= htmlspecialchars((string)$row['league_name'], ENT_QUOTES | ENT_SUBSTITUTE) ?>?</h1>
+            <p>You have been invited to join <strong><?= htmlspecialchars((string)$row['league_name'], ENT_QUOTES | ENT_SUBSTITUTE) ?></strong>. You are signed in as <strong><?= htmlspecialchars((string)$current['username'], ENT_QUOTES | ENT_SUBSTITUTE) ?></strong>.</p>
+            <p class="li-note">Joining adds you to the league straight away. The owner will be able to see your account's email address and phone number.</p>
+            <form method="post" action="/league_invite.php?token=<?= htmlspecialchars(rawurlencode($token), ENT_QUOTES | ENT_SUBSTITUTE) ?>">
+                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token(), ENT_QUOTES | ENT_SUBSTITUTE) ?>">
+                <button type="submit" class="li-btn" id="liJoin">Join league</button>
+            </form>
+            <a class="li-skip" href="/leagues.php">Not now</a>
         <?php elseif (!empty($mismatch)): ?>
             <h1>Account mismatch</h1>
             <?php if (!empty($mismatchAccount)): ?>

@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.60.2] - 2026-12-26
+
+### Security
+
+- **A league invite link asks before it joins you, and the timer no longer carries the cash box.** Two things found in a review of the month's changes. Since 1.59.2 a league invite link joined any signed-in account that opened it, with no question asked, so a league's owner could hand someone a link and one click made that person a member, with their account's email and phone on the owner's Members tab. Opening the link now shows "Join <league>?", with the same line the league's own join link has about what the owner will see, and nothing happens until Join is pressed (a POST with a CSRF token; `www/league_invite.php`). An invitation sent to an account asks the same way. A link still works for whoever holds it, so a guest with a new phone number joins as before, with one more press. Since 1.57.0 the timer's data, which anyone with the timer link or QR code can read, carried the host's cash box: the starting amount, tips, and the expected and counted totals. No timer screen showed them. They are left out now (`pool_for_timer()` in `www/_poker_helpers.php`, used by `www/timer_dl.php` and `www/timer_classic.php`). Also: the Classic timer opened by its key logged a PHP warning on every load (`$isAdmin`).
+
 ## [v1.60.1] - 2026-12-23
 
 ### Fixed

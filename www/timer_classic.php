@@ -124,7 +124,7 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
         $levels = $lvl->fetchAll(PDO::FETCH_ASSOC);
     }
 
-    $pool = calc_pool($db, $session_id);
+    $pool = pool_for_timer(calc_pool($db, $session_id));
     $game_type = $session['game_type'] ?? null;
     $payouts = ($game_type === 'tournament') ? get_payouts($db, $session_id) : [];
 
@@ -240,7 +240,7 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
             exit;
         }
 
-        $pool = calc_pool($db, (int)$session['id']);
+        $pool = pool_for_timer(calc_pool($db, (int)$session['id']));
         $game_type = $session['game_type'] ?? null;
         $payouts = ($game_type === 'tournament') ? get_payouts($db, (int)$session['id']) : [];
         $session['event_title'] = $event['title'];
@@ -871,7 +871,7 @@ $themeCss   = timer_theme_css_vars($themeProps);
 // ─── §7.1  Config from PHP ──────────────────────────────────────
 var IS_REMOTE = <?= js_json($is_remote) ?>;
 var IS_GUEST = <?= js_json($is_guest) ?>;
-var IS_ADMIN = <?= js_json($isAdmin) ?>;
+var IS_ADMIN = <?= js_json($isAdmin ?? false) ?>;
 var CAN_CONTROL = <?= js_json($can_control) ?>;
 var SESSION_ID = <?= js_json($session ? (int)$session['id'] : null) ?>;
 var REMOTE_KEY = <?= js_json($remote_key) ?>;

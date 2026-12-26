@@ -269,7 +269,7 @@ if ($action === 'get_state') {
         $sess->execute([$session_id]);
         $session = $sess->fetch();
         $sess->closeCursor();
-        $pool = calc_pool($db, $session_id);
+        $pool = pool_for_timer(calc_pool($db, $session_id));
         if ($session) {
             $game_type = $session['game_type'] ?? null;
             if ($game_type === 'tournament') {
