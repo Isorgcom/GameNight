@@ -27,7 +27,7 @@ if ($action === 'thread') {
     $phone = preg_match('/^\d{10}$/', $_GET['phone'] ?? '') ? $_GET['phone'] : '';
     $after = (int)($_GET['after'] ?? 0);
     if ($event <= 0 || $phone === '') fail('Bad request');
-    if (!$isAdmin && !can_manage_event($db, $event, $uid, false)) fail('Access denied', 403);
+    if (!$isAdmin && !can_manage_event($db, $event, $uid, false, 'send')) fail('Access denied', 403);
 
     $q = $db->prepare("SELECT id, direction, body, status, error, created_at FROM sms_log
                        WHERE event_id = ? AND phone_digits = ? AND id > ?
@@ -51,7 +51,7 @@ if ($action === 'send') {
     $body  = trim((string)($_POST['body'] ?? ''));
     if ($event <= 0 || $phone === '' || $body === '') fail('Bad request');
     if (mb_strlen($body) > 1000) fail('Message too long (1000 characters max).');
-    if (!$isAdmin && !can_manage_event($db, $event, $uid, false)) fail('Access denied', 403);
+    if (!$isAdmin && !can_manage_event($db, $event, $uid, false, 'send')) fail('Access denied', 403);
 
     // Managing the EVENT was the only check; $phone was never tied to it. That
     // let a host of any event text an arbitrary number from the shared site

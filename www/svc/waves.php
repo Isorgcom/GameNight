@@ -306,7 +306,7 @@ function event_waves_out(PDO $db, int $event_id): array {
 
 /** How an event's waves stand: seating, seats, whether the first invitations are out, and each later wave. */
 function gn_waves_get(PDO $db, array $actor, int $event_id): array {
-    $ev = gn_event_guard($db, $actor, $event_id, true);
+    $ev = gn_event_guard($db, $actor, $event_id, true, 'any');
     if (isset($ev['ok'])) return $ev;
     return gn_ok(event_waves_state($db, $event_id));
 }
@@ -339,7 +339,7 @@ function event_waves_state(PDO $db, int $event_id): array {
 
 /** Send a wave now. */
 function gn_wave_send(PDO $db, array $actor, int $event_id, int $wave): array {
-    $ev = gn_event_guard($db, $actor, $event_id);
+    $ev = gn_event_guard($db, $actor, $event_id, false, 'send');
     if (isset($ev['ok'])) return $ev;
     $res = event_wave_send($db, $event_id, $wave, (int)$actor['id']);
     if (empty($res['ok'])) return $res;
@@ -349,7 +349,7 @@ function gn_wave_send(PDO $db, array $actor, int $event_id, int $wave): array {
 
 /** Set ($send_at_utc 'Y-m-d H:i:s') or clear (null) a wave's timer. */
 function gn_wave_schedule(PDO $db, array $actor, int $event_id, int $wave, ?string $send_at_utc): array {
-    $ev = gn_event_guard($db, $actor, $event_id);
+    $ev = gn_event_guard($db, $actor, $event_id, false, 'send');
     if (isset($ev['ok'])) return $ev;
     if ($send_at_utc !== null) {
         // A timer sends invitations later, so setting one needs what sending needs.

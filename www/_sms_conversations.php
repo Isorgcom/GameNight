@@ -295,7 +295,7 @@ function sms_conv_notify_hosts(PDO $db, int $event_id, string $display, string $
 
     $m = $db->prepare("SELECT DISTINCT u.id, u.username FROM event_invites ei
                        JOIN users u ON u.id = ei.user_id
-                       WHERE ei.event_id = ? AND ei.event_role = 'manager'");
+                       WHERE ei.event_id = ? AND ei.event_role = 'manager' AND " . event_rights_sql('ei.host_rights'));
     $m->execute([$event_id]);
     foreach ($m->fetchAll() as $mu) $recips[strtolower($mu['username'])] = (int)$mu['id'];
     foreach (event_offlist_hosts($db, $event_id) as $oid => $oname) $recips[strtolower($oname)] = (int)$oid;   // issue 190

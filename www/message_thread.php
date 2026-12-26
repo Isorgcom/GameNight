@@ -75,7 +75,7 @@ $hideMembers = false;
 if ($isEventChat) {
     $hg = $db->prepare('SELECT hide_guest_list FROM events WHERE id = ?');
     $hg->execute([(int)$conv['event_id']]);
-    $canRunEvent = can_manage_event($db, (int)$conv['event_id'], $uid, ($current['role'] ?? '') === 'admin');
+    $canRunEvent = can_manage_event($db, (int)$conv['event_id'], $uid, ($current['role'] ?? '') === 'admin', 'any');
     $hideMembers = (int)$hg->fetchColumn() === 1 && !$canRunEvent;
     $hg->closeCursor();
 }

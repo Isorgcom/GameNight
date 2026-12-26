@@ -11,7 +11,7 @@ $isAdmin = $current['role'] === 'admin';
 // manage. Admins with no event see the unassigned bucket.
 $f_event = (int)($_GET['event'] ?? 0);
 if (!$isAdmin) {
-    if ($f_event <= 0 || !can_manage_event($db, $f_event, (int)$current['id'], false)) {
+    if ($f_event <= 0 || !can_manage_event($db, $f_event, (int)$current['id'], false, 'send')) {
         http_response_code(403);
         exit('Access denied.');
     }

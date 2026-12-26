@@ -29,8 +29,60 @@
  * the user may add events / manage this event (can_manage_event()).
  */
 
+/**
+ * The editor's form as a co-host who may change the guest list but not the
+ * event's details (issue 206) can save it: every detail as it is stored, and
+ * only the guest list, the waves and their timers from the form. Null when
+ * the event is gone.
+ */
+function event_save_guest_half(PDO $db, array $current, int $event_id, array $posted): ?array {
+    require_once __DIR__ . '/svc/common.php';
+    require_once __DIR__ . '/svc/events.php';
+    $q = $db->prepare('SELECT * FROM events WHERE id = ?');
+    $q->execute([$event_id]);
+    $ev = $q->fetch(PDO::FETCH_ASSOC);
+    $q->closeCursor();
+    if (!$ev) return null;
+    $in = gn_event_stored_input($db, ['id' => (int)$current['id'], 'is_admin' => false, 'timezone' => (string)($current['timezone'] ?? '')] + $current, $ev);
+    foreach (['invite_username', 'invite_phone', 'invite_email', 'invite_rsvp', 'invite_role', 'invite_sort_order', 'invite_wave',
+              'wave_send_at', 'occurrence_date', 'send_after_save', 'csrf_token'] as $k) {
+        if (array_key_exists($k, $posted)) $in[$k] = $posted[$k];
+    }
+    // The stored reminder times ride in a key of their own: the caller hands
+    // it to event_save() as the reminder_offsets_json option.
+    $in['__reminder_offsets_json'] = $ev['reminder_offsets'];
+    return $in;
+}
+
+/**
+ * The editor's save for whoever posted it. A co-host with only some abilities
+ * (issue 206) saves the half they may change: without 'guests' the guest list
+ * stays as stored, without 'edit' the details do, without 'send' nothing is
+ * sent. The caller has already checked they may save at all ('edit' or 'guests').
+ */
+function event_save_as(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, array $in): array {
+    $opts = [];
+    if (($in['action'] ?? '') === 'edit' && !$isAdmin) {
+        $rt = event_rights($db, (int)($in['id'] ?? 0), (int)$current['id']);
+        if (!$rt['edit'] && !$rt['guests']) {
+            return ['ok' => false, 'error' => 'You can only modify events you manage.', 'event_id' => null, 'open_date' => null, 'invites_sent' => 0];
+        }
+        if (!$rt['full']) {
+            if (!$rt['guests']) $opts['keep_invites'] = true;
+            if (!$rt['send'])   unset($in['send_after_save'], $in['wave_send_at']);
+            if (!$rt['edit']) {
+                $in = event_save_guest_half($db, $current, (int)$in['id'], $in);
+                if ($in === null) return ['ok' => false, 'error' => 'That event could not be read.', 'event_id' => null, 'open_date' => null, 'invites_sent' => 0];
+                $opts['reminder_offsets_json'] = $in['__reminder_offsets_json'];
+                unset($in['__reminder_offsets_json']);
+            }
+        }
+    }
+    return event_save($db, $current, $isAdmin, $allowMaybe, $in, $opts);
+}
+
 function event_save_from_post(PDO $db, array $current, bool $isAdmin, bool $allowMaybe): array {
-    return event_save($db, $current, $isAdmin, $allowMaybe, $_POST);
+    return event_save_as($db, $current, $isAdmin, $allowMaybe, $_POST);
 }
 
 /**
@@ -85,7 +137,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
     }
     foreach ($inv_waves as $_w) { if ($_w > 1) { $seat_mode = 'first_yes'; break; } }
 
-    $save_invites = function(int $eid, array &$new_usernames = []) use ($db, $inv_usernames, $inv_phones, $inv_emails, $inv_rsvps, $inv_roles, $inv_sort_orders, $valid_rsvps, $invite_occ_date, $inv_waves, $waves_posted, $seat_mode): void {
+    $save_invites = function(int $eid, array &$new_usernames = []) use ($db, $inv_usernames, $inv_phones, $inv_emails, $inv_rsvps, $inv_roles, $inv_sort_orders, $valid_rsvps, $invite_occ_date, $inv_waves, $waves_posted, $seat_mode, $in, $current, $isAdmin): void {
         // Capture existing rows (token + flip count) keyed by lowercase username BEFORE the
         // delete/re-insert below so we can preserve each invitee's rsvp_token. Regenerating
         // tokens on every save silently broke every previously-emailed RSVP/event link
@@ -93,7 +145,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         $old_tokens = []; // uname => ['rsvp_token' => ..., 'rsvp_token_flips' => int]
         if ($invite_occ_date) {
             // Occurrence-specific: only manage rows for this date; leave base rows untouched
-            $old = $db->prepare('SELECT LOWER(username) as uname, user_id, rsvp, rsvp_token, rsvp_token_flips FROM event_invites WHERE event_id=? AND occurrence_date=?');
+            $old = $db->prepare('SELECT LOWER(username) as uname, user_id, rsvp, rsvp_token, rsvp_token_flips, event_role, host_rights FROM event_invites WHERE event_id=? AND occurrence_date=?');
             $old->execute([$eid, $invite_occ_date]);
             foreach ($old->fetchAll() as $r) $old_tokens[$r['uname']] = $r;
             $old_names = array_keys($old_tokens);
@@ -105,7 +157,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
             // where this guest stands (pending, denied, waiting, held for a
             // later wave), and the editor never posts them back.
             $old = $db->prepare('SELECT LOWER(username) as uname, user_id, rsvp, rsvp_token, rsvp_token_flips,
-                                        approval_status, invite_wave, responded_at, join_source, sort_order
+                                        approval_status, invite_wave, responded_at, join_source, sort_order, event_role, host_rights
                                  FROM event_invites WHERE event_id=? AND occurrence_date IS NULL');
             $old->execute([$eid]);
             foreach ($old->fetchAll() as $r) $old_tokens[$r['uname']] = $r;
@@ -118,7 +170,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
         // and co-host authority (see can_manage_event()). It is resolved from the
         // username only when that username IS an existing account; a typed-in name
         // for someone with no account stays NULL and grants nothing.
-        $ins = $db->prepare("INSERT INTO event_invites (event_id, username, user_id, phone, email, rsvp, rsvp_token, rsvp_token_flips, occurrence_date, event_role, approval_status, sort_order, invite_wave, responded_at, join_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        $ins = $db->prepare("INSERT INTO event_invites (event_id, username, user_id, phone, email, rsvp, rsvp_token, rsvp_token_flips, occurrence_date, event_role, approval_status, sort_order, invite_wave, responded_at, join_source, host_rights) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
         // The waves that have gone out. Wave 1 always has: it is the plain
         // Send Invitations. A guest in any other wave is held until it is sent.
         $wavesOut = [1 => true];
@@ -158,12 +210,25 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
             if ($_k !== '' && $_uid > 0 && isset($userIds[$_uid]) && !isset($tiedTo[$_uid])) $tiedTo[$_uid] = $_k;
         }
 
+        $mayRoles      = $isAdmin || event_rights($db, $eid, (int)($current['id'] ?? 0))['owner'];
+        $rights_posted = array_key_exists('invite_rights', $in);
+        $inv_rights    = array_map('trim', (array)($in['invite_rights'] ?? []));
         $written = [];   // lowercase names already given a row by this save
         for ($i = 0; $i < count($inv_usernames); $i++) {
             if ($inv_usernames[$i] === '') continue;
             $role = in_array($inv_roles[$i] ?? '', ['invitee', 'manager'], true) ? $inv_roles[$i] : 'invitee';
             // Only what the host typed is stored (never the account's own details).
             $uKey = strtolower($inv_usernames[$i]);
+            // Who is a co-host, and what each may do (issue 206), is the
+            // owner's to say: the creator, an admin, or an owner or manager of
+            // the event's league. Anyone else's save keeps what each row had,
+            // so a co-host cannot hand out, or widen, a co-host's rights.
+            $oldRole   = (string)(($old_tokens[$uKey]['event_role'] ?? '') ?: 'invitee');
+            $oldRights = $old_tokens[$uKey]['host_rights'] ?? null;
+            if (!$mayRoles) { $role = isset($old_tokens[$uKey]) ? $oldRole : 'invitee'; $hostRights = $oldRights; }
+            elseif ($role !== 'manager') $hostRights = null;
+            elseif ($rights_posted) $hostRights = (($inv_rights[$i] ?? '*') === '*') ? null : event_rights_clean((string)$inv_rights[$i]);
+            else $hostRights = $oldRole === 'manager' ? $oldRights : null;
             $phone_raw = $inv_phones[$i] ?? '';
             $email_raw = $inv_emails[$i] ?? '';
             $phone_norm = $phone_raw !== '' ? normalize_phone($phone_raw) : '';
@@ -263,7 +328,7 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
             $canon = canonical_username($inv_usernames[$i]);
             if (isset($written[strtolower($canon)])) continue;
             $written[strtolower($canon)] = true;
-            $ins->execute([$eid, $canon, $linked, $phone_norm ?: null, $email_raw ?: null, $rsvp, $token, $tokenFlips, $invite_occ_date, $role, $status, $sortOrd, $wave, $respondedAt, $joinSource]);
+            $ins->execute([$eid, $canon, $linked, $phone_norm ?: null, $email_raw ?: null, $rsvp, $token, $tokenFlips, $invite_occ_date, $role, $status, $sortOrd, $wave, $respondedAt, $joinSource, $role === 'manager' ? $hostRights : null]);
             // Only track new invitees for base (all-occurrence) saves so notifications go out
             if (!$invite_occ_date && !in_array(strtolower($inv_usernames[$i]), $old_names, true)) {
                 $new_usernames[] = strtolower($inv_usernames[$i]);
@@ -374,7 +439,18 @@ function event_save(PDO $db, array $current, bool $isAdmin, bool $allowMaybe, ar
             if ((int)db_val($cb) !== (int)$current['id']) return;
         }
         $names = array_values(array_filter(array_map('trim', (array)($in['cohost_names'] ?? [])), 'strlen'));
-        $res = event_cohosts_set($db, $eid, $names, (int)$current['id'], $isAdmin);
+        // cohost_rights[] rides beside cohost_names[]: '*' or a comma list of
+        // abilities. A caller that posts none leaves the stored rights alone.
+        $rights = null;
+        if (array_key_exists('cohost_rights', $in)) {
+            $rights = []; $posted = array_values((array)$in['cohost_rights']);
+            foreach (array_values(array_map('trim', (array)($in['cohost_names'] ?? []))) as $ci => $cn) {
+                if ($cn === '') continue;
+                $v = trim((string)($posted[$ci] ?? '*'));
+                $rights[strtolower($cn)] = $v === '*' ? EVENT_ABILITIES : explode(',', $v);
+            }
+        }
+        $res = event_cohosts_set($db, $eid, $names, (int)$current['id'], $isAdmin, $rights);
         foreach ($res['refused'] as $n) $cohost_notes[] = "$n is not a co-host: only someone with an account you know (a contact, someone in one of your leagues or on one of your events) can be one.";
         if ($res['added']) event_tell_new_cohosts($db, $eid, $res['added'], (string)$current['username']);
     };

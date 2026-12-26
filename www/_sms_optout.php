@@ -394,7 +394,7 @@ function _sms_optout_notify(PDO $db, string $digits, bool $stopped): int {
         $h = $db->prepare("SELECT u.id, u.phone FROM users u WHERE u.id = ?
                            UNION
                            SELECT u.id, u.phone FROM event_invites ei JOIN users u ON u.id = ei.user_id
-                           WHERE ei.event_id = ? AND ei.event_role = 'manager'");
+                           WHERE ei.event_id = ? AND ei.event_role = 'manager' AND " . event_rights_sql('ei.host_rights'));
         $h->execute([$ev['created_by'], $ev['event_id']]);
         $hostRows = $h->fetchAll();
         // And whoever runs it without a place on the list (issue 190).

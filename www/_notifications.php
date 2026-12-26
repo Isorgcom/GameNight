@@ -202,7 +202,7 @@ function event_host_recipients(PDO $db, int $event_id): array {
     $c->execute([$event_id]);
     if ($cu = db_one($c)) $recips['u' . (int)$cu['id']] = ['id' => (int)$cu['id'], 'username' => (string)$cu['username']];
 
-    $m = $db->prepare("SELECT DISTINCT user_id, username FROM event_invites WHERE event_id = ? AND event_role = 'manager'");
+    $m = $db->prepare("SELECT DISTINCT user_id, username FROM event_invites WHERE event_id = ? AND event_role = 'manager' AND " . event_rights_sql('host_rights'));
     $m->execute([$event_id]);
     foreach ($m->fetchAll() as $mu) {
         if ($mu['username'] === null || $mu['username'] === '') continue;
@@ -315,7 +315,7 @@ function queue_event_comment_notifications(
         "SELECT DISTINCT u.id, u.username FROM event_invites ei
          JOIN users u ON u.id = ei.user_id
          WHERE ei.event_id = ?
-           AND (ei.event_role = 'manager'
+           AND ((ei.event_role = 'manager' AND " . event_rights_sql('ei.host_rights') . ")
                 OR (ei.approval_status = 'approved' AND ei.rsvp IN ('yes','maybe')))"
     );
     $m->execute([$event_id]);

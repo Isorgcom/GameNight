@@ -28,7 +28,7 @@ $evStmt->closeCursor();
 if (!$ev) { http_response_code(404); echo json_encode(['ok' => false]); exit; }
 // Owner, per-event manager (by account id), league owner/manager, or admin:
 // the one rule in can_manage_event().
-if (!can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
+if (!can_manage_event($db, $eid, (int)$current['id'], $isAdmin, 'any')) {
     http_response_code(403);
     echo json_encode(['ok' => false, 'error' => 'Access denied']);
     exit;

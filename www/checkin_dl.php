@@ -20,7 +20,7 @@ $action = $_POST['action'] ?? $_GET['action'] ?? '';
 // Thin wrapper around can_manage_event() in db.php so this signature stays
 // compatible with the many inline callers in this file.
 function is_owner_or_manager($db, $event_id, $current, $isAdmin): bool {
-    return can_manage_event($db, (int)$event_id, (int)$current['id'], (bool)$isAdmin);
+    return can_manage_event($db, (int)$event_id, (int)$current['id'], (bool)$isAdmin, 'game');
 }
 
 // The league jackpot fund is read and written in one IMMEDIATE transaction

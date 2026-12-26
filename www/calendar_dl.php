@@ -341,7 +341,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // admins only, so a host whose QR leaked had no way to retire it).
     if ($action === 'regenerate_walkin_token') {
         $eid = (int)($_POST['event_id'] ?? 0);
-        if ($eid > 0 && can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
+        if ($eid > 0 && can_manage_event($db, $eid, (int)$current['id'], $isAdmin, 'game')) {
             $new_token = bin2hex(random_bytes(32));
             $db->prepare('UPDATE events SET walkin_token = ? WHERE id = ?')->execute([$new_token, $eid]);
             db_log_activity($current['id'], "regenerated walkin_token for event id: $eid");

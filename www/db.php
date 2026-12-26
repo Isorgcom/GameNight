@@ -2728,6 +2728,13 @@ JSON;
         FOREIGN KEY (user_id)  REFERENCES users(id)  ON DELETE CASCADE
     )"); } catch (Exception $e) {}
     try { $pdo->exec("CREATE INDEX IF NOT EXISTS idx_event_cohosts_user ON event_cohosts(user_id)"); } catch (Exception $e) {}
+    // What a co-host may do (issue 206): a comma list of EVENT_ABILITIES. NULL
+    // is every one of them (every co-host before this column existed), '' is
+    // none: they can open the game and watch. `rights` for a co-host who is
+    // not playing, `host_rights` for a guest whose event_role is 'manager'.
+    // Read only through event_rights().
+    try { $pdo->exec("ALTER TABLE event_cohosts ADD COLUMN rights TEXT"); } catch (Exception $e) {}
+    try { $pdo->exec("ALTER TABLE event_invites ADD COLUMN host_rights TEXT"); } catch (Exception $e) {}
     // A league owner or manager the owner has picked to get every league
     // game's host notices and chat without being on its list (issue 190).
     try { $pdo->exec("ALTER TABLE league_members ADD COLUMN game_notices INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
@@ -6090,7 +6097,7 @@ function tier_at_least($user_or_tier, string $required): bool {
 function event_offlist_hosts(PDO $db, int $event_id): array {
     if ($event_id <= 0) return [];
     $q = $db->prepare("SELECT u.id, u.username FROM event_cohosts c JOIN users u ON u.id = c.user_id
-                       WHERE c.event_id = ?
+                       WHERE c.event_id = ? AND " . event_rights_sql('c.rights') . "
                        UNION
                        SELECT u.id, u.username FROM events e
                        JOIN league_members lm ON lm.league_id = e.league_id
@@ -6107,10 +6114,11 @@ function event_offlist_hosts(PDO $db, int $event_id): array {
 
 /** An event's co-hosts who are not playing, by name: [['user_id' => int, 'username' => string]]. */
 function event_cohosts_list(PDO $db, int $event_id): array {
-    $q = $db->prepare('SELECT u.id, u.username FROM event_cohosts c JOIN users u ON u.id = c.user_id
+    $q = $db->prepare('SELECT u.id, u.username, c.rights FROM event_cohosts c JOIN users u ON u.id = c.user_id
                        WHERE c.event_id = ? ORDER BY LOWER(u.username)');
     $q->execute([$event_id]);
-    return array_map(fn($r) => ['user_id' => (int)$r['id'], 'username' => (string)$r['username']], $q->fetchAll());
+    return array_map(fn($r) => ['user_id' => (int)$r['id'], 'username' => (string)$r['username'],
+                                'rights' => event_rights_parse($r['rights'])], $q->fetchAll());
 }
 
 /** The most co-hosts who are not playing one event can have. */
@@ -6145,7 +6153,7 @@ function event_cohost_may_name(PDO $db, int $host_id, int $user_id, bool $is_adm
  * 'added' => [names], 'removed' => [names], 'refused' => [names as given]].
  * Runs inside the caller's transaction when there is one.
  */
-function event_cohosts_set(PDO $db, int $event_id, array $names, int $actor_id, bool $is_admin): array {
+function event_cohosts_set(PDO $db, int $event_id, array $names, int $actor_id, bool $is_admin, ?array $rights = null): array {
     $cb = $db->prepare('SELECT created_by FROM events WHERE id = ?');
     $cb->execute([$event_id]);
     $creator = (int)db_val($cb);
@@ -6170,13 +6178,22 @@ function event_cohosts_set(PDO $db, int $event_id, array $names, int $actor_id, 
     foreach ($have as $uid => $name) {
         if (!isset($want[$uid])) { $del->execute([$event_id, $uid]); $removed[] = $name; }
     }
-    $ins = $db->prepare('INSERT OR IGNORE INTO event_cohosts (event_id, user_id, added_by) VALUES (?, ?, ?)');
+    // $rights: [lower-cased name => ticked abilities]. NULL leaves every stored
+    // value alone and gives a new co-host everything (a caller from before
+    // issue 206); given, a name it does not hold gets everything too.
+    $ins = $db->prepare('INSERT OR IGNORE INTO event_cohosts (event_id, user_id, added_by, rights) VALUES (?, ?, ?, ?)');
+    $upd = $db->prepare('UPDATE event_cohosts SET rights = ? WHERE event_id = ? AND user_id = ? AND rights IS NOT ?');
+    $changed = [];
     foreach ($want as $uid => $name) {
-        if (!isset($have[$uid])) { $ins->execute([$event_id, $uid, $actor_id ?: null]); $added[] = $name; }
+        $k = strtolower($name);
+        $r = $rights !== null && array_key_exists($k, $rights) ? event_rights_clean($rights[$k]) : null;
+        if (!isset($have[$uid])) { $ins->execute([$event_id, $uid, $actor_id ?: null, $r]); $added[] = $name; }
+        elseif ($rights !== null) { $upd->execute([$r, $event_id, $uid, $r]); if ($upd->rowCount() > 0) $changed[] = $name; }
     }
-    if ($added || $removed) {
+    if ($added || $removed || $changed) {
         db_log_activity($actor_id, "co-hosts not playing on event id: $event_id"
-            . ($added ? ' added ' . implode(', ', $added) : '') . ($removed ? ' removed ' . implode(', ', $removed) : ''));
+            . ($added ? ' added ' . implode(', ', $added) : '') . ($removed ? ' removed ' . implode(', ', $removed) : '')
+            . ($changed ? ' rights changed for ' . implode(', ', $changed) : ''));
     }
     return ['ok' => true, 'added' => $added, 'removed' => $removed, 'refused' => $refused];
 }
@@ -6204,7 +6221,9 @@ function event_tell_new_cohosts(PDO $db, int $event_id, array $names, string $by
                 $uid = (int)db_val($look);
                 if ($uid <= 0) continue;
                 notify_user_direct($db, $uid, 'cohost_added', "You're a co-host of $title",
-                    "$by made you a co-host of $title. You are not on the guest list and do not take a seat; you will get the host's notices (RSVP replies and comments) and be in the event chat.",
+                    event_rights($db, $event_id, $uid)['any']
+                        ? "$by made you a co-host of $title. You are not on the guest list and do not take a seat; you will get the host's notices (RSVP replies and comments) and be in the event chat."
+                        : "$by added you to $title to watch. You can open the game and see who is coming. You are not on the guest list and do not take a seat.",
                     '/event.php?id=' . $event_id, null, null, false);
             }
         } catch (Throwable $e) {
@@ -6213,27 +6232,52 @@ function event_tell_new_cohosts(PDO $db, int $event_id, array $names, string $by
     });
 }
 
+/** What a co-host can be allowed to do on one event (issue 206). */
+const EVENT_ABILITIES = ['guests', 'send', 'edit', 'game'];
+
+/** A stored rights value as the abilities it names. NULL (never set) is all of them. */
+function event_rights_parse(?string $stored): array {
+    if ($stored === null) return EVENT_ABILITIES;
+    return array_values(array_intersect(EVENT_ABILITIES, array_map('trim', explode(',', $stored))));
+}
+
+/** Ticked abilities (a list, or a comma string) as the value to store: NULL when all, '' when none. */
+function event_rights_clean($ticked): ?string {
+    if ($ticked === null) return null;
+    $have = array_values(array_intersect(EVENT_ABILITIES, array_map('trim', is_array($ticked) ? array_map('strval', $ticked) : explode(',', (string)$ticked))));
+    return count($have) === count(EVENT_ABILITIES) ? null : implode(',', $have);
+}
+
+/** SQL: this co-host row carries at least one ability, or the one named. $col is trusted source text. */
+function event_rights_sql(string $col, ?string $ability = null): string {
+    if ($ability !== null && in_array($ability, EVENT_ABILITIES, true)) return "($col IS NULL OR (',' || $col || ',') LIKE '%,$ability,%')";
+    return "($col IS NULL OR $col <> '')";
+}
+
 /**
- * Single authoritative check for "can this user manage this event?"
- * Returns true if the user is:
- *   - a site admin,
- *   - the event creator (events.created_by),
- *   - an explicit per-event manager (event_invites.event_role='manager'),
- *   - a co-host who is not playing (event_cohosts, issue 190), or
- *   - an owner or manager of the league that owns the event (leagues.league_id, league_members.role).
+ * What $user_id may do on an event. ['owner' => bool, 'any' => bool, 'full' =>
+ * bool, 'guests' => bool, 'send' => bool, 'edit' => bool, 'game' => bool].
  *
- * Replaces the scattered copies of this logic in calendar.php, calendar_dl.php,
- * checkin.php, checkin_dl.php::is_owner_or_manager(), and _poker_helpers.php.
+ * A site admin, the event's creator and an owner or manager of its league
+ * have every ability and are 'owner'. A co-host has the abilities the creator
+ * ticked: a guest marked co-host (event_invites.event_role = 'manager',
+ * host_rights) or a co-host who is not playing (event_cohosts.rights); someone
+ * who is both has the two sets together. 'any' is at least one ability, 'full'
+ * all four. A co-host with none ("On the Rail") can open the event and sees
+ * what a guest sees.
  */
-function can_manage_event(PDO $db, int $event_id, int $user_id, bool $is_admin = false): bool {
-    if ($is_admin) return true;
-    if ($user_id <= 0 || $event_id <= 0) return false;
+function event_rights(PDO $db, int $event_id, int $user_id, bool $is_admin = false): array {
+    $out = ['owner' => false, 'any' => false, 'full' => false] + array_fill_keys(EVENT_ABILITIES, false);
+    $all = function () use (&$out) { foreach (EVENT_ABILITIES as $a) $out[$a] = true; $out['owner'] = $out['any'] = $out['full'] = true; return $out; };
+    if ($is_admin) return $all();
+    if ($user_id <= 0 || $event_id <= 0) return $out;
 
     $stmt = $db->prepare("
         SELECT e.created_by, e.league_id,
-               (SELECT 1 FROM event_invites ei
-                 WHERE ei.event_id = e.id AND ei.user_id = ? AND ei.event_role = 'manager' LIMIT 1) AS is_event_mgr,
-               (SELECT 1 FROM event_cohosts ec WHERE ec.event_id = e.id AND ec.user_id = ?) AS is_cohost,
+               (SELECT COALESCE(ei.host_rights, '*') FROM event_invites ei
+                 WHERE ei.event_id = e.id AND ei.user_id = ? AND ei.event_role = 'manager'
+                 ORDER BY (ei.occurrence_date IS NOT NULL) LIMIT 1) AS mgr_rights,
+               (SELECT COALESCE(ec.rights, '*') FROM event_cohosts ec WHERE ec.event_id = e.id AND ec.user_id = ?) AS co_rights,
                (SELECT lm.role FROM league_members lm
                  WHERE lm.league_id = e.league_id AND lm.user_id = ? LIMIT 1) AS league_role
         FROM events e WHERE e.id = ?
@@ -6241,13 +6285,40 @@ function can_manage_event(PDO $db, int $event_id, int $user_id, bool $is_admin =
     $stmt->execute([$user_id, $user_id, $user_id, $event_id]);
     $row = $stmt->fetch();
     $stmt->closeCursor();
-    if (!$row) return false;
+    if (!$row) return $out;
 
-    if ((int)$row['created_by'] === $user_id) return true;
-    if (!empty($row['is_event_mgr'])) return true;
-    if (!empty($row['is_cohost'])) return true;
-    if (in_array($row['league_role'] ?? '', ['owner', 'manager'], true)) return true;
-    return false;
+    if ((int)$row['created_by'] === $user_id) return $all();
+    if (in_array($row['league_role'] ?? '', ['owner', 'manager'], true)) return $all();
+    foreach (['mgr_rights', 'co_rights'] as $k) {
+        if ($row[$k] === null) continue;                      // not that kind of co-host
+        foreach (event_rights_parse($row[$k] === '*' ? null : (string)$row[$k]) as $a) $out[$a] = true;
+    }
+    $n = 0;
+    foreach (EVENT_ABILITIES as $a) if ($out[$a]) $n++;
+    $out['any']  = $n > 0;
+    $out['full'] = $n === count(EVENT_ABILITIES);
+    return $out;
+}
+
+/**
+ * Single authoritative check for "can this user manage this event?"
+ *
+ * With no $need it asks for EVERYTHING: a site admin, the event's creator, an
+ * owner or manager of its league, or a co-host with all four abilities. That
+ * is the default on purpose: a place that has not said which ability it needs
+ * stays closed to a co-host who was given only some (issue 206).
+ *
+ * $need names what the place does: 'guests' (change the guest list, answer for
+ * a guest, approve, give a seat), 'send' (invitations, reminders, messages),
+ * 'edit' (the event's details and design), 'game' (check-in, tables, timer,
+ * money), or 'any' (at least one of them: the host's view of the event).
+ */
+function can_manage_event(PDO $db, int $event_id, int $user_id, bool $is_admin = false, ?string $need = null): bool {
+    if ($is_admin) return true;
+    $r = event_rights($db, $event_id, $user_id, false);
+    if ($need === null) return $r['full'];
+    if ($need === 'any') return $r['any'];
+    return in_array($need, EVENT_ABILITIES, true) && $r[$need];
 }
 
 // Returns the event id of the user's most recent in-progress (status='active')
@@ -6334,8 +6405,10 @@ function user_active_poker_event_id(PDO $db, int $user_id, bool $is_admin = fals
             WHERE ps.status = 'active' AND e.cancelled_at IS NULL AND (
                 e.created_by = ?
                 OR EXISTS (SELECT 1 FROM event_invites ei
-                           WHERE ei.event_id = e.id AND ei.user_id = ? AND ei.event_role = 'manager')
-                OR EXISTS (SELECT 1 FROM event_cohosts ec WHERE ec.event_id = e.id AND ec.user_id = ?)
+                           WHERE ei.event_id = e.id AND ei.user_id = ? AND ei.event_role = 'manager'
+                             AND (ei.host_rights IS NULL OR (',' || ei.host_rights || ',') LIKE '%,game,%'))
+                OR EXISTS (SELECT 1 FROM event_cohosts ec WHERE ec.event_id = e.id AND ec.user_id = ?
+                             AND (ec.rights IS NULL OR (',' || ec.rights || ',') LIKE '%,game,%'))
                 OR EXISTS (SELECT 1 FROM league_members lm
                            WHERE lm.league_id = e.league_id AND lm.user_id = ? AND lm.role IN ('owner','manager'))
             ) ORDER BY e.start_date DESC, e.id DESC LIMIT 1");

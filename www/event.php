@@ -82,7 +82,11 @@ if ($token === '' && $page_eid > 0) {
         exit;
     }
 
-    $canManage = can_manage_event($db, $page_eid, (int)$current['id'], $isAdmin);
+    // What the viewer may do here (issue 206). $canManage is "has the host's
+    // view": at least one ability. Each control asks for its own.
+    $evRights  = event_rights($db, $page_eid, (int)$current['id'], $isAdmin);
+    $canManage = $evRights['any'];
+    $canGuests = $evRights['guests']; $canSend = $evRights['send']; $canEdit = $evRights['edit']; $canGame = $evRights['game']; $canFull = $evRights['full'];
     // The host's invite design, for the QR poster (and the link to its editor).
     require_once __DIR__ . '/_invite_design.php';
     $design = invite_design_decode($ev['invite_design'] ?? null, $page_eid);
@@ -97,7 +101,7 @@ if ($token === '' && $page_eid > 0) {
     // the API uses, so the game is created with the host's usual settings) and
     // opens Manage Game.
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'start_poker') {
-        if (!csrf_verify() || !$canManage || $evCancelled) {
+        if (!csrf_verify() || !($canEdit && $canGame) || $evCancelled) {
             http_response_code(403);
             ev_show_simple('Not allowed', 'Only the event\'s host can turn on a poker game, and not on a cancelled event.');
             exit;
@@ -133,7 +137,7 @@ if ($token === '' && $page_eid > 0) {
             $ftGame  = finaltable_game_for_event($db, $page_eid);
             if ($ftGame) $ftLinks = finaltable_links($ftApp, $ftGame);
             $ftLive  = $ftGame && in_array($ftGame['status'], ['registering', 'running'], true);
-            if ($canManage && !$ftLive) $ftPre = finaltable_setup_preview($db, $ev, (int)$current['id']);
+            if ($canGame && !$ftLive) $ftPre = finaltable_setup_preview($db, $ev, (int)$current['id']);
             // The game and betting: what the table plays once it exists, else
             // what the organiser picked, else Hold'em no-limit.
             [$ftGameKey, $ftLimit] = finaltable_game_of($ev, $ftLive ? $ftGame : null);
@@ -216,7 +220,7 @@ if ($token === '' && $page_eid > 0) {
     // On the FinalTable guest list: managers, and approved invitees by account id.
     $ftIsRoster = false;
     if ($ftApp) {
-        $ftIsRoster = $canManage;
+        $ftIsRoster = $canGame;
         if (!$ftIsRoster) {
             $rq2 = $db->prepare("SELECT 1 FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL AND approval_status = 'approved' AND user_id = ?");
             $rq2->execute([$page_eid, (int)$current['id']]);
@@ -359,7 +363,7 @@ if ($token === '' && $page_eid > 0) {
         .evp-cancelled { margin-top:1rem;background:var(--bg-fffbeb, #fffbeb);border:1px solid #f59e0b;color:var(--fg-92400e, #92400e);border-radius:8px;padding:.6rem .8rem;font-size:.9rem;line-height:1.5 }
         </style>
 
-        <?php if ($canManage && $evCancelled): ?>
+        <?php if ($canFull && $evCancelled): ?>
         <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:1.1rem;align-items:center">
             <a class="btn btn-primary" style="text-decoration:none" href="/event_edit.php?copy=<?= $page_eid ?>">Duplicate event</a>
             <form method="post" action="/calendar.php" style="margin:0"
@@ -375,11 +379,14 @@ if ($token === '' && $page_eid > 0) {
              event info isn't buried under a wall of buttons on phones. Delete
              lives isolated at the bottom of the menu, away from casual taps. -->
         <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:1.1rem;align-items:center">
-            <a class="btn btn-primary" style="text-decoration:none" href="/event_edit.php?id=<?= $page_eid ?>">Edit</a>
-            <?php if ((int)$ev['is_poker'] === 1): ?>
+            <?php if ($canEdit || $canGuests): ?>
+            <a class="btn btn-primary" style="text-decoration:none" href="/event_edit.php?id=<?= $page_eid ?>"><?= $canEdit ? 'Edit' : 'Edit guest list' ?></a>
+            <?php endif; ?>
+            <?php if ((int)$ev['is_poker'] === 1 && !$canGame): ?>
+            <?php elseif ((int)$ev['is_poker'] === 1): ?>
             <a class="btn" style="background:#059669;color:#fff;text-decoration:none" href="/checkin.php?event_id=<?= $page_eid ?>">Manage Game</a>
             <a class="btn" style="background:#334155;color:#fff;border:1px solid #475569;text-decoration:none" href="/table_manager.php?event_id=<?= $page_eid ?>" title="Phone-first table console">&#128242; Table Manager</a>
-            <?php elseif (!$evCancelled): ?>
+            <?php elseif (!$evCancelled && $canEdit && $canGame): ?>
             <?php /* Not a poker game yet: the way to one, where Manage Game would be (v1.40.0). */ ?>
             <form method="post" action="/event.php?id=<?= $page_eid ?>" style="margin:0"
                   data-confirm="Run a poker game at this event? It becomes a poker event, with seats set by tables instead of a guest limit. Set the buy-in, tables and payouts next." data-confirm-ok="Run a poker game">
@@ -388,24 +395,24 @@ if ($token === '' && $page_eid > 0) {
                 <button type="submit" class="btn" style="background:#059669;color:#fff">&#9824; Run a poker game</button>
             </form>
             <?php endif; ?>
-            <?php if ($evUpcoming): ?>
+            <?php if ($evUpcoming && $canGuests): ?>
             <button type="button" class="btn btn-outline" id="evShareBtn" data-act="toggleSharePanel" aria-expanded="false" aria-controls="evSharePanel">&#128228; Share invite</button>
             <?php endif; ?>
             <div class="ev-more-dd" id="evMoreDD">
                 <button type="button" class="btn btn-outline" data-act="toggleEvMore" data-a1="@event">More <span style="font-size:.7rem">&#9662;</span></button>
                 <div class="ev-more-panel" id="evMorePanel">
-                    <a href="/event_edit.php?copy=<?= $page_eid ?>">Duplicate event</a>
-                    <?php if ($evUpcoming): ?>
+                    <?php if ($canFull): ?><a href="/event_edit.php?copy=<?= $page_eid ?>">Duplicate event</a><?php endif; ?>
+                    <?php if ($evUpcoming && $canEdit): ?>
                     <a href="/invite_design.php?id=<?= $page_eid ?>">&#127912; Invite design</a>
                     <?php endif; ?>
-                    <a href="/event_polls.php?event_id=<?= $page_eid ?>">Polls</a>
+                    <?php if ($canSend): ?><a href="/event_polls.php?event_id=<?= $page_eid ?>">Polls</a><?php endif; ?>
                     <a href="/event_history.php?id=<?= $page_eid ?>">Message history</a>
-                    <?php if (!empty($isTournament)): ?>
+                    <?php if (!empty($isTournament) && $canGame): ?>
                     <a href="/event_blinds.php?event_id=<?= $page_eid ?>">&#9202; Blinds &amp; timer display</a>
                     <?php endif; ?>
                     <button type="button" data-act="copyEventLinkAndClose" data-a1="@self">&#128279; Copy link</button>
-                    <a href="/walkin_display.php?event_id=<?= $page_eid ?>" target="_blank" rel="noopener">&#x1F4F1; Walk-up QR</a>
-                    <?php if ($evUpcoming): ?>
+                    <?php if ($canGame): ?><a href="/walkin_display.php?event_id=<?= $page_eid ?>" target="_blank" rel="noopener">&#x1F4F1; Walk-up QR</a><?php endif; ?>
+                    <?php if ($evUpcoming && $canFull): ?>
                     <?php /* An upcoming event is cancelled, not deleted: guests are
                              told, the event stays (marked) so it can be duplicated. */ ?>
                     <form method="post" action="/calendar.php" style="margin:0;border-top:1px solid var(--bd-f1f5f9, #f1f5f9)"
@@ -426,7 +433,7 @@ if ($token === '' && $page_eid > 0) {
                         <input type="hidden" name="month_param" value="<?= htmlspecialchars(substr($occDateQ, 0, 7)) ?>">
                         <button type="submit" style="color:var(--fg-dc2626, #dc2626)">Delete without notifying</button>
                     </form>
-                    <?php else: ?>
+                    <?php elseif ($canFull): ?>
                     <form method="post" action="/calendar.php" style="margin:0;border-top:1px solid var(--bd-f1f5f9, #f1f5f9)"
                           data-confirm="Delete this past event for good? Its guest list, results and comments go with it. Nobody is notified." data-confirm-ok="Delete" data-confirm-danger="1">
                         <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf) ?>">
@@ -667,7 +674,7 @@ if ($token === '' && $page_eid > 0) {
         <div style="margin-top:1.1rem;display:flex;align-items:center;gap:.6rem;flex-wrap:wrap">
             <a class="btn btn-outline" style="text-decoration:none" href="/message_thread.php?event=<?= $page_eid ?>">&#128172; Event chat</a>
             <span style="font-size:.78rem;color:var(--fg-64748b, #64748b)">group chat for the host and everyone going</span>
-            <?php if ($canManage): ?>
+            <?php if ($canSend): ?>
             <a class="btn btn-outline" style="text-decoration:none" href="/sms_conversations.php?event=<?= $page_eid ?>">&#128241; Text conversations</a>
             <span style="font-size:.78rem;color:var(--fg-64748b, #64748b)">SMS/WhatsApp replies from your guests</span>
             <?php endif; ?>
@@ -722,7 +729,7 @@ if ($token === '' && $page_eid > 0) {
                     <button type="button" class="btn btn-outline" data-act="ftCopy" data-a1="<?= $ftE($ftLinks['rail']) ?>">Copy watch link</button>
                     <?php endif; ?>
                 </div>
-                <?php if ($canManage): ?>
+                <?php if ($canGame): ?>
                 <div class="ft-row" id="ftControls">
                     <button type="button" class="btn btn-outline" id="ftBtnStart" data-act="ftControl" data-a1="start" data-a2="@self" style="display:none">Start now</button>
                     <button type="button" class="btn btn-outline" id="ftBtnPause" data-act="ftControl" data-a1="pause" data-a2="@self" style="display:none">Pause</button>
@@ -784,14 +791,14 @@ if ($token === '' && $page_eid > 0) {
         <?php endif; ?>
 
         <!-- Messages from the host: history for everyone; compose + delete for managers -->
-        <?php if ($evMsgs || ($canManage && $notifsEnabled)): ?>
+        <?php if ($evMsgs || ($canSend && $notifsEnabled)): ?>
         <div style="margin-top:1.25rem;padding-top:1.1rem;border-top:1px solid var(--bd-e2e8f0, #e2e8f0)">
             <div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.45rem">
                 <span style="flex:1;font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--fg-64748b, #64748b)">Messages from the host</span>
                 <?php if ($canManage): ?>
                 <a href="/event_history.php?id=<?= $page_eid ?>" style="font-size:.75rem;color:var(--fg-2563eb, #2563eb);text-decoration:none;white-space:nowrap">Full history</a>
                 <?php endif; ?>
-                <?php if ($canManage && $notifsEnabled): ?>
+                <?php if ($canSend && $notifsEnabled): ?>
                 <button type="button" class="btn" style="background:#16a34a;color:#fff;font-size:.78rem;padding:.3rem .8rem" data-act="openEventMsgModal">Message guests</button>
                 <?php endif; ?>
             </div>
@@ -803,7 +810,7 @@ if ($token === '' && $page_eid > 0) {
                 <div style="border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:8px;padding:.5rem .6rem;background:var(--bg-ffffff, #ffffff)">
                     <div style="display:flex;align-items:flex-start;gap:.5rem">
                         <div style="flex:1;min-width:0;font-weight:600;font-size:.85rem;color:var(--fg-1e293b, #1e293b)"><?= htmlspecialchars($m['subject']) ?></div>
-                        <?php if ($canManage): ?>
+                        <?php if ($canSend): ?>
                         <button aria-label="Delete this message" type="button" title="Delete this message" data-act="deleteEventMsg" data-a1="<?= (int)$m['id'] ?>" data-a2="@self" style="background:none;border:0;color:#cbd5e1;cursor:pointer;font-size:1.15rem;line-height:1;padding:0 .15rem">&times;</button>
                         <?php endif; ?>
                     </div>
@@ -815,7 +822,7 @@ if ($token === '' && $page_eid > 0) {
                 </div>
                 <?php endforeach; ?>
             </div>
-            <?php elseif ($canManage): ?>
+            <?php elseif ($canSend): ?>
             <div style="font-size:.78rem;color:var(--fg-64748b, #64748b)">No messages sent yet. Use &ldquo;Message guests&rdquo; to send the address and final details.</div>
             <?php endif; ?>
         </div>
@@ -1183,6 +1190,8 @@ async function editComment(id) {
 .modal-overlay{display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:1100;align-items:center;justify-content:center;padding:1rem}
 .modal-overlay.open{display:flex}
 .modal{background:var(--bg-ffffff, #ffffff);border-radius:14px;padding:1.1rem 1.25rem;max-width:640px;width:100%;box-shadow:0 20px 50px rgba(0,0,0,.25)}
+#evInvPanel.no-send .btn-send-invites,#evInvPanel.no-send .btn-resend-inv,#evInvPanel.no-send .btn-nudge,#evInvPanel.no-send .btn-wave-send,#evInvPanel.no-send .btn-wave-time,#evInvPanel.no-send .btn-wave-clear,
+#evInvPanel.no-guests .btn-approve-inv,#evInvPanel.no-guests .btn-deny-inv,#evInvPanel.no-guests .btn-give-seat{display:none !important}
 .inv-rsvp-sel{padding:.2rem .35rem;border:1px solid var(--bd-cbd5e1, #cbd5e1);border-radius:5px;font-size:.78rem;background:var(--bg-ffffff, #ffffff)}
 .inv-nocontact-tag{font-size:.65rem;font-weight:700;color:var(--fg-991b1b, #991b1b);background:var(--bg-fef2f2, #fef2f2);border:1px solid var(--bd-fecaca, #fecaca);border-radius:4px;padding:.05rem .3rem}
 .inv-stopped-tag{font-size:.65rem;font-weight:700;color:var(--fg-92400e, #92400e);background:var(--bg-fffbeb, #fffbeb);border:1px solid var(--bd-fde68a, #fde68a);border-radius:4px;padding:.05rem .3rem;cursor:help;white-space:nowrap}
@@ -1237,6 +1246,12 @@ async function editComment(id) {
 // A cancelled event's panel is a read-only record: no Send / Resend / nudge,
 // no approvals, no on-behalf RSVPs (the server refuses them too).
 var EV_CANCELLED = <?= $evCancelled ? 'true' : 'false' ?>;
+// What this viewer may do (issue 206). The server checks each action again.
+var EV_RIGHTS = <?= js_json(['guests' => !empty($canGuests), 'send' => !empty($canSend)]) ?>;
+(function () {
+    var p = document.getElementById('evInvPanel');
+    if (p) { p.classList.toggle('no-guests', !EV_RIGHTS.guests); p.classList.toggle('no-send', !EV_RIGHTS.send); }
+})();
 var NOTIFS_ON   = <?= ($notifsEnabled && !$evCancelled) ? 'true' : 'false' ?>;
 var ALLOW_MAYBE = <?= $allowMaybe ? 'true' : 'false' ?>;
 var invBase = [], invQueue = {}, sawPending = false, invSeating = null;
@@ -1383,7 +1398,7 @@ function renderInvPanel() {
 
     function rsvpSel(inv) {
         var r = inv.rsvp || '';
-        if (EV_CANCELLED) {
+        if (EV_CANCELLED || !EV_RIGHTS.guests) {
             return '<span class="' + (rsvpClass[r] || '') + '" style="min-width:2.6rem;display:inline-block">' + (r ? r.charAt(0).toUpperCase() + r.slice(1) : '&ndash;') + '</span>';
         }
         return '<select class="inv-rsvp-sel" data-username="' + escH(inv.username) + '">'
@@ -1680,7 +1695,7 @@ async function deleteEventMsg(mid, btn) {
 window.FT = {
     eventId:   <?= (int)$page_eid ?>,
     csrf:      <?= js_json($csrf) ?>,
-    canManage: <?= $canManage ? 'true' : 'false' ?>,
+    canManage: <?= !empty($canGame) ? 'true' : 'false' ?>,
     appName:   <?= js_json((string)$ftApp['name']) ?>,
     status:    <?= js_json($ftGame ? (string)$ftGame['status'] : 'none') ?>,
     pollMs:    15000,

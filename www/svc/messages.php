@@ -22,7 +22,7 @@ function gn_notifications_off(): ?array {
  * repeat: only people still without one are reached.
  */
 function gn_invitations_send(PDO $db, array $actor, int $event_id): array {
-    $ev = gn_event_guard($db, $actor, $event_id);
+    $ev = gn_event_guard($db, $actor, $event_id, false, 'send');
     if (isset($ev['ok'])) return $ev;
     if ($off = gn_notifications_off()) return $off;
     // The same send as the first invitations' timer (issue 191): pressing it
@@ -34,7 +34,7 @@ function gn_invitations_send(PDO $db, array $actor, int $event_id): array {
 
 /** Send one guest their invitation again, by name on the list. */
 function gn_invite_resend(PDO $db, array $actor, int $event_id, string $username): array {
-    $ev = gn_event_guard($db, $actor, $event_id);
+    $ev = gn_event_guard($db, $actor, $event_id, false, 'send');
     if (isset($ev['ok'])) return $ev;
     $chk = $db->prepare('SELECT username, user_id, approval_status FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL');
     $chk->execute([$event_id, $username]);
@@ -74,7 +74,7 @@ function gn_invite_resend(PDO $db, array $actor, int $event_id, string $username
  * a day per guest, so repeating it the same day reaches nobody new.
  */
 function gn_guests_nudge(PDO $db, array $actor, int $event_id): array {
-    $ev = gn_event_guard($db, $actor, $event_id);
+    $ev = gn_event_guard($db, $actor, $event_id, false, 'send');
     if (isset($ev['ok'])) return $ev;
     if ($off = gn_notifications_off()) return $off;
     $today = date('Y-m-d');
@@ -217,7 +217,7 @@ function gn_host_message_set_recipients(PDO $db, int $host_send_id, int $recipie
  * already-stored PDF: token, attachment_name, attachment_file.
  */
 function gn_host_message_send(PDO $db, array $actor, int $event_id, array $args): array {
-    $ev = gn_event_guard($db, $actor, $event_id);
+    $ev = gn_event_guard($db, $actor, $event_id, false, 'send');
     if (isset($ev['ok'])) return $ev;
     if ($off = gn_notifications_off()) return $off;
     $subject  = trim((string)($args['subject'] ?? ''));
@@ -261,7 +261,7 @@ function gn_host_message_send(PDO $db, array $actor, int $event_id, array $args)
 
 /** The messages a host has sent for an event, newest first (host only). */
 function gn_host_messages_list(PDO $db, array $actor, int $event_id): array {
-    $ev = gn_event_guard($db, $actor, $event_id, true);
+    $ev = gn_event_guard($db, $actor, $event_id, true, 'send');
     if (isset($ev['ok'])) return $ev;
     $st = $db->prepare('SELECT m.id, m.subject, m.body_html, m.audience, m.created_at, m.attachment_name, u.username AS sender
                         FROM event_messages m LEFT JOIN users u ON u.id = m.created_by

@@ -51,7 +51,7 @@ $all_events = $stmt->fetchAll();
 $isAdmin = ($current['role'] ?? '') === 'admin';
 $manageable = [];
 foreach ($all_events as $__ev) {
-    if (can_manage_event($db, (int)$__ev['id'], (int)$current['id'], $isAdmin)) {
+    if (can_manage_event($db, (int)$__ev['id'], (int)$current['id'], $isAdmin, 'any')) {
         $manageable[(int)$__ev['id']] = true;
     }
 }

@@ -15,7 +15,7 @@ $evStmt->execute([$event_id]);
 $event = $evStmt->fetch();
 $evStmt->closeCursor();
 if (!$event) { http_response_code(404); exit('Event not found'); }
-if (!can_manage_event($db, (int)$event_id, (int)$current['id'], $isAdmin)) {
+if (!can_manage_event($db, (int)$event_id, (int)$current['id'], $isAdmin, 'game')) {
     http_response_code(403); exit('Access denied');
 }
 // A cancelled event has no game to run; its page says so and offers Duplicate.

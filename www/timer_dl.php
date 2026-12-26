@@ -59,7 +59,7 @@ function resolve_timer_from_post($db, $current, $isAdmin) {
             // Mutating a timer (commands, presets, sounds, themes) requires manage
             // rights on the event. Event access alone — an invitee, or anyone who
             // scanned the table QR while logged in — is view-only.
-            if (!$current || !can_manage_event($db, (int)$s['event_id'], (int)$current['id'], $isAdmin)) {
+            if (!$current || !can_manage_event($db, (int)$s['event_id'], (int)$current['id'], $isAdmin, 'game')) {
                 http_response_code(403);
                 echo json_encode(['ok' => false, 'error' => 'Only the event host can control this timer']);
                 exit;
@@ -311,7 +311,7 @@ if ($action === 'get_state') {
         if ($session) {
             // View is granted by the key or event access; control requires manage
             // rights so the table QR can't be used to pause/skip the clock.
-            $can_control = can_manage_event($db, (int)$session['event_id'], (int)$current['id'], $isAdmin);
+            $can_control = can_manage_event($db, (int)$session['event_id'], (int)$current['id'], $isAdmin, 'game');
         } elseif ($session_id !== null && $session_id <= 0) {
             $can_control = $isAdmin || $timer_uid === (int)$current['id'];
         }

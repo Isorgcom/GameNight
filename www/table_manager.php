@@ -43,7 +43,7 @@ $event = $evq->fetch();
 $evq->closeCursor();
 if (!$event) { http_response_code(404); exit('Event not found'); }
 
-if (!can_manage_event($db, $event_id, (int)$current['id'], $isAdmin)) {
+if (!can_manage_event($db, $event_id, (int)$current['id'], $isAdmin, 'game')) {
     http_response_code(403); exit('Access denied');
 }
 if (!empty($event['cancelled_at'])) {

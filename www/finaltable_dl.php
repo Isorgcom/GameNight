@@ -51,7 +51,7 @@ if ($action === 'state') {
     $ev = $evq->fetch();
     $evq->closeCursor();
     if (!$ev) ft_fail('Event not found', 404);
-    $canManage = can_manage_event($db, $event_id, $uid, $isAdmin);
+    $canManage = can_manage_event($db, $event_id, $uid, $isAdmin, 'game');
 
     $row = finaltable_game_for_event($db, $event_id);
     $a = $db->prepare('SELECT * FROM sso_apps WHERE id = ?');

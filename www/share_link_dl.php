@@ -38,7 +38,7 @@ $isAdmin = ($current['role'] ?? '') === 'admin';
 $eid     = (int)($_POST['event_id'] ?? 0);
 $action  = (string)($_POST['action'] ?? 'get');
 
-if ($eid <= 0 || !can_manage_event($db, $eid, $uid, $isAdmin)) {
+if ($eid <= 0 || !can_manage_event($db, $eid, $uid, $isAdmin, 'guests')) {
     http_response_code(403);
     echo json_encode(['ok' => false, 'error' => 'Only the event\'s hosts can share its invite link.']);
     exit;

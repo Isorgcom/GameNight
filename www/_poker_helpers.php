@@ -338,7 +338,7 @@ function verify_event_access($db, $event_id, $current, $isAdmin) {
         echo json_encode(['ok' => false, 'error' => 'Event not found']);
         exit;
     }
-    if (!can_manage_event($db, (int)$event_id, (int)$current['id'], (bool)$isAdmin)) {
+    if (!can_manage_event($db, (int)$event_id, (int)$current['id'], (bool)$isAdmin, 'game')) {
         http_response_code(403);
         echo json_encode(['ok' => false, 'error' => 'Access denied']);
         exit;
@@ -353,7 +353,7 @@ function verify_event_access($db, $event_id, $current, $isAdmin) {
 
 // Check if user has event access without exiting (returns true/false).
 function check_event_access($db, $event_id, $current, $isAdmin) {
-    return can_manage_event($db, (int)$event_id, (int)$current['id'], (bool)$isAdmin);
+    return can_manage_event($db, (int)$event_id, (int)$current['id'], (bool)$isAdmin, 'game');
 }
 
 // Poker events the user can manage (active games first, then most recent).
@@ -370,8 +370,10 @@ function user_poker_events($db, $user_id, $is_admin = false) {
             FROM events e JOIN poker_sessions ps ON ps.event_id = e.id
             WHERE e.cancelled_at IS NULL AND (e.created_by = ?
                OR EXISTS (SELECT 1 FROM event_invites ei
-                          WHERE ei.event_id = e.id AND ei.user_id = ? AND ei.event_role = 'manager')
-               OR EXISTS (SELECT 1 FROM event_cohosts ec WHERE ec.event_id = e.id AND ec.user_id = ?)
+                          WHERE ei.event_id = e.id AND ei.user_id = ? AND ei.event_role = 'manager'
+                             AND (ei.host_rights IS NULL OR (',' || ei.host_rights || ',') LIKE '%,game,%'))
+               OR EXISTS (SELECT 1 FROM event_cohosts ec WHERE ec.event_id = e.id AND ec.user_id = ?
+                             AND (ec.rights IS NULL OR (',' || ec.rights || ',') LIKE '%,game,%'))
                OR EXISTS (SELECT 1 FROM league_members lm
                           WHERE lm.league_id = e.league_id AND lm.user_id = ? AND lm.role IN ('owner','manager')))
             $order");

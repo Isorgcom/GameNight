@@ -30,7 +30,7 @@ if (!$event) {
 
 // Owner, per-event manager (by account id), league owner/manager, or admin:
 // the one rule in can_manage_event().
-if (!can_manage_event($db, $event_id, (int)$current['id'], $isAdmin)) {
+if (!can_manage_event($db, $event_id, (int)$current['id'], $isAdmin, 'game')) {
     header('Location: /calendar.php');
     exit;
 }
