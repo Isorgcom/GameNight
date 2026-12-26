@@ -63,6 +63,8 @@ if ($event_id > 0 && ($token !== '' || $preview)) {
     $s->execute([$event_id]);
     $row = $s->fetch();
     $s->closeCursor();
+    // On a league game the host goes by the name the league knows them by (issue 210).
+    if ($row && !empty($row['host_name'])) $row['host_name'] = event_guest_name_text((string)$row['host_name'], event_league_names($db, $event_id), true);
     if ($row && $preview) {
         // The host is looking at the design, whatever the link's state.
         $event = $row;

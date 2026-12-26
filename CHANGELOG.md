@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.60.4] - 2026-12-26
+
+### Changed
+
+- **A league's public page and a shared invite link use known-as names too.** 1.60.3 left two places on usernames because anyone can open them: the top-5 leaderboard on a league's public page, and "Hosted by" on a game's shared invite link (and in its link preview). Both now follow the league's Members' names setting like everything else. The leaderboard shortens the name as it does a username ("Brad C."); the host's name is shown as the league has it. `www/league_public.php`, `www/invite.php`.
+
 ## [v1.60.3] - 2026-12-26
 
 ### Fixed

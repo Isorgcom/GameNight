@@ -251,6 +251,7 @@ if ($focusId > 0) {
 require_once __DIR__ . '/svc/stats.php';
 $LB_MIN_GAMES = GN_STANDINGS_MIN_GAMES;
 $teaser = array_slice(gn_standings_rows($db, $league_id, null, null, 'score'), 0, 5);
+$lpKnownFirst = league_known_first($db, $league_id);
 
 // League posts the managers explicitly made public (share_token minted via the
 // posts tab). Same gate as post_public.php: a revoked share link (share_token
@@ -558,7 +559,10 @@ $renderJoin = function () use ($myRole, $pending, $user, $league, $league_id, $j
                 <tr>
                     <td><?= $i + 1 ?></td>
                     <?php /* "Brad Cooper" -> "Brad C.": full member names never appear on a public page. */ ?>
-                    <td><?= htmlspecialchars(public_short_name((string)$row['display_name'])) ?></td>
+                    <?php // The name the league shows, shortened (issue 210): known-as when the league leads with it or only the capitals differ.
+                    $_pk = trim((string)($row['known_as'] ?? '')); $_pn = (string)$row['display_name'];
+                    if ($_pk !== '' && ($lpKnownFirst >= 1 || strcasecmp($_pk, $_pn) === 0)) $_pn = $_pk; ?>
+                    <td><?= htmlspecialchars(public_short_name($_pn)) ?></td>
                     <td><?= (int)$row['games'] ?></td>
                     <td><?= (int)$row['wins'] ?></td>
                     <td><?= $row['avg_score'] !== null ? htmlspecialchars((string)$row['avg_score']) : '&mdash;' ?></td>
