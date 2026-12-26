@@ -2679,6 +2679,10 @@ JSON;
     try { $pdo->exec("ALTER TABLE poker_players ADD COLUMN held_out INTEGER NOT NULL DEFAULT 0"); } catch (Exception $e) {}
     // When the stored answer last changed. Written only by event_rsvp_record().
     try { $pdo->exec("ALTER TABLE event_invites ADD COLUMN responded_at DATETIME"); } catch (Exception $e) {}
+    // What a guest wrote with their answer, for the hosts only (issue 211).
+    // Written only by event_rsvp_record(); cleared when the answer changes.
+    try { $pdo->exec("ALTER TABLE event_invites ADD COLUMN rsvp_note TEXT"); } catch (Exception $e) {}
+    try { $pdo->exec("ALTER TABLE sms_pending_rsvp ADD COLUMN rsvp_note TEXT"); } catch (Exception $e) {}
     // One row per wave after the first that the host has touched: its timer
     // (send_at, UTC, NULL = by hand only), when and by whom it went out, and
     // when a timer was passed over (skipped_at, with the reason) because the
@@ -5126,15 +5130,21 @@ function event_seat_place(PDO $db, int $invite_id): ?int {
  */
 function event_rsvp_record(PDO $db, int $invite_id, ?string $rsvp, array $opt = []): array {
     $rsvp    = in_array($rsvp, ['yes', 'no', 'maybe'], true) ? $rsvp : null;
+    // The guest's note for the hosts (issue 211). Given: it is stored (empty
+    // removes it). Not given: the old note goes when the answer changes, since
+    // it was written about the old answer. No answer, no note.
+    $hasNote = array_key_exists('note', $opt);
+    $note    = $hasNote && $rsvp !== null ? rsvp_note_clean((string)($opt['note'] ?? '')) : null;
     $isHost  = !empty($opt['host']);
     $approve = !empty($opt['approve']);
     $out = ['ok' => false, 'error' => '', 'changed' => false, 'rsvp' => null, 'old' => null, 'seat' => 'none',
-            'place' => null, 'promoted' => [], 'mode' => 'list', 'event_id' => 0, 'username' => '', 'status' => ''];
+            'place' => null, 'promoted' => [], 'mode' => 'list', 'event_id' => 0, 'username' => '', 'status' => '',
+            'note' => null, 'note_changed' => false];
 
     $own = !$db->inTransaction();
     if ($own) $db->exec('BEGIN IMMEDIATE');
     try {
-        $st = $db->prepare('SELECT id, event_id, username, rsvp, approval_status, occurrence_date FROM event_invites WHERE id = ?');
+        $st = $db->prepare('SELECT id, event_id, username, rsvp, approval_status, occurrence_date, rsvp_note FROM event_invites WHERE id = ?');
         $st->execute([$invite_id]);
         $inv = $st->fetch(PDO::FETCH_ASSOC);
         $st->closeCursor();
@@ -5196,6 +5206,11 @@ function event_rsvp_record(PDO $db, int $invite_id, ?string $rsvp, array $opt = 
         $args = [$rsvp, $newStatus];
         if ($changed)        { $set[] = 'responded_at = ' . ($rsvp === null ? 'NULL' : "datetime('now')"); }
         if ($sort !== null)  { $set[] = 'sort_order = ?'; $args[] = $sort; }
+        $oldNote = ($inv['rsvp_note'] ?? '') !== '' ? (string)$inv['rsvp_note'] : null;
+        $newNote = $hasNote ? $note : ($changed ? null : $oldNote);
+        if ($newNote !== $oldNote) { $set[] = 'rsvp_note = ?'; $args[] = $newNote; }
+        $out['note']         = $newNote;
+        $out['note_changed'] = $newNote !== $oldNote && $newNote !== null;   // something new for the hosts to read
         $args[] = $invite_id;
         $db->prepare('UPDATE event_invites SET ' . implode(', ', $set) . ' WHERE id = ?')->execute($args);
 
@@ -5314,6 +5329,33 @@ function event_tell_seated_by_save(PDO $db, int $event_id, array $wasWaiting, ar
     return $out;
 }
 
+/** A guest's note as stored: one line, no control characters, 200 characters at most; null when empty. */
+function rsvp_note_clean(?string $note): ?string {
+    $note = trim((string)preg_replace('/\s+/u', ' ', (string)preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string)$note)));
+    if ($note === '') return null;
+    return mb_substr($note, 0, 200);
+}
+
+/**
+ * An answer by text that carries a reason: "No, working late", "1 yes
+ * bringing chips", "RSVP maybe depends on work". Returns [command, note]: the
+ * part the text commands already understand ("no", "1 yes", "rsvp maybe") and
+ * the rest in the guest's own capitals, or null when the text is not that.
+ * Only the whole words yes / no / maybe / going / not going start one (a lone
+ * y, n or m with words after it is a sentence), and a bare "no problem" or
+ * "yes please" style phrase is left as the message it is.
+ */
+function rsvp_text_with_note(string $body): ?array {
+    $body = trim($body);
+    if (!preg_match('/^((?:(?:\d+|all|rsvp)\s+)?(?:not\s+going|going|yes|no|maybe))\s*[\s,.;:!\-]\s*(\S.*)$/isu', $body, $m)) return null;
+    $cmd  = strtolower((string)preg_replace('/\s+/', ' ', $m[1]));
+    $note = rsvp_note_clean(ltrim($m[2], " ,.;:!-"));
+    if ($note === null) return null;
+    if (!preg_match('/^(\d+|all|rsvp)\s/', $cmd)
+        && preg_match('/^(problem|prob|probs|worries|worry|idea|clue|rush|doubt|way|biggie|big deal|sweat|kidding|joke|thanks?\b.*for|thank you for|please|sir|ma\'?am|one|more|longer)\b/i', $note)) return null;
+    return [$cmd, $note];
+}
+
 /**
  * Record an answer that arrived as a text (SMS or WhatsApp) and word the
  * reply. $inv carries invite_id, event_id, title, start_date. $user_id is the
@@ -5326,10 +5368,11 @@ function event_tell_seated_by_save(PDO $db, int $event_id, array $wasWaiting, ar
  * full; used when several events are answered at once) and res
  * (event_rsvp_record()'s answer). The hosts are told when the answer changed.
  */
-function event_rsvp_by_text(PDO $db, array $inv, string $rsvp, ?int $user_id, string $username, string $from, string $channel): array {
+function event_rsvp_by_text(PDO $db, array $inv, string $rsvp, ?int $user_id, string $username, string $from, string $channel, ?string $note = null): array {
     $title = (string)($inv['title'] ?? '');
     $when  = (string)($inv['start_date'] ?? '');
-    $res   = event_rsvp_record($db, (int)$inv['invite_id'], $rsvp);
+    $note  = rsvp_note_clean($note);
+    $res   = event_rsvp_record($db, (int)$inv['invite_id'], $rsvp, $note !== null ? ['note' => $note] : []);
     if (!$res['ok']) {
         return ['ok' => false, 'reply' => "That event is not open for your RSVP right now.", 'note' => '', 'res' => $res];
     }
@@ -5341,14 +5384,15 @@ function event_rsvp_by_text(PDO $db, array $inv, string $rsvp, ?int $user_id, st
         db_append('INSERT INTO activity_log (user_id, action, ip) VALUES (?, ?, ?)',
                   [$user_id, "$channel RSVP $rsvp for event id: " . (int)$inv['event_id'], $from]);
     }
-    if ($res['changed']) {
+    if ($res['changed'] || $res['note_changed']) {
         require_once __DIR__ . '/_notifications.php';
         queue_rsvp_reply_notifications($db, (int)$inv['event_id'], null, $username, $username, $rsvp,
-            $res['seat'] === 'waitlisted' ? 'waitlist' : null, ['place' => $res['place']]);
+            $res['seat'] === 'waitlisted' ? 'waitlist' : null, ['place' => $res['place'], 'note' => $res['note']]);
     }
     $seat  = event_seat_sentence($res);
     $reply = 'Got it! Your RSVP for "' . $title . '" on ' . $when . ' is now: ' . ucfirst($rsvp) . '.'
-           . ($seat !== '' ? ' ' . $seat : '');
+           . ($seat !== '' ? ' ' . $seat : '')
+           . ($note !== null ? ' Your note was passed to the host.' : '');
     $note  = $res['seat'] === 'waitlisted'
            ? '"' . $title . '" is full, so you are on the waiting list' . ($res['place'] ? ' (number ' . (int)$res['place'] . ')' : '') . '.'
            : '';

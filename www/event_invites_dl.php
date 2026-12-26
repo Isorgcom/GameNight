@@ -35,7 +35,7 @@ if (!can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
 }
 
 $stmt = $db->prepare(
-    "SELECT event_invites.id AS invite_id, event_invites.username, event_invites.phone, event_invites.email, rsvp, occurrence_date, approval_status, sort_order, event_role, join_source, invite_wave,
+    "SELECT event_invites.id AS invite_id, event_invites.username, event_invites.phone, event_invites.email, rsvp, rsvp_note, occurrence_date, approval_status, sort_order, event_role, join_source, invite_wave,
             (u.id IS NOT NULL) AS acct, (COALESCE(u.email, '') <> '') AS acct_email, (COALESCE(u.phone, '') <> '') AS acct_phone,
             (SELECT 1 FROM event_notifications_sent ens
              WHERE ens.event_id = event_invites.event_id AND ens.notification_type = 'invite'
@@ -128,6 +128,8 @@ foreach ($stmt->fetchAll() as $inv) {
         // place in line (the rows come in list order, the order seats go in).
         $row['wave']  = max(1, (int)($inv['invite_wave'] ?? 1));
         $row['place'] = ($inv['approval_status'] ?? '') === 'waitlisted' ? ++$place : null;
+        // What the guest wrote with their answer (issue 211); this endpoint is hosts only.
+        $row['rsvp_note'] = ($inv['rsvp_note'] ?? '') !== '' ? (string)$inv['rsvp_note'] : null;
         $base[] = $row;
     } else {
         $occ[$inv['occurrence_date']][] = ['username' => $inv['username'], 'rsvp' => $inv['rsvp'], 'approval_status' => $inv['approval_status']];

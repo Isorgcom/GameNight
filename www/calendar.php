@@ -322,6 +322,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             // Host action implicitly approves the row.
             $rsvpOpt = $on_behalf ? ['host' => true, 'approve' => true] : [];
+            // A guest's own word for the hosts with the answer (issue 211).
+            if (!$on_behalf && isset($_POST['note'])) $rsvpOpt['note'] = (string)$_POST['note'];
             $rsvpRes = null;
 
             if ($occDate) {
@@ -375,10 +377,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             // Notify the event owner AND every per-event manager if the RSVP
             // actually changed and the editor isn't acting on someone's behalf.
-            if (!$on_behalf && $rsvp && $rsvp !== $oldRsvp) {
+            if (!$on_behalf && $rsvp && ($rsvp !== $oldRsvp || !empty($rsvpRes['note_changed']))) {
                 require_once __DIR__ . '/_notifications.php';
                 queue_rsvp_reply_notifications($db, $eid, null, $current['username'], $current['username'], $rsvp,
-                    ($rsvpRes['seat'] ?? '') === 'waitlisted' ? 'waitlist' : null, ['place' => $rsvpRes['place'] ?? null]);
+                    ($rsvpRes['seat'] ?? '') === 'waitlisted' ? 'waitlist' : null, ['place' => $rsvpRes['place'] ?? null, 'note' => $rsvpRes['note'] ?? null]);
             }
         }
 
@@ -387,7 +389,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $seatMsg = isset($rsvpRes) && $rsvpRes && !$on_behalf ? event_seat_sentence($rsvpRes) : '';
         if (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && $_SERVER['HTTP_X_REQUESTED_WITH'] === 'XMLHttpRequest') {
             header('Content-Type: application/json');
-            echo json_encode(['ok' => true] + ($seatMsg !== '' ? ['seat' => $rsvpRes['seat'], 'place' => $rsvpRes['place'], 'seat_msg' => $seatMsg] : []));
+            echo json_encode(['ok' => true, 'note' => (isset($rsvpRes) && $rsvpRes && !$on_behalf) ? ($rsvpRes['note'] ?? null) : null]
+                             + ($seatMsg !== '' ? ['seat' => $rsvpRes['seat'], 'place' => $rsvpRes['place'], 'seat_msg' => $seatMsg] : []));
             exit;
         }
         $_SESSION['flash'] = ['type' => 'success', 'msg' => 'RSVP updated.' . ($seatMsg !== '' ? ' ' . $seatMsg : '')];

@@ -179,7 +179,7 @@ function gn_event_invites(PDO $db, array $actor, int $event_id): array {
     }
     $st = $db->prepare(
         "SELECT ei.id, ei.user_id, ei.username, ei.email, ei.phone, ei.rsvp, ei.approval_status,
-                ei.event_role, ei.sort_order, ei.join_source, ei.invite_wave, ei.responded_at
+                ei.event_role, ei.sort_order, ei.join_source, ei.invite_wave, ei.responded_at, ei.rsvp_note
            FROM event_invites ei
           WHERE ei.event_id = ? AND ei.occurrence_date IS NULL
           ORDER BY COALESCE(ei.sort_order, 999999), LOWER(ei.username)");
@@ -205,6 +205,8 @@ function gn_event_invites(PDO $db, array $actor, int $event_id): array {
             $row['wave']           = max(1, (int)($i['invite_wave'] ?? 1));
             $row['waitlist_place'] = $status === 'waitlisted' ? event_seat_place($db, (int)$i['id']) : null;
             $row['answered_at']    = gn_iso($i['responded_at'] ?? null);
+            // What the guest wrote with their answer, for hosts only (issue 211).
+            $row['rsvp_note']      = ($i['rsvp_note'] ?? '') !== '' ? (string)$i['rsvp_note'] : null;
             $row['has_account'] = $i['user_id'] !== null;
             // Contact details are given only for a guest the host typed in
             // by hand. Someone with an account keeps theirs to themselves:

@@ -27,7 +27,7 @@ if ($token === '' || !in_array($rsvp, $valid, true)) {
 }
 
 $db   = get_db();
-$stmt = $db->prepare('SELECT ei.id, ei.event_id, ei.username, ei.user_id, ei.rsvp, ei.approval_status, ei.rsvp_token_flips, e.title, e.description, e.start_date, e.start_time, e.end_time, e.hide_guest_list, e.guest_list_public, e.created_by, e.cancelled_at, e.is_poker
+$stmt = $db->prepare('SELECT ei.id, ei.event_id, ei.username, ei.user_id, ei.rsvp, ei.rsvp_note, ei.approval_status, ei.rsvp_token_flips, e.title, e.description, e.start_date, e.start_time, e.end_time, e.hide_guest_list, e.guest_list_public, e.created_by, e.cancelled_at, e.is_poker
                        FROM event_invites ei
                        JOIN events e ON e.id = ei.event_id
                        WHERE ei.rsvp_token = ?');
@@ -183,6 +183,13 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
               . '<input type="hidden" name="csrf_token" value="' . htmlspecialchars($csrf) . '">'
               . '<input type="hidden" name="token" value="' . htmlspecialchars($token) . '">'
               . '<input type="hidden" name="r" value="' . htmlspecialchars($rsvp) . '">'
+              // A word for the host with the answer (issue 211). Kept in the
+              // box while the answer stays the same, so it can be changed.
+              . '<label for="rsvpNote" style="display:block;text-align:left;font-size:.85rem;font-weight:600;color:var(--fg-334155, #334155);margin-bottom:.3rem">'
+              . ($rsvp === 'no' ? "Let the host know why you can't make it" : 'Add a note for the host') . ' <span style="font-weight:400;color:var(--fg-64748b, #64748b)">(optional)</span></label>'
+              . '<textarea id="rsvpNote" name="note" maxlength="200" rows="2" style="width:100%;box-sizing:border-box;padding:.5rem .6rem;border:1.5px solid var(--bd-cbd5e1, #cbd5e1);border-radius:6px;font:inherit;font-size:.95rem;background:var(--bg-ffffff, #ffffff);color:var(--fg-1e293b, #1e293b);resize:vertical">'
+              . htmlspecialchars($alreadySet ? (string)($invite['rsvp_note'] ?? '') : '', ENT_QUOTES | ENT_SUBSTITUTE) . '</textarea>'
+              . '<div style="text-align:left;font-size:.8rem;color:var(--fg-64748b, #64748b);margin:.25rem 0 1rem">Only the host sees this.</div>'
               . '<button type="submit" style="display:inline-block;padding:.7rem 2rem;border:none;border-radius:6px;background:' . $btnColor . ';color:#fff;font-weight:600;font-size:1rem;cursor:pointer">Confirm ' . $label . '</button>'
               . '</form>'
               . '<p style="margin-top:1rem"><a href="/event.php?token=' . urlencode($token) . '" style="color:var(--fg-64748b, #64748b);text-decoration:none;font-size:.875rem">Cancel</a></p>';
@@ -209,7 +216,7 @@ if ($rsvp_changed && $flipsSoFar >= MAX_RSVP_TOKEN_FLIPS) {
 
 // Record the answer. event_rsvp_record() decides the seat (and moves the next
 // guest up when one is given back), inside one transaction.
-$res = event_rsvp_record($db, (int)$invite['id'], $rsvp);
+$res = event_rsvp_record($db, (int)$invite['id'], $rsvp, ['note' => (string)($_POST['note'] ?? '')]);
 if (!$res['ok']) {
     show_page('Link Expired', 'This RSVP link is no longer valid. The event may have been updated.', 'error');
     exit;
@@ -241,7 +248,12 @@ if ($rsvp_changed) {
     // Notify the event owner AND every per-event manager (not just the creator).
     require_once __DIR__ . '/_notifications.php';
     queue_rsvp_reply_notifications($db, (int)$invite['event_id'], null, $invite['username'], $invite['username'], $rsvp,
-        $res['seat'] === 'waitlisted' ? 'waitlist' : null, ['place' => $res['place']]);
+        $res['seat'] === 'waitlisted' ? 'waitlist' : null, ['place' => $res['place'], 'note' => $res['note']]);
+} elseif ($res['note_changed']) {
+    // The same answer with a new note: the hosts are told the note.
+    require_once __DIR__ . '/_notifications.php';
+    queue_rsvp_reply_notifications($db, (int)$invite['event_id'], null, $invite['username'], $invite['username'], $rsvp,
+        $res['seat'] === 'waitlisted' ? 'waitlist' : null, ['place' => $res['place'], 'note' => $res['note']]);
 }
 
 // Land the invitee on the public event page (no login required). It shows the event

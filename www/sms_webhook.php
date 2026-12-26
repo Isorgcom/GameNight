@@ -362,6 +362,10 @@ if (sms_handle_admin_command($db, $user, $body, $provider, $from)) {
 
 // ── Parse keyword ────────────────────────────────────────────────────────────
 $keyword = strtolower(trim($body));
+// An answer with a reason ("No, working late"): the reason is kept as the
+// guest's note for the hosts (issue 211) and the rest is read as before.
+$rsvpNote = null;
+if ($rsvpSplit = rsvp_text_with_note($body)) { $rsvpNoteCmd = $rsvpSplit[0]; $rsvpNote = $rsvpSplit[1]; }
 
 $helpText = "Commands:\nYES/NO/MAYBE - RSVP to your next event\n2 YES or ALL YES - RSVP by event number\nRSVP NO - change your RSVP while chatting\nEVENTS - List upcoming events\nSTATUS - Show your RSVP status\nWHICH - Show which event your texts go to\nSWITCH - Send your texts to a different event\nSTOP - Opt out of SMS\nSTART - Re-enable SMS\nHELP - Show this message\nAny other text is passed to your event's host.";
 
@@ -432,6 +436,7 @@ $rsvpMap = [
     'maybe' => 'maybe',  'm' => 'maybe', 'unsure' => 'maybe',
 ];
 
+if ($rsvpNote !== null) $keyword = $rsvpNoteCmd;   // "no, working late" is read as "no"
 $rsvp = $rsvpMap[$keyword] ?? null;
 $isNumber = preg_match('/^\d+$/', $keyword);
 $isAll = $keyword === 'all';
@@ -541,7 +546,7 @@ if ($directNumber !== null || $directAll) {
     if ($directAll) {
         $count = 0; $notes = [];
         foreach ($invites as $inv) {
-            $tr = event_rsvp_by_text($db, $inv, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS');
+            $tr = event_rsvp_by_text($db, $inv, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS', $rsvpNote);
             if ($tr['ok']) $count++;
             if ($tr['note'] !== '') $notes[] = $tr['note'];
         }
@@ -552,7 +557,7 @@ if ($directNumber !== null || $directAll) {
     $idx = $directNumber - 1;
     if ($idx >= 0 && $idx < count($invites)) {
         $invite = $invites[$idx];
-        $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS');
+        $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS', $rsvpNote);
         http_response_code(200);
         respond_to_provider($provider, $tr['reply']);
         exit;
@@ -567,20 +572,21 @@ if ($isNumber || $isAll) {
     // Clean up expired pending RSVPs (older than 10 minutes)
     $db->prepare("DELETE FROM sms_pending_rsvp WHERE created_at < datetime('now', '-10 minutes')")->execute();
 
-    $pending = $db->prepare('SELECT rsvp_value FROM sms_pending_rsvp WHERE user_id = ?');
+    $pending = $db->prepare('SELECT rsvp_value, rsvp_note FROM sms_pending_rsvp WHERE user_id = ?');
     $pending->execute([$user['id']]);
     $pendingRow = $pending->fetch();
     $pending->closeCursor();
 
     if ($pendingRow) {
         $rsvp = $pendingRow['rsvp_value'];
+        $rsvpNote = rsvp_note_clean((string)($pendingRow['rsvp_note'] ?? ''));   // the reason given with the first text
         $db->prepare('DELETE FROM sms_pending_rsvp WHERE user_id = ?')->execute([$user['id']]);
 
         if ($isAll) {
             // Update all upcoming invites
             $count = 0; $notes = [];
             foreach ($invites as $inv) {
-                $tr = event_rsvp_by_text($db, $inv, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS');
+                $tr = event_rsvp_by_text($db, $inv, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS', $rsvpNote);
                 if ($tr['ok']) $count++;
                 if ($tr['note'] !== '') $notes[] = $tr['note'];
             }
@@ -592,7 +598,7 @@ if ($isNumber || $isAll) {
         $idx = (int)$keyword - 1;
         if ($idx >= 0 && $idx < count($invites)) {
             $invite = $invites[$idx];
-            $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS');
+            $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS', $rsvpNote);
             http_response_code(200);
             respond_to_provider($provider, $tr['reply']);
             exit;
@@ -658,15 +664,15 @@ if (empty($invites)) {
 // ── Single invite: update immediately ───────────────────────────────────────
 if (count($invites) === 1) {
     $invite = $invites[0];
-    $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS');
+    $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'SMS', $rsvpNote);
     http_response_code(200);
     respond_to_provider($provider, $tr['reply']);
     exit;
 }
 
 // ── Multiple invites: store intent and send numbered list ───────────────────
-$db->prepare('INSERT OR REPLACE INTO sms_pending_rsvp (user_id, rsvp_value, created_at) VALUES (?, ?, datetime(\'now\'))')
-   ->execute([$user['id'], $rsvp]);
+$db->prepare('INSERT OR REPLACE INTO sms_pending_rsvp (user_id, rsvp_value, rsvp_note, created_at) VALUES (?, ?, ?, datetime(\'now\'))')
+   ->execute([$user['id'], $rsvp, $rsvpNote]);
 
 $label = ucfirst($rsvp);
 $reply = "You have " . count($invites) . " upcoming events:\n";

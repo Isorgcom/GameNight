@@ -2136,8 +2136,8 @@ The first call to make: it says who the token is, what it may do, and which leag
 
 - `invite_id` is what the guest endpoints take.
 - `rsvp` is `yes`, `no`, `maybe` or `null` (not answered). `role` is `invitee` or `manager` (a co-host).
-- `status`, `wave`, `waitlist_place`, `answered_at`, `has_account`, `email`, `phone` and `joined_via` are for the host only. `status` is `approved`, `pending` (asked to come, waiting on you), `waitlisted`, `denied`, or `held` (in a wave of invitations that has not gone out: not invited, and not to be counted as someone who has not answered). A guest sees approved people's `name`, `rsvp` and `role`, or `403 guest_list_hidden`, and never a held guest.
-- `wave` is the wave of invitations the guest is in (1 for most). `waitlist_place` is their place in line when `status` is `waitlisted`, otherwise `null`. `answered_at` is when their current answer was given.
+- `status`, `wave`, `waitlist_place`, `answered_at`, `rsvp_note`, `has_account`, `email`, `phone` and `joined_via` are for the host only. `status` is `approved`, `pending` (asked to come, waiting on you), `waitlisted`, `denied`, or `held` (in a wave of invitations that has not gone out: not invited, and not to be counted as someone who has not answered). A guest sees approved people's `name`, `rsvp` and `role`, or `403 guest_list_hidden`, and never a held guest.
+- `wave` is the wave of invitations the guest is in (1 for most). `waitlist_place` is their place in line when `status` is `waitlisted`, otherwise `null`. `answered_at` is when their current answer was given. `rsvp_note` is what the guest wrote with that answer ("working late"), up to 200 characters, or `null`; it goes when the answer changes.
 - `email` and `phone` are filled only for a guest typed in by hand; for someone with an account they are always `null`.
 
 #### `GET /api/v2/events/{id}/messages`

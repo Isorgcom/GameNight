@@ -1304,6 +1304,10 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
         case 'rsvp_to_creator':
             $rsvp      = strtoupper((string)($payload['rsvp'] ?? ''));
             $responder = (string)($payload['responder_display'] ?? $payload['responder_username'] ?? 'Someone');
+            // What the guest wrote with the answer (issue 211), for hosts only.
+            $rNote     = rsvp_note_clean((string)($payload['note'] ?? ''));
+            $rNoteSms  = $rNote !== null ? ['They said: "' . $rNote . '"'] : [];
+            $rNoteHtml = $rNote !== null ? '<p>They said: <em>&ldquo;' . htmlspecialchars($rNote, ENT_QUOTES | ENT_SUBSTITUTE) . '&rdquo;</em></p>' : '';
             if (($payload['via'] ?? '') === 'share') {
                 // Joined through the host's shared invite link (invite.php).
                 $subject = "$responder joined \"$title\" from your invite link";
@@ -1324,15 +1328,16 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
                 $n    = (int)($payload['place'] ?? 0);
                 $line = $n > 0 ? "number $n on the waiting list" : 'on the waiting list';
                 $subject = "$responder replied YES to \"$title\" (waiting list)";
-                $smsBody = _sms_blocks(["$responder replied YES to:", $title], [$whenLine], ["It is full, so they are $line."]);
+                $smsBody = _sms_blocks(["$responder replied YES to:", $title], [$whenLine], ["It is full, so they are $line."], $rNoteSms);
                 $htmlBody = '<p><strong>' . htmlspecialchars($responder) . '</strong> replied <strong>YES</strong> to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . '.</p>'
                           . '<p>It is full, so they are ' . htmlspecialchars($line) . '.</p>'
+                          . $rNoteHtml
                           . '<p><a href="' . htmlspecialchars($url) . '">View event</a></p>';
                 break;
             }
             $subject = "$responder replied $rsvp to \"$title\"";
-            $smsBody = _sms_blocks(["$responder replied $rsvp to:", $title], [$whenLine]);
-            $htmlBody = '<p><strong>' . htmlspecialchars($responder) . '</strong> replied <strong>' . htmlspecialchars($rsvp) . '</strong> to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . '.</p>';
+            $smsBody = _sms_blocks(["$responder replied $rsvp to:", $title], [$whenLine], $rNoteSms);
+            $htmlBody = '<p><strong>' . htmlspecialchars($responder) . '</strong> replied <strong>' . htmlspecialchars($rsvp) . '</strong> to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . '.</p>' . $rNoteHtml;
             break;
 
         case 'wave_notice':
