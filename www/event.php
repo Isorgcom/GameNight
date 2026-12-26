@@ -147,7 +147,7 @@ if ($token === '' && $page_eid > 0) {
     $time_lbl2 = $_evt2['time_lbl'];
 
     // Roster + my own invite row
-    $att = $db->prepare("SELECT id, username, user_id, rsvp, approval_status FROM event_invites
+    $att = $db->prepare("SELECT id, username, user_id, rsvp, rsvp_note, approval_status FROM event_invites
                          WHERE event_id = ? AND occurrence_date IS NULL
                          ORDER BY COALESCE(sort_order, 999999), username");
     $att->execute([$page_eid]);
@@ -609,6 +609,16 @@ if ($token === '' && $page_eid > 0) {
                     <?php if ($allowMaybe): ?><button type="button" class="evp-rb" data-rsvp="maybe">? Maybe</button><?php endif; ?>
                     <button type="button" class="evp-rb" data-rsvp="no">&#10007; No</button>
                 </div>
+                <?php if (!$isCreator): // a word for the host with the answer (issue 211) ?>
+                <div id="evpNoteRow" style="margin-top:.6rem;max-width:380px<?= $myRsvp === '' ? ';display:none' : '' ?>">
+                    <label for="evpNote" id="evpNoteLbl" style="display:block;font-size:.8rem;font-weight:600;color:var(--fg-475569, #475569);margin-bottom:.25rem"><?= $myRsvp === 'no' ? "Let the host know why you can't make it" : 'Add a note for the host' ?> <span style="font-weight:400">(optional)</span></label>
+                    <div style="display:flex;gap:.4rem">
+                        <input type="text" id="evpNote" maxlength="200" value="<?= htmlspecialchars((string)($myInv['rsvp_note'] ?? ''), ENT_QUOTES | ENT_SUBSTITUTE) ?>" style="flex:1;min-width:0;padding:.4rem .55rem;border:1.5px solid var(--bd-e2e8f0, #e2e8f0);border-radius:7px;font:inherit;font-size:.88rem;background:var(--bg-ffffff, #ffffff);color:var(--fg-1e293b, #1e293b)">
+                        <button type="button" id="evpNoteSave" class="btn btn-outline" style="font-size:.82rem;padding:.35rem .8rem">Save</button>
+                    </div>
+                    <div style="font-size:.75rem;color:var(--fg-64748b, #64748b);margin-top:.2rem">Only the host sees this.</div>
+                </div>
+                <?php endif; ?>
                 <div style="margin-top:.8rem;display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;font-size:.85rem;color:var(--fg-475569, #475569)">
                     <label style="font-weight:600;display:inline-flex;align-items:center;gap:.4rem">&#9200; Remind me
                         <select id="evpRemind" title="An extra reminder just for you, on top of the host's, via your usual channel" style="padding:.3rem .5rem;border:1.5px solid var(--bd-e2e8f0, #e2e8f0);border-radius:6px;font-size:.83rem">
@@ -885,6 +895,13 @@ if ($token === '' && $page_eid > 0) {
                 if (res.seat === 'waitlisted' || EVP_WAITING) { location.reload(); return; }
                 MY_RSVP = val;
                 paintRsvpBtns();
+                // A new answer starts with no note: the old one was about the old answer.
+                var nr = document.getElementById('evpNoteRow');
+                if (nr) {
+                    nr.style.display = val ? '' : 'none';
+                    document.getElementById('evpNote').value = '';
+                    document.getElementById('evpNoteLbl').firstChild.nodeValue = (val === 'no' ? "Let the host know why you can't make it" : 'Add a note for the host') + ' ';
+                }
                 var s = document.getElementById('evpSaved');
                 s.textContent = res.seat_msg ? 'Saved. ' + res.seat_msg : 'Saved';
                 if (typeof pkAnnounce === 'function') pkAnnounce(s.textContent);
@@ -893,6 +910,23 @@ if ($token === '' && $page_eid > 0) {
             }).catch(function () { pkAlert('Request failed — your RSVP was not saved.'); }));
         });
     });
+    var ns = document.getElementById('evpNoteSave');
+    if (ns) {
+        var saveNote = function () {
+            if (!MY_RSVP) return;
+            pkBusy(ns, post('update_rsvp', { rsvp: MY_RSVP, occurrence_date: '', note: document.getElementById('evpNote').value }).then(function (res) {
+                if (!res.ok) { pkAlert(res.error || 'Your note was not saved.'); return; }
+                document.getElementById('evpNote').value = res.note || '';
+                var s = document.getElementById('evpSaved');
+                s.textContent = res.note ? 'Note sent to the host' : 'Note removed';
+                if (typeof pkAnnounce === 'function') pkAnnounce(s.textContent);
+                s.style.visibility = 'visible';
+                setTimeout(function () { s.style.visibility = 'hidden'; }, 3000);
+            }).catch(function () { pkAlert('Your note was not saved.'); }));
+        };
+        ns.addEventListener('click', saveNote);
+        document.getElementById('evpNote').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); saveNote(); } });
+    }
     var su = document.getElementById('evpSignupBtn');
     if (su) su.addEventListener('click', function () {
         pkBusy(su, post('self_signup').then(function (res) {
@@ -1363,9 +1397,13 @@ function renderInvPanel() {
     // Guests on the list, grouped by answer (Bernard, 2026-10-28): who is
     // coming, who might, who has not said, each with its count, the same
     // way the declined list below reads.
+    // What the guest wrote with their answer (issue 211): hosts only.
+    function noteLine(inv) {
+        return inv.rsvp_note ? '<span class="inv-rsvp-note" style="display:block;flex-basis:100%;font-size:.8rem;font-style:italic;color:var(--fg-64748b, #64748b);text-decoration:none">&ldquo;' + escH(inv.rsvp_note) + '&rdquo;</span>' : '';
+    }
     function invRow(inv) {
         ih += '<div style="font-size:.875rem;color:var(--fg-334155, #334155);display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">' + rsvpSel(inv)
-            + '<span style="flex:1;min-width:0">' + evName(inv.username) + viaTag(inv)
+            + '<span style="flex:1;min-width:0">' + evName(inv.username) + viaTag(inv) + noteLine(inv)
             + (inv.no_contact ? ' <span class="inv-nocontact-tag" title="No email or phone on file">no contact</span>' : '')
             + (inv.texts_stopped ? ' <span class="inv-stopped-tag" title="' + (inv.can_email
                 ? 'Replied STOP, so the site cannot text them. Their invitations and reminders go by email instead.'
@@ -1440,7 +1478,7 @@ function renderInvPanel() {
         ih += '<div style="opacity:.75">';
         declined.forEach(function(inv) {
             ih += '<div style="font-size:.82rem;color:var(--fg-475569, #475569);display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;padding:.15rem 0">' + rsvpSel(inv)
-                + '<span style="flex:1;min-width:0;text-decoration:line-through;text-decoration-color:#cbd5e1">' + evName(inv.username) + '</span></div>';
+                + '<span style="flex:1;min-width:0;text-decoration:line-through;text-decoration-color:#cbd5e1">' + evName(inv.username) + '</span>' + noteLine(inv) + '</div>';
         });
         ih += '</div>';
     }

@@ -192,6 +192,10 @@ if (sms_handle_admin_command($db, $user, $body, 'whatsapp', $from)) {
 
 // ── Parse RSVP keyword ──────────────────────────────────────────────────────
 $keyword = strtolower(trim($body));
+// An answer with a reason ("No, working late"): the reason is kept as the
+// guest's note for the hosts (issue 211) and the rest is read as before.
+$rsvpNote = null;
+if ($rsvpSplit = rsvp_text_with_note($body)) { $rsvpNoteCmd = $rsvpSplit[0]; $rsvpNote = $rsvpSplit[1]; }
 $rsvpMap = [
     'yes'   => 'yes',   'y' => 'yes', 'going' => 'yes', 'attend' => 'yes',
     'no'    => 'no',     'n' => 'no',  'not going' => 'no', 'decline' => 'no',
@@ -276,6 +280,7 @@ if (in_array($keyword, ['events', 'list', 'e', 'status', 's'], true)) {
 }
 
 // ── Parse input: RSVP keyword, number, direct format ("1 yes", "all no") ────
+if ($rsvpNote !== null) $keyword = $rsvpNoteCmd;   // "no, working late" is read as "no"
 $rsvp = $rsvpMap[$keyword] ?? null;
 $isNumber = preg_match('/^\d+$/', $keyword);
 $isAll    = in_array($keyword, ['all', 'a'], true);
@@ -371,7 +376,7 @@ if ($directNumber !== null || $directAll) {
     if ($directAll) {
         $count = 0; $notes = [];
         foreach ($invites as $inv) {
-            $tr = event_rsvp_by_text($db, $inv, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp');
+            $tr = event_rsvp_by_text($db, $inv, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp', $rsvpNote);
             if ($tr['ok']) $count++;
             if ($tr['note'] !== '') $notes[] = $tr['note'];
         }
@@ -381,7 +386,7 @@ if ($directNumber !== null || $directAll) {
     $idx = $directNumber - 1;
     if ($idx >= 0 && $idx < count($invites)) {
         $invite = $invites[$idx];
-        $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp');
+        $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp', $rsvpNote);
         send_whatsapp($from, $tr['reply']);
         exit;
     }
@@ -392,19 +397,20 @@ if ($directNumber !== null || $directAll) {
 // ── Check for pending selection (number or ALL reply to a previous list) ────
 if ($isNumber || $isAll) {
     $db->prepare("DELETE FROM sms_pending_rsvp WHERE created_at < datetime('now', '-10 minutes')")->execute();
-    $pending = $db->prepare('SELECT rsvp_value FROM sms_pending_rsvp WHERE user_id = ?');
+    $pending = $db->prepare('SELECT rsvp_value, rsvp_note FROM sms_pending_rsvp WHERE user_id = ?');
     $pending->execute([$user['id']]);
     $pendingRow = $pending->fetch();
     $pending->closeCursor();
 
     if ($pendingRow) {
         $rsvp = $pendingRow['rsvp_value'];
+        $rsvpNote = rsvp_note_clean((string)($pendingRow['rsvp_note'] ?? ''));   // the reason given with the first text
         $db->prepare('DELETE FROM sms_pending_rsvp WHERE user_id = ?')->execute([$user['id']]);
 
         if ($isAll) {
             $count = 0; $notes = [];
             foreach ($invites as $inv) {
-                $tr = event_rsvp_by_text($db, $inv, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp');
+                $tr = event_rsvp_by_text($db, $inv, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp', $rsvpNote);
                 if ($tr['ok']) $count++;
                 if ($tr['note'] !== '') $notes[] = $tr['note'];
             }
@@ -415,7 +421,7 @@ if ($isNumber || $isAll) {
         $idx = (int)$keyword - 1;
         if ($idx >= 0 && $idx < count($invites)) {
             $invite = $invites[$idx];
-            $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp');
+            $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp', $rsvpNote);
             send_whatsapp($from, $tr['reply']);
             exit;
         }
@@ -474,14 +480,14 @@ if (empty($invites)) {
 // ── Single invite: update immediately ───────────────────────────────────────
 if (count($invites) === 1) {
     $invite = $invites[0];
-    $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp');
+    $tr = event_rsvp_by_text($db, $invite, $rsvp, (int)$user['id'], (string)$user['username'], $from, 'WhatsApp', $rsvpNote);
     send_whatsapp($from, $tr['reply']);
     exit;
 }
 
 // ── Multiple invites: store intent and send numbered list ───────────────────
-$db->prepare("INSERT OR REPLACE INTO sms_pending_rsvp (user_id, rsvp_value, created_at) VALUES (?, ?, datetime('now'))")
-   ->execute([$user['id'], $rsvp]);
+$db->prepare("INSERT OR REPLACE INTO sms_pending_rsvp (user_id, rsvp_value, rsvp_note, created_at) VALUES (?, ?, ?, datetime('now'))")
+   ->execute([$user['id'], $rsvp, $rsvpNote]);
 
 $label = ucfirst($rsvp);
 $reply = "You have " . count($invites) . " upcoming events:\n";

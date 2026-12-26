@@ -330,7 +330,10 @@ function sms_guest_rsvp(PDO $db, string $digits, string $body): ?string {
     $map = ['yes' => 'yes', 'y' => 'yes', 'going' => 'yes', 'attend' => 'yes',
             'no' => 'no', 'n' => 'no', 'not going' => 'no', 'decline' => 'no',
             'maybe' => 'maybe', 'm' => 'maybe', 'unsure' => 'maybe'];
-    $rsvp = $map[strtolower(trim($body))] ?? null;
+    // "No, working late": the reason is the guest's note for the hosts (issue 211).
+    $note = null; $word = strtolower(trim($body));
+    if (($split = rsvp_text_with_note($body)) && isset($map[$split[0]])) { $word = $split[0]; $note = $split[1]; }
+    $rsvp = $map[$word] ?? null;
     if ($rsvp === null || $digits === '') return null;
 
     // The number is the one typed on the invite or, for an invite linked to an
@@ -355,7 +358,7 @@ function sms_guest_rsvp(PDO $db, string $digits, string $body): ?string {
     // decides the seat and tells the hosts; the reply says where it left them.
     $tr = event_rsvp_by_text($db, ['invite_id' => (int)$inv['id'], 'event_id' => (int)$inv['event_id'],
                                    'title' => (string)$inv['title'], 'start_date' => (string)$inv['start_date']],
-                             $rsvp, null, (string)$inv['username'], $digits, 'SMS');
+                             $rsvp, null, (string)$inv['username'], $digits, 'SMS', $note);
     return $tr['reply'];
 }
 

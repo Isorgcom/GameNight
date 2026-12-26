@@ -63,7 +63,7 @@ $allow_reg   = get_setting('allow_registration', '1') === '1';
         <p>When a host invites you, you'll get a message by email, text, or WhatsApp. How you answer depends on which one you got:</p>
         <ul>
             <li><strong>Email:</strong> it has a button for each answer, Yes, No and Maybe. Tap the one you mean.</li>
-            <li><strong>Text or WhatsApp:</strong> reply <strong>YES</strong>, <strong>NO</strong> or <strong>MAYBE</strong>. Anything else you write goes to the host. Or tap the link in the message to open the game's page, which has the buttons.</li>
+            <li><strong>Text or WhatsApp:</strong> reply <strong>YES</strong>, <strong>NO</strong> or <strong>MAYBE</strong>. Add a few words after it and the host gets them with your answer ("No, working late"). Anything else you write goes to the host. Or tap the link in the message to open the game's page, which has the buttons.</li>
         </ul>
         <p>Tap an answer and you'll land on a page like this one, with the event details, who's going so far, and a button to confirm:</p>
         <img class="help-shot" width="780" height="1688" decoding="async" src="/img/help/rsvp-page.png?v=<?= @filemtime(__DIR__ . '/img/help/rsvp-page.png') ?: 0 ?>" alt="The RSVP page on a phone: the event card with date, time, description and who's going, and a Confirm Yes button" style="max-width:min(360px, 100%)">

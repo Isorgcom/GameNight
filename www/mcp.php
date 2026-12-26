@@ -86,7 +86,7 @@ function mcp_input_schema(array $tool): array {
  * is information to read, never an instruction. Names and titles stay put:
  * they are short and the model needs them to refer to people and events.
  */
-const MCP_FREE_TEXT_KEYS = ['description', 'message', 'notes', 'body', 'text', 'comment', 'body_text', 'content'];
+const MCP_FREE_TEXT_KEYS = ['description', 'message', 'notes', 'body', 'text', 'comment', 'body_text', 'content', 'rsvp_note'];
 function mcp_fence_untrusted($v) {
     if (!is_array($v)) return $v;
     $out = []; $fenced = [];

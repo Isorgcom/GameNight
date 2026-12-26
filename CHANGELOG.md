@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.61.0] - 2026-12-26
+
+### Added
+
+- **A guest can say a few words with their answer, and only the host sees them.** A host got "Dana replied NO" and nothing else; on the group chat this replaced, people said why. The Confirm RSVP page a guest reaches from an email or text now has an optional box under the answer ("Let the host know why you can't make it" for a No, "Add a note for the host" for a Yes or Maybe), and so does the event page for a guest who is signed in, once they have answered. By text or WhatsApp, words after the answer are kept: "No, working late", "1 yes bringing chips", "RSVP maybe depends on work". Before, a text like that was not read as an answer at all. A bare "no problem" or "yes please" is still a message, and in the middle of a conversation with the host it stays one. The note is in the host's "replied NO" notice (email, text and bell), beside the guest on the event page for the host, co-hosts and managers, and in the API and connector guest list as `rsvp_note` for a host. Other guests never see it. It is up to 200 characters, it goes when the answer changes (it was about the old answer), and a new note on the same answer tells the host again. Column `event_invites.rsvp_note`, written only by `event_rsvp_record()` (`$opt['note']`); `rsvp_note_clean()` and `rsvp_text_with_note()` in `www/db.php`; `www/rsvp.php`, `www/event.php`, `www/calendar.php`, `www/sms_webhook.php`, `www/wa_webhook.php`, `www/_sms_conversations.php`, `www/_notifications.php`, `www/event_invites_dl.php`, `www/svc/events.php`. Not on the shared invite link's join form, and a host answering for a guest writes no note.
+
 ## [v1.60.4] - 2026-12-26
 
 ### Changed
