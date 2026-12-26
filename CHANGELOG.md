@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.60.3] - 2026-12-26
+
+### Fixed
+
+- **A league that shows members by their known-as name now does so in every place a name is written out.** After 1.58.0 a number of places still used usernames, found one report at a time. This is a sweep of all of them. Pages: the Confirm RSVP page, the event page opened from a guest's own link, the shared invite page (its guest list and its "Hosted by" line), the Declined list on the event page, the event history's by-time rows, the poll page's "Responded" and "Waiting on" lists, the "added" message in Manage Game, the "has a seat" message on the event page, the player panel on the Classic timer, the host's text conversations with guests, and on league posts the reply authors and the names behind each reaction on the home feed and the shared post page (the league's own Posts tab lost them after a reaction was pressed). Texts, emails and bell notices: the WHO # text command, "waiting for your approval", "commented on", "replied on" for a league post, "joined" a league, "Text reply from", "made you a co-host" and "turned on game notices for you". They follow the league's Members' names setting: where there is no room for the small tag, "Known (username)" when the league puts the known-as name first and the known-as name alone when it shows only that; on pages that shorten names for anyone holding the link, the known-as name shortened. One function now does this for every plain-text place, including the RSVP notice from 1.59.2 (`event_league_names()`, `league_names()` and `event_guest_name_text()` in `www/db.php`), so a new notice has one call to make. The whole code base was read for this, file by file. Still by username on purpose: the leaderboard on a league's public page and "Hosted by" on a shared invite link (anyone can open those, and a member did not pick their known-as name), the host's name that opens a guest's text and "New message from" (that line stands in for the site's name, and a league's managers type known-as names), chats and direct messages, the personal API and the connector, and the "has stopped texts" notice, which can cover several leagues at once. Raised by TheYeti on the PokerChipForum thread (post 3003658). Issue 210.
+
 ## [v1.60.2] - 2026-12-26
 
 ### Security

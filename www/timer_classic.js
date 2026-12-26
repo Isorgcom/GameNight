@@ -4328,7 +4328,13 @@ function renderPlayerPanel() {
         }
 
         h += '<div class="pp-card' + (isElim ? ' elim' : '') + '">';
-        h += '<span class="pp-name">' + escHtml(p.display_name) + '</span>';
+        // The league's name for the player, as Manage Game shows it (issue 210).
+        var ppN = String(p.display_name || ''), ppK = p.known_as ? String(p.known_as).trim() : '', ppM = parseInt(p.known_first, 10) || 0;
+        if (ppK && ppK !== ppN) {
+            if (ppK.toLowerCase() === ppN.toLowerCase() || ppM === 2) ppN = ppK;
+            else ppN = ppM === 1 ? ppK + ' (' + ppN + ')' : ppN + ' (' + ppK + ')';
+        }
+        h += '<span class="pp-name">' + escHtml(ppN) + '</span>';
         if (statusText) h += '<span class="pp-status" style="color:' + statusColor + '">' + statusText + '</span>';
         h += '<div class="pp-actions">';
 

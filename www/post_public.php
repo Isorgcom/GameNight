@@ -80,8 +80,11 @@ $comments = $cs->fetchAll();
 // as the replies above show "A member".
 require_once __DIR__ . '/_post_social.php';
 $__uid = $user ? (int)$user['id'] : 0;
-$prPost = post_reactions_for($db, 'post', [(int)$post['id']], $__uid)[(int)$post['id']] ?? [];
-$prCmts = post_reactions_for($db, 'comment', array_column($comments, 'id'), $__uid);
+// A non-member holding the link gets screen names: a placeholder list stops
+// post_reactions_for() from loading the league's known-as names for them.
+$__ppKnown = $can_comment ? [] : [0 => ''];
+$prPost = post_reactions_for($db, 'post', [(int)$post['id']], $__uid, $__ppKnown)[(int)$post['id']] ?? [];
+$prCmts = post_reactions_for($db, 'comment', array_column($comments, 'id'), $__uid, $__ppKnown);
 if (!$user) {
     $prPost = post_reactions_nameless($prPost);
     foreach ($prCmts as $k => $g) $prCmts[$k] = post_reactions_nameless($g);
@@ -174,7 +177,10 @@ $redir = '/post_public.php?token=' . urlencode($token);
             <?php foreach ($comments as $c):
                 // Signed-out visitors see the comment but not who wrote it (v1.35.0):
                 // a public link should not list members' usernames to anyone.
-                $cName = $user ? (string)$c['username'] : 'A member'; ?>
+                $cName = $user ? (string)$c['username'] : 'A member';
+                // The league's name for the replier (issue 210).
+                // Members only: someone who merely holds the share link keeps seeing screen names (security review 2026-12).
+                if ($can_comment && !empty($post['league_id'])) $cName = event_guest_name_text($cName, $ppNames ??= league_names($db, (int)$post['league_id'])); ?>
             <div class="comment" id="cmt-<?= (int)$c['id'] ?>">
                 <div class="comment-avatar"><?= htmlspecialchars(mb_substr($cName, 0, 1)) ?></div>
                 <div class="comment-content">

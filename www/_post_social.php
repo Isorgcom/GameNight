@@ -66,6 +66,17 @@ function post_reactions_for(PDO $db, string $kind, array $ids, int $viewer, arra
     $ids = array_values(array_unique(array_filter(array_map('intval', $ids), fn($i) => $i > 0)));
     if (!$ids) return [];
     [$table, $col] = _post_react_table($kind);
+    // A caller with no names in hand (the home feed, the shared post page, a
+    // redraw after a press) gets the names of the league the post belongs to
+    // (issue 210). Every id in one call is under one post.
+    if (!$known) {
+        $lq = $db->prepare($kind === 'comment'
+            ? "SELECT p.league_id FROM comments c JOIN posts p ON p.id = c.content_id WHERE c.id = ? AND c.type = 'post'"
+            : 'SELECT league_id FROM posts WHERE id = ?');
+        $lq->execute([$ids[0]]);
+        $lid = (int)db_val($lq);
+        if ($lid > 0) { $known = league_known_by_id($db, $lid); $known_mode = league_known_first($db, $lid); }
+    }
     $ph = implode(',', array_fill(0, count($ids), '?'));
     $q = $db->prepare("SELECT r.$col AS tid, r.emoji, r.user_id, u.username
                          FROM $table r JOIN users u ON u.id = r.user_id
@@ -80,7 +91,9 @@ function post_reactions_for(PDO $db, string $kind, array $ids, int $viewer, arra
         if ($viewer > 0 && (int)$r['user_id'] === $viewer) { $out[$tid][$e]['mine'] = true; array_unshift($out[$tid][$e]['who'], 'You'); }
         else {
             // On a league's own pages, its known-as names when it shows them first (v1.58.0).
-            $k = $known_mode >= 1 ? trim((string)($known[(int)$r['user_id']] ?? '')) : '';
+            // A name that only differs in capitals is used in every mode (v1.59.2).
+            $k = trim((string)($known[(int)$r['user_id']] ?? ''));
+            if ($known_mode < 1 && strcasecmp($k, (string)$r['username']) !== 0) $k = '';
             $out[$tid][$e]['who'][] = $k !== '' ? $k : (string)$r['username'];
         }
     }
@@ -342,7 +355,8 @@ function post_reply_tell_now(PDO $db, int $post_id, int $comment_id, int $replie
     $cq->execute([$comment_id, $post_id]);
     $c = db_one($cq);
     if (!$c) return [];
-    $who = (string)$c['username'];
+    // The name the post's league shows for the replier (issue 210).
+    $who = event_guest_name_text((string)$c['username'], league_names($db, (int)($post['league_id'] ?? 0)));
 
     $to = [];
     if (!empty($post['author_id'])) $to[(int)$post['author_id']] = true;
@@ -402,7 +416,7 @@ function post_reply_sweep(PDO $db, int $limit = 200): int {
         $cq->execute([$pid, $uid, (int)$r['last_comment_id']]);
         $c = db_one($cq);
         if (!$c) continue;   // the replies were deleted
-        $m = post_reply_message($post, $c, (string)$c['username'], $n, true);
+        $m = post_reply_message($post, $c, event_guest_name_text((string)$c['username'], league_names($db, (int)($post['league_id'] ?? 0))), $n, true);
         notify_user_direct($db, $uid, 'post_reply', $m['subject'], $m['inbox'], $m['link'], $m['sms'], $m['html'], true, false);
         $sent++;
     }

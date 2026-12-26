@@ -152,9 +152,10 @@ if ($state === 'open' && (int)($event['guest_list_public'] ?? 0) === 1 && (int)(
                          ORDER BY COALESCE(sort_order, 999999), username");
     $att->execute([$event_id]);
     $grp = ['yes' => [], 'maybe' => [], '' => [], 'no' => []];
+    $lgNames = event_league_names($db, $event_id);   // the league's names, shortened (issue 210)
     foreach ($att->fetchAll() as $a) {
         $r = strtolower((string)($a['rsvp'] ?? ''));
-        $grp[isset($grp[$r]) ? $r : ''][] = public_short_name((string)$a['username']);
+        $grp[isset($grp[$r]) ? $r : ''][] = public_short_name(event_guest_name_text((string)$a['username'], $lgNames, true));
     }
     $whos = ev_names_block('Going', $grp['yes'], 'var(--fg-16a34a, #16a34a)')
           . ev_names_block('Maybe', $grp['maybe'], 'var(--fg-d97706, #d97706)')

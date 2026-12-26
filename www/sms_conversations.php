@@ -47,6 +47,7 @@ if ($mode === 'thread') {
         if (!empty($m['username'])) { $display = $m['username']; break; }
     }
     if ($display === '') $display = $fmt_phone($f_phone);
+    else $display = event_guest_name_text((string)$display, event_league_names($db, (int)$f_event));   // the league's name (issue 210)
 
     $channel = sms_conv_channel($db, $f_phone);
     // The number replied STOP (_sms_optout.php): a text typed here is not
@@ -73,6 +74,7 @@ if ($mode === 'thread') {
         $name_q->execute([$f_event, $c['phone_digits']]);
         $c['display'] = (string)($name_q->fetchColumn() ?: $fmt_phone($c['phone_digits']));
         $name_q->closeCursor();
+        $c['display'] = event_guest_name_text($c['display'], $convNames ??= event_league_names($db, (int)$f_event));   // the league's name (issue 210)
     }
     unset($c);
 } else {

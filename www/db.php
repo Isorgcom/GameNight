@@ -88,6 +88,80 @@ function league_pending_known(PDO $db, int $league_id): array {
     return $out;
 }
 
+/**
+ * The league's names for an event's guests, for places that write plain text
+ * (the Confirm RSVP page, the WHO text, the host's RSVP notice; v1.59.x,
+ * issue 210): ['mode' => known_as_first, 'known' => [lower(guest name) =>
+ * known-as name]]. Every member with an account, a guest row by its
+ * invite's user_id, typed-in guests by a pending contact's typed name. Empty off a league event. Display only.
+ */
+function event_league_names(PDO $db, int $event_id): array {
+    $out = ['mode' => 0, 'known' => []];
+    try {
+        $q = $db->prepare('SELECT league_id FROM events WHERE id = ?');
+        $q->execute([$event_id]);
+        $lid = (int)db_val($q);
+        if ($lid <= 0) return $out;
+        $out = league_names($db, $lid);
+        // A guest row keeps the name it was invited under, which can differ from the account's.
+        $k = $db->prepare("SELECT LOWER(i.username) AS n, TRIM(lm.known_as) AS k FROM event_invites i
+                             JOIN league_members lm ON lm.user_id = i.user_id AND lm.league_id = ?
+                            WHERE i.event_id = ? AND i.occurrence_date IS NULL AND TRIM(COALESCE(lm.known_as, '')) <> ''");
+        $k->execute([$lid, $event_id]);
+        foreach ($k->fetchAll() as $r) $out['known'][(string)$r['n']] = (string)$r['k'];
+    } catch (Throwable $e) {}
+    return $out;
+}
+
+/**
+ * The same for a league with no event in hand (a post, a league notice):
+ * every member with an account by lower(username), then pending contacts by
+ * their typed name. ['mode' => known_as_first, 'known' => [...]].
+ */
+function league_names(PDO $db, int $league_id): array {
+    $out = ['mode' => 0, 'known' => []];
+    if ($league_id <= 0) return $out;
+    try {
+        $out['mode'] = league_known_first($db, $league_id);
+        $k = $db->prepare("SELECT LOWER(u.username) AS n, TRIM(lm.known_as) AS k FROM league_members lm
+                             JOIN users u ON u.id = lm.user_id
+                            WHERE lm.league_id = ? AND TRIM(COALESCE(lm.known_as, '')) <> ''");
+        $k->execute([$league_id]);
+        foreach ($k->fetchAll() as $r) $out['known'][(string)$r['n']] = (string)$r['k'];
+        $out['known'] += league_pending_known($db, $league_id);
+    } catch (Throwable $e) {}
+    return $out;
+}
+
+/** A league's known-as names by account id, for league_name_html() and post_reactions_for(). */
+function league_known_by_id(PDO $db, int $league_id): array {
+    $out = [];
+    if ($league_id <= 0) return $out;
+    try {
+        $k = $db->prepare("SELECT user_id, TRIM(known_as) AS k FROM league_members
+                            WHERE league_id = ? AND user_id IS NOT NULL AND TRIM(COALESCE(known_as, '')) <> ''");
+        $k->execute([$league_id]);
+        foreach ($k->fetchAll() as $r) $out[(int)$r['user_id']] = (string)$r['k'];
+    } catch (Throwable $e) {}
+    return $out;
+}
+
+/**
+ * A guest's name as plain text by event_league_names(): mode 0 the name
+ * (or the known-as name when only the capitals differ), 1 "Known (name)",
+ * 2 the known-as name. $main_only drops the "(name)" part, for a list
+ * that will be shortened or has no room.
+ */
+function event_guest_name_text(string $name, array $names, bool $main_only = false): string {
+    $k = (string)($names['known'][strtolower(trim($name))] ?? '');
+    if ($k === '' || $k === $name) return $name;
+    if (strcasecmp($k, $name) === 0) return $k;
+    $mode = (int)($names['mode'] ?? 0);
+    if ($mode === 2) return $k;
+    if ($mode === 1) return $main_only ? $k : $k . ' (' . $name . ')';
+    return $name;
+}
+
 /** How this league shows its members' names: 0 screen name first, 1 known-as first, 2 known-as only. */
 function league_known_first(PDO $db, ?int $league_id): int {
     if (!$league_id) return 0;
@@ -3441,6 +3515,7 @@ function notify_creator_of_pending(int $event_id, string $signup_username): void
     if (!$row) return;
     $month  = substr($row['start_date'], 0, 7);
     $url    = get_site_url() . '/calendar.php?m=' . urlencode($month) . '&open=' . $event_id . '&date=' . urlencode($row['start_date']);
+    $signup_username = event_guest_name_text($signup_username, event_league_names($db, $event_id));   // the league's name (issue 210)
     $smsBody = "$signup_username is waiting for your approval to join:\n{$row['title']}\nWhen: " . date('D, M j', strtotime((string)$row['start_date'])) . "\n\nReview: $url";
     $htmlBody = '<p><strong>' . htmlspecialchars($signup_username) . '</strong> is waiting for your approval to join '
               . '<em>' . htmlspecialchars($row['title']) . '</em> on ' . htmlspecialchars($row['start_date']) . '.</p>'
@@ -5711,7 +5786,8 @@ function league_tell_joined_now(PDO $db, int $league_id, int $user_id, string $h
     $to = array_values(array_unique(array_filter($to, fn($id) => $id > 0 && $id !== $user_id)));
     if (!$to) return [];
     require_once __DIR__ . '/_notifications.php';
-    $name  = (string)$who['username'];
+    // The name the league shows for them (issue 210).
+    $name  = event_guest_name_text((string)$who['username'], league_names($db, $league_id));
     $lname = (string)$league['name'];
     $typed = trim($typed_name);
     $refName = '';
@@ -5727,7 +5803,7 @@ function league_tell_joined_now(PDO $db, int $league_id, int $user_id, string $h
         'event'  => ' by joining one of its events',
         default  => '',
     };
-    $as = ($how === 'added' && $typed !== '' && strcasecmp($typed, $name) !== 0) ? ' You added them as ' . $typed . '.' : '';
+    $as = ($how === 'added' && $typed !== '' && stripos($name, $typed) === false) ? ' You added them as ' . $typed . '.' : '';
     $subject = $name . ' joined ' . $lname;
     $line    = $name . ' joined "' . $lname . '"' . $how_txt . '.' . $as;
     $link    = '/league.php?id=' . $league_id . '&tab=members';
@@ -6048,6 +6124,7 @@ function event_tell_new_cohosts(PDO $db, int $event_id, array $names, string $by
             $t = $db->prepare('SELECT title FROM events WHERE id = ?');
             $t->execute([$event_id]);
             $title = (string)(db_val($t) ?: 'an event');
+            $by = event_guest_name_text((string)$by, event_league_names($db, $event_id), true);   // the league's name for the host (issue 210)
             $look = $db->prepare('SELECT u.id FROM users u JOIN event_cohosts c ON c.user_id = u.id
                                   WHERE c.event_id = ? AND LOWER(u.username) = LOWER(?)');
             foreach ($names as $n) {

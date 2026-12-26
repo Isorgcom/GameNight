@@ -4249,7 +4249,7 @@ function addWalkin() {
                 btn.classList.toggle('active', btn.getAttribute('data-filter') === 'all');
             });
             positionSegThumb('filterSeg', true);
-            walkinToast(added.display_name + ' added — filter cleared to show them');
+            walkinToast(nameT(added) + ' added — filter cleared to show them');
         }
     });
 }

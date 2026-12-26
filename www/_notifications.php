@@ -250,23 +250,7 @@ function queue_wave_notice(PDO $db, int $event_id, array $payload): void {
  * known_as_first. Display only: a name confers nothing.
  */
 function rsvp_responder_league_name(PDO $db, int $event_id, string $username): string {
-    try {
-        $q = $db->prepare('SELECT e.league_id, lg.known_as_first FROM events e JOIN leagues lg ON lg.id = e.league_id WHERE e.id = ?');
-        $q->execute([$event_id]);
-        $ev = db_one($q);
-        if (!$ev) return $username;
-        $k = $db->prepare("SELECT TRIM(lm.known_as) FROM league_members lm JOIN users u ON u.id = lm.user_id
-                            WHERE lm.league_id = ? AND LOWER(u.username) = LOWER(?) AND TRIM(COALESCE(lm.known_as, '')) <> ''");
-        $k->execute([(int)$ev['league_id'], $username]);
-        $known = (string)db_val($k);
-        if ($known === '') $known = (string)(league_pending_known($db, (int)$ev['league_id'])[strtolower(trim($username))] ?? '');
-        if ($known === '' || $known === $username) return $username;
-        if (strcasecmp($known, $username) === 0) return $known;
-        $mode = (int)$ev['known_as_first'];
-        return $mode === 2 ? $known : ($mode === 1 ? $known . ' (' . $username . ')' : $username);
-    } catch (Throwable $e) {
-        return $username;
-    }
+    return event_guest_name_text($username, event_league_names($db, $event_id));
 }
 
 function queue_rsvp_reply_notifications(
@@ -1136,6 +1120,9 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
         $hq = $db->prepare('SELECT username FROM users WHERE id = ?');
         $hq->execute([$hostId]);
         $host = trim((string)db_val($hq));
+        // Deliberately the account's own name, not the league's known-as name
+        // (security review 2026-12): a manager types known-as names, and this
+        // line stands where the site's name would in a guest's text.
     }
     $hostNamed = false;
     $pretty_time = '';
@@ -1516,6 +1503,7 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
             if (!$cm) return true; // comment deleted before delivery — treat as handled
             $site      = get_setting('site_name', 'Game Night');
             $commenter = ($cm['commenter'] ?? '') !== '' ? $cm['commenter'] : (string)($payload['commenter'] ?? 'Someone');
+            $commenter = event_guest_name_text((string)$commenter, event_league_names($db, (int)($event['id'] ?? 0)));   // the league's name (issue 210)
             $body      = trim((string)$cm['body']);
             // A picture with no words still needs a line in the notice.
             if ($body === '' && ($np = count(attachment_list($cm['attachment'] ?? null))) > 0) $body = '📷 ' . ($np === 1 ? 'Picture' : $np . ' pictures');

@@ -357,6 +357,7 @@ function gn_league_game_notices_set(PDO $db, array $actor, int $league_id, int $
             $bq = $db->prepare('SELECT username FROM users WHERE id = ?');
             $bq->execute([(int)$actor['id']]);
             $by = (string)(db_val($bq) ?: 'The owner');
+            $by = event_guest_name_text($by, league_names($db, $league_id), true);   // the league's name for them (issue 210)
             register_shutdown_function(function () use ($uid, $lname, $by, $league_id) {
                 try {
                     require_once __DIR__ . '/../_notifications.php';
