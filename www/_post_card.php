@@ -123,7 +123,11 @@ $__p_reply = $user ? post_reply_state($db, (int)$post['id'], $__p_uid) : ['invol
                 <?= avatar_html($c['username'], $c['avatar_path'] ?? null, 34) ?>
                 <div class="comment-content">
                     <div class="comment-meta">
-                        <strong><?= htmlspecialchars($c['username']) ?></strong>
+                        <strong><?php // The post's league's name for the replier (issue 210).
+                            $__lid = (int)($post['league_id'] ?? 0);
+                            if ($__lid > 0) { $GLOBALS['__pc_lgk'][$__lid] ??= [league_known_by_id($db, $__lid), league_known_first($db, $__lid)];
+                                echo league_name_html((string)$c['username'], $GLOBALS['__pc_lgk'][$__lid][0][(int)$c['user_id']] ?? null, $GLOBALS['__pc_lgk'][$__lid][1], 'Known as');
+                            } else echo htmlspecialchars($c['username']); ?></strong>
                         <span><?= htmlspecialchars((new DateTime($c['created_at'], new DateTimeZone('UTC')))->setTimezone($local_tz)->format('M j, Y g:i A')) ?></span>
                     </div>
                     <div class="comment-body" id="cbody-<?= (int)$c['id'] ?>"><?= htmlspecialchars($c['body']) ?></div>

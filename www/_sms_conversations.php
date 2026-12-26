@@ -301,6 +301,7 @@ function sms_conv_notify_hosts(PDO $db, int $event_id, string $display, string $
     foreach (event_offlist_hosts($db, $event_id) as $oid => $oname) $recips[strtolower($oname)] = (int)$oid;   // issue 190
 
     unset($recips[strtolower($display)]);
+    $display = event_guest_name_text((string)$display, event_league_names($db, $event_id));   // the league's name for the guest (issue 210)
 
     $link    = '/sms_conversations.php?event=' . $event_id . '&phone=' . $digits;
     $subject = "Text reply from $display";

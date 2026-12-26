@@ -115,9 +115,12 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
                              ORDER BY COALESCE(sort_order, 999999), username");
     $attStmt->execute([(int)$invite['event_id']]);
     $going = []; $maybeList = [];
+    // The names the event's league shows (issue 210).
+    $lgNames = event_league_names($db, (int)$invite['event_id']);
     foreach ($attStmt->fetchAll() as $a) {
         $r  = strtolower((string)($a['rsvp'] ?? ''));
-        $nm = $listView === 'short' ? public_short_name((string)$a['username']) : (string)$a['username'];
+        $nm = $listView === 'short' ? public_short_name(event_guest_name_text((string)$a['username'], $lgNames, true))
+                                    : event_guest_name_text((string)$a['username'], $lgNames);
         if ($r === 'yes')   $going[]     = $nm;
         if ($r === 'maybe') $maybeList[] = $nm;
     }

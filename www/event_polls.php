@@ -156,6 +156,11 @@ foreach ($pollRows->fetchAll() as $pr) {
     $p = poll_load($db, (int)$pr['id']);
     $p['counts']  = poll_counts($db, (int)$pr['id']);
     $p['turnout'] = poll_turnout($db, (int)$pr['id']);
+    // The league's names for who has answered and who has not (issue 210).
+    $lgNames = $lgNames ?? event_league_names($db, $eventId);
+    foreach (['responded', 'waiting'] as $_k) {
+        $p['turnout'][$_k] = array_map(fn($n) => event_guest_name_text((string)$n, $lgNames), $p['turnout'][$_k] ?? []);
+    }
     $polls[] = $p;
 }
 $audienceNow = poll_audience($db, $eventId);

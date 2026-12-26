@@ -28,6 +28,8 @@ function eh_load(PDO $db, int $eid): array {
     $d['event'] = $st->fetch(PDO::FETCH_ASSOC) ?: null;
     $st->closeCursor();
     if (!$d['event']) return $d;
+    // The league's names for the rows' guests, read where a name is printed (issue 210).
+    $GLOBALS['EH_LG_NAMES'] = event_league_names($db, $eid);
     $q = static function (string $sql, array $p) use ($db): array {
         $s = $db->prepare($sql); $s->execute($p); return $s->fetchAll(PDO::FETCH_ASSOC);
     };
@@ -540,10 +542,10 @@ function eh_label(string $type, array $meta, int $n = 1, string $direction = 'ou
         case 'rsvp_deadline_demoted': return 'Moved to the waitlist';
         case 'poker_approved':        return 'Approved to play';
         case 'joined_event':          return 'On the list (joined from the invite link)';
-        case 'conversation':  return $direction === 'inbound' ? ('Text from ' . $name) : 'Reply from the host';
+        case 'conversation':  return $direction === 'inbound' ? ('Text from ' . eh_shown((string)$name)) : 'Reply from the host';
         case 'auto_reply':    return 'Automatic reply';
-        case 'rsvp_reply':    return $name . ' replied ' . eh_rsvp_label($meta['rsvp'] ?? null);
-        case 'inbound_other': return 'Text from ' . $name;
+        case 'rsvp_reply':    return eh_shown((string)$name) . ' replied ' . eh_rsvp_label($meta['rsvp'] ?? null);
+        case 'inbound_other': return 'Text from ' . eh_shown((string)$name);
         case 'sms_reply':     return 'Text reply notice';
         default:              return 'Message';
     }
@@ -617,9 +619,9 @@ function eh_entry_title(array $e): string {
         return eh_label($e['type'], $e['meta'], 2) . ' to ' . $n . ($n === 1 ? ' guest' : ' guests');
     }
     $r = $e['rows'][0];
-    if ($r['type'] === 'conversation' || $r['type'] === 'auto_reply') return eh_label($r['type'], $r['meta'], 1, $r['direction'], $r['name']) . ' to ' . $r['name'];
+    if ($r['type'] === 'conversation' || $r['type'] === 'auto_reply') return eh_label($r['type'], $r['meta'], 1, $r['direction'], $r['name']) . ' to ' . eh_shown((string)$r['name']);
     if ($e['host_notice']) return eh_label($r['type'], $r['meta'], $n) . ' (' . $n . ($n === 1 ? ' host' : ' hosts') . ')';
-    if ($n === 1) return eh_label($r['type'], $r['meta'], 1) . ' to ' . $r['name'];
+    if ($n === 1) return eh_label($r['type'], $r['meta'], 1) . ' to ' . eh_shown((string)$r['name']);
     return eh_label($r['type'], $r['meta'], $n) . ' to ' . $n . ' guests';
 }
 
@@ -743,7 +745,7 @@ function eh_channel_chip(string $ch): string {
 function eh_row_html(array $it, bool $withLabel, bool $withName): string {
     $h = '<li class="eh-row" data-status="' . eh_h($it['status'] ?? '') . '"' . (!empty($it['host_notice']) ? ' data-host="1"' : '') . '>';
     $h .= '<div class="eh-row-main">';
-    if ($withName) $h .= '<span class="eh-name">' . eh_h($it['name']) . (!empty($it['alias']) ? ' <span class="eh-tag">sent as ' . eh_h($it['alias']) . '</span>' : '') . '</span>';
+    if ($withName) $h .= '<span class="eh-name">' . eh_h(eh_shown((string)$it['name'])) . (!empty($it['alias']) ? ' <span class="eh-tag">sent as ' . eh_h($it['alias']) . '</span>' : '') . '</span>';
     if ($withLabel) {
         $h .= '<span class="eh-what">' . eh_h(eh_label($it['type'], $it['meta'], 1, $it['direction'] ?? 'outbound', $it['name'])) . '</span>';
         if (!empty($it['alias'])) $h .= '<span class="eh-tag">sent as ' . eh_h($it['alias']) . '</span>';
@@ -787,8 +789,8 @@ function eh_entry_html(array $e): string {
         $h = '<details class="eh-run eh-' . $e['kind'] . '" data-failed="0">'
            . '<summary><span class="eh-when">' . eh_h($when) . '</span><span class="eh-title">' . eh_h($title) . '</span>'
            . '<span class="eh-chips">' . eh_status_html(['status' => $e['kind']]) . '</span></summary><ul class="eh-rows eh-names">';
-        foreach ($e['guests'] as $name) $h .= '<li>' . eh_h($name) . '</li>';
-        foreach ($e['skipped'] ?? [] as $name) $h .= '<li class="eh-skipped">' . eh_h($name) . ' <span class="eh-tag">said no, will be skipped</span></li>';
+        foreach ($e['guests'] as $name) $h .= '<li>' . eh_h(eh_shown((string)$name)) . '</li>';
+        foreach ($e['skipped'] ?? [] as $name) $h .= '<li class="eh-skipped">' . eh_h(eh_shown((string)$name)) . ' <span class="eh-tag">said no, will be skipped</span></li>';
         return $h . '</ul></details>';
     }
     if (count($e['rows']) === 1 && in_array($e['rows'][0]['type'], ['conversation', 'auto_reply'], true)) {
@@ -808,12 +810,17 @@ function eh_entry_html(array $e): string {
     return $h . '</ul></details>';
 }
 
+/** A guest's name as the event's league shows it (issue 210); the key and the matching keep the roster name. */
+function eh_shown(string $name): string {
+    return $name === '' ? '' : event_guest_name_text($name, $GLOBALS['EH_LG_NAMES'] ?? []);
+}
+
 /** A By-guest thread. */
 function eh_thread_html(array $t): string {
     $h = '<div class="eh-thread' . ($t['on_list'] ? '' : ' eh-gone') . '" data-failed="' . ($t['failed'] ? '1' : '0') . '"' . ($t['host_only'] ? ' data-host="1"' : '') . '>';
-    $caseOnly = $t['known'] !== '' && strcasecmp($t['known'], $t['name']) === 0;   // only the capitals differ (v1.59.2)
-    $h .= '<div class="eh-thread-head"><span class="eh-thread-name">' . eh_h($caseOnly ? $t['known'] : $t['name'])
-        . ($t['known'] !== '' && !$caseOnly ? ' <span class="pk-known">(' . eh_h($t['known']) . ')</span>' : '') . '</span>';
+    // By the league's Members' names setting, like every other list (issue 210).
+    $h .= '<div class="eh-thread-head"><span class="eh-thread-name">'
+        . league_name_html((string)$t['name'], $t['known'] !== '' ? (string)$t['known'] : null, (int)($GLOBALS['EH_LG_NAMES']['mode'] ?? 0)) . '</span>';
     if ($t['role'] === 'manager') $h .= '<span class="eh-tag">co-host</span>';
     elseif ($t['is_host'] && !$t['on_list']) $h .= '<span class="eh-tag">host</span>';
     if (!$t['on_list'] && !$t['is_host']) $h .= '<span class="eh-tag">no longer on the list</span>';

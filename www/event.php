@@ -1216,6 +1216,13 @@ function evName(name) {
     if (k && EV_KNOWN_FIRST) return escH(k) + ' <span class="pk-known" title="Their name on the site">(' + escH(name) + ')</span>';
     return escH(name) + knownTag(name);
 }
+// The same name as plain text, for a toast (issue 210).
+function evNameText(name) {
+    var k = EV_KNOWN[String(name || '').toLowerCase()];
+    if (!k || k === name) return name;
+    if (k.toLowerCase() === String(name || '').toLowerCase() || EV_KNOWN_FIRST === 2) return k;
+    return EV_KNOWN_FIRST ? k + ' (' + name + ')' : name;
+}
 // How a guest put themselves on the list (event_invites.join_source).
 function viaTag(inv) {
     if (inv.via === 'share')  return ' <span class="inv-via-tag" title="Joined through your shared invite link">via link</span>';
@@ -1433,7 +1440,7 @@ function renderInvPanel() {
         ih += '<div style="opacity:.75">';
         declined.forEach(function(inv) {
             ih += '<div style="font-size:.82rem;color:var(--fg-475569, #475569);display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;padding:.15rem 0">' + rsvpSel(inv)
-                + '<span style="flex:1;min-width:0;text-decoration:line-through;text-decoration-color:#cbd5e1">' + escH(inv.username) + '</span></div>';
+                + '<span style="flex:1;min-width:0;text-decoration:line-through;text-decoration-color:#cbd5e1">' + evName(inv.username) + '</span></div>';
         });
         ih += '</div>';
     }
@@ -1537,7 +1544,7 @@ if (evPanel) {
             var gname = b.dataset.username;
             pkBusy(b, evPost('give_seat', { target_username: gname }).then(function (res) {
                 if (!res.ok) { pkAlert(res.error || 'The seat was not given.'); return; }
-                evToast(gname + ' has a seat'); pollInv();
+                evToast(evNameText(gname) + ' has a seat'); pollInv();
             }).catch(function () { pkAlert('Network error.'); }));
         } else if ((b = e.target.closest('.btn-approve-inv')) || (b = e.target.closest('.btn-deny-inv'))) {
             var isApprove = b.classList.contains('btn-approve-inv');
@@ -1723,8 +1730,10 @@ $attStmt = $db->prepare("SELECT username, rsvp FROM event_invites
                          ORDER BY COALESCE(sort_order, 999999), username");
 $attStmt->execute([$eid]);
 $going = []; $maybe = []; $declined = []; $pending = [];
+$lgNames = event_league_names($db, $eid);   // the league's names (issue 210)
 foreach ($attStmt->fetchAll() as $a) {
-    $nm = $listView === 'short' ? public_short_name((string)$a['username']) : (string)$a['username'];
+    $nm = $listView === 'short' ? public_short_name(event_guest_name_text((string)$a['username'], $lgNames, true))
+                                : event_guest_name_text((string)$a['username'], $lgNames);
     switch (strtolower((string)($a['rsvp'] ?? ''))) {
         case 'yes':   $going[]    = $nm; break;
         case 'maybe': $maybe[]    = $nm; break;

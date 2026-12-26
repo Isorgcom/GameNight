@@ -365,10 +365,11 @@ function sms_admin_roster_text(PDO $db, int $eid): string {
                        ORDER BY username");
     $q->execute([$eid]);
     $buckets = ['yes' => [], 'maybe' => [], 'no' => [], 'none' => []];
+    $lgNames = event_league_names($db, $eid);   // the league's names (issue 210)
     foreach ($q->fetchAll() as $r) {
         $rv = $r['rsvp'] ?: 'none';
         if (!isset($buckets[$rv])) $rv = 'none';
-        $buckets[$rv][] = $r['username'];
+        $buckets[$rv][] = event_guest_name_text((string)$r['username'], $lgNames);
     }
     $lines = [];
     if ($buckets['yes'])   $lines[] = 'Going: '   . implode(', ', $buckets['yes']);
