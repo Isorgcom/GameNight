@@ -53,6 +53,20 @@ $stmt->execute([$eid]);
 //  - the latest correlated provider log row (sent / failed / parked-for-retry).
 // Log correlation exists only for notifications sent after the event_id/username
 // columns were added; older sends simply have no delivery info (state null).
+// The last time each guest changed from one answer to another (event_rsvp_log).
+$rsvp_was = [];
+$rw = $db->prepare("SELECT LOWER(username) AS u, old_rsvp, new_rsvp FROM event_rsvp_log
+                    WHERE event_id = ? AND old_rsvp IS NOT NULL AND new_rsvp IS NOT NULL AND old_rsvp <> new_rsvp ORDER BY id");
+$rw->execute([$eid]);
+foreach ($rw->fetchAll(PDO::FETCH_ASSOC) as $r) $rsvp_was[$r['u']] = ['old' => (string)$r['old_rsvp'], 'new' => (string)$r['new_rsvp']];
+
+// Who has anything on the History page: an answer on record, or a message to or from them.
+$has_hist = [];
+$hh = $db->prepare("SELECT LOWER(username) FROM event_rsvp_log WHERE event_id = ?
+                    UNION SELECT LOWER(username) FROM sms_log WHERE event_id = ? AND COALESCE(username, '') <> ''");
+$hh->execute([$eid, $eid]);
+foreach ($hh->fetchAll(PDO::FETCH_COLUMN) as $hu) $has_hist[(string)$hu] = true;
+
 $q_state = [];
 $qs = $db->prepare(
     "SELECT LOWER(username) AS u,
@@ -130,6 +144,10 @@ foreach ($stmt->fetchAll() as $inv) {
         $row['place'] = ($inv['approval_status'] ?? '') === 'waitlisted' ? ++$place : null;
         // What the guest wrote with their answer (issue 211); this endpoint is hosts only.
         $row['rsvp_note'] = ($inv['rsvp_note'] ?? '') !== '' ? (string)$inv['rsvp_note'] : null;
+        // The answer they gave before this one, when they changed it.
+        $was = $rsvp_was[$u] ?? null;
+        $row['has_history'] = isset($has_hist[$u]);
+        $row['rsvp_was'] = $was && $was['new'] === (string)($inv['rsvp'] ?? '') ? $was['old'] : null;
         $base[] = $row;
     } else {
         $occ[$inv['occurrence_date']][] = ['username' => $inv['username'], 'rsvp' => $inv['rsvp'], 'approval_status' => $inv['approval_status']];

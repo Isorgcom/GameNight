@@ -41,6 +41,9 @@ function eh_load(PDO $db, int $eid): array {
     $d['invites']  = $q("SELECT username, user_id, phone, email, rsvp, event_role, approval_status, sort_order
                          FROM event_invites WHERE event_id = ? AND occurrence_date IS NULL
                          ORDER BY COALESCE(sort_order, 999999), username", [$eid]);
+    // Every change of an answer (v1.62.0); nothing before that release was kept.
+    $d['answers']  = $q("SELECT l.id, l.username, l.old_rsvp, l.new_rsvp, l.note, l.by_host, l.via, l.created_at, u.username AS actor
+                         FROM event_rsvp_log l LEFT JOIN users u ON u.id = l.actor_id WHERE l.event_id = ? ORDER BY l.id", [$eid]);
     $d['messages'] = $q("SELECT id, subject, audience, occurrence_date, created_at FROM event_messages WHERE event_id = ? ORDER BY created_at, id", [$eid]);
 
     // Hosts: the creator (by account id) and every manager row. Lower-cased names.
@@ -455,6 +458,17 @@ function eh_items(array $d): array {
                     'host_notice' => in_array($dn['type'], EH_HOST_NOTICE_TYPES, true)];
     }
 
+    // Answers as they changed. Not a message: no channel, nothing to deliver.
+    foreach ($d['answers'] ?? [] as $a) {
+        $note = (string)($a['note'] ?? '');
+        $items[] = ['kind' => 'answer', 'id' => (int)$a['id'], 'ts' => eh_ts($a['created_at']), 'type' => 'rsvp_change',
+                    'meta' => ['old' => $a['old_rsvp'] ?: null, 'rsvp' => $a['new_rsvp'] ?: null, 'by_host' => !empty($a['by_host']),
+                               'actor' => (string)($a['actor'] ?? ''), 'via' => (string)($a['via'] ?? '')],
+                    'ukey' => strtolower((string)$a['username']), 'name' => (string)$a['username'],
+                    'channel' => '', 'address' => '', 'status' => 'answer', 'error' => '',
+                    'note' => $note !== '' ? 'They said: "' . $note . '"' : '', 'body' => '', 'direction' => 'inbound', 'host_notice' => false];
+    }
+
     // Names: the roster's spelling for anyone on it, by lower-cased key.
     $names = [];
     foreach ($d['invites'] as $i) $names[strtolower((string)$i['username'])] = (string)$i['username'];
@@ -545,6 +559,20 @@ function eh_label(string $type, array $meta, int $n = 1, string $direction = 'ou
         case 'conversation':  return $direction === 'inbound' ? ('Text from ' . eh_shown((string)$name)) : 'Reply from the host';
         case 'auto_reply':    return 'Automatic reply';
         case 'rsvp_reply':    return eh_shown((string)$name) . ' replied ' . eh_rsvp_label($meta['rsvp'] ?? null);
+        case 'rsvp_change': {
+            $who = eh_shown((string)$name);
+            $old = eh_rsvp_label($meta['old'] ?? null); $new = eh_rsvp_label($meta['rsvp'] ?? null);
+            if (!empty($meta['by_host'])) {
+                $by = ($meta['actor'] ?? '') !== '' ? eh_shown((string)$meta['actor']) : 'A host';
+                if ($new === '') return $by . ' cleared ' . $who . "'s answer (was " . $old . ')';
+                return $by . ' marked ' . $who . ' ' . $new . ($old !== '' ? ' (was ' . $old . ')' : '');
+            }
+            $how = ['text' => ' by text', 'whatsapp' => ' on WhatsApp', 'link' => ' from their link'][$meta['via'] ?? ''] ?? '';
+            if ($new === '')   return $who . ' took back their ' . $old;
+            if ($old === '')   return $who . ' answered ' . $new . $how;
+            if ($old === $new) return $who . ' added a note to their ' . $new . $how;
+            return $who . ' changed from ' . $old . ' to ' . $new . $how;
+        }
         case 'inbound_other': return 'Text from ' . eh_shown((string)$name);
         case 'sms_reply':     return 'Text reply notice';
         default:              return 'Message';
@@ -612,6 +640,10 @@ function eh_entry_add(array &$e, array $it): void {
 function eh_entry_title(array $e): string {
     $n = count($e['guests']);
     if ($e['kind'] === 'inbound') {
+        $r = $e['rows'][0];
+        return eh_label($r['type'], $r['meta'], 1, 'inbound', $r['name']);
+    }
+    if ($e['kind'] === 'answer') {
         $r = $e['rows'][0];
         return eh_label($r['type'], $r['meta'], 1, 'inbound', $r['name']);
     }
@@ -784,6 +816,13 @@ function eh_entry_html(array $e): string {
              . eh_channel_chip($r['channel']) . '</div>'
              . '<div class="eh-body">' . nl2br(eh_h($r['body'])) . '</div></div>';
     }
+    if ($e['kind'] === 'answer') {
+        $r = $e['rows'][0];
+        return '<div class="eh-entry eh-answer" data-failed="0">'
+             . '<div class="eh-entry-head"><span class="eh-when">' . eh_h(eh_local_ts($e['ts'])) . '</span><span class="eh-title">' . eh_h($title) . '</span>'
+             . '<span class="eh-chip eh-ans">answer</span></div>'
+             . ($r['note'] !== '' ? '<div class="eh-note">' . eh_h($r['note']) . '</div>' : '') . '</div>';
+    }
     if ($e['kind'] === 'scheduled' || $e['kind'] === 'sending') {
         $when = $e['kind'] === 'scheduled' ? eh_local_ts($e['ts']) : 'Now';
         $h = '<details class="eh-run eh-' . $e['kind'] . '" data-failed="0">'
@@ -817,7 +856,7 @@ function eh_shown(string $name): string {
 
 /** A By-guest thread. */
 function eh_thread_html(array $t): string {
-    $h = '<div class="eh-thread' . ($t['on_list'] ? '' : ' eh-gone') . '" data-failed="' . ($t['failed'] ? '1' : '0') . '"' . ($t['host_only'] ? ' data-host="1"' : '') . '>';
+    $h = '<div class="eh-thread' . ($t['on_list'] ? '' : ' eh-gone') . '" data-guest="' . eh_h(strtolower((string)$t['name'])) . '" data-failed="' . ($t['failed'] ? '1' : '0') . '"' . ($t['host_only'] ? ' data-host="1"' : '') . '>';
     // By the league's Members' names setting, like every other list (issue 210).
     $h .= '<div class="eh-thread-head"><span class="eh-thread-name">'
         . league_name_html((string)$t['name'], $t['known'] !== '' ? (string)$t['known'] : null, (int)($GLOBALS['EH_LG_NAMES']['mode'] ?? 0)) . '</span>';

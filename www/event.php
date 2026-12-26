@@ -1401,9 +1401,16 @@ function renderInvPanel() {
     function noteLine(inv) {
         return inv.rsvp_note ? '<span class="inv-rsvp-note" style="display:block;flex-basis:100%;font-size:.8rem;font-style:italic;color:var(--fg-64748b, #64748b);text-decoration:none">&ldquo;' + escH(inv.rsvp_note) + '&rdquo;</span>' : '';
     }
+    // "was Yes": the guest changed their answer. And a link to that guest's
+    // part of the History page, when there is anything there.
+    function wasTag(inv) {
+        var w = { yes: 'Yes', no: 'No', maybe: 'Maybe' }[inv.rsvp_was];
+        return (w ? ' <span class="inv-rsvp-was" title="Changed their answer" style="font-size:.72rem;color:var(--fg-64748b, #64748b);white-space:nowrap;border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:999px;padding:0 .4rem;text-decoration:none">was ' + w + '</span>' : '')
+             + (inv.has_history ? ' <a class="inv-hist-link" href="/event_history.php?id=' + EV_EID + '&amp;guest=' + encodeURIComponent(inv.username) + '" style="font-size:.72rem;color:var(--fg-2563eb, #2563eb);text-decoration:none;white-space:nowrap">History</a>' : '');
+    }
     function invRow(inv) {
         ih += '<div style="font-size:.875rem;color:var(--fg-334155, #334155);display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">' + rsvpSel(inv)
-            + '<span style="flex:1;min-width:0">' + evName(inv.username) + viaTag(inv) + noteLine(inv)
+            + '<span style="flex:1;min-width:0">' + evName(inv.username) + viaTag(inv) + wasTag(inv) + noteLine(inv)
             + (inv.no_contact ? ' <span class="inv-nocontact-tag" title="No email or phone on file">no contact</span>' : '')
             + (inv.texts_stopped ? ' <span class="inv-stopped-tag" title="' + (inv.can_email
                 ? 'Replied STOP, so the site cannot text them. Their invitations and reminders go by email instead.'
@@ -1478,7 +1485,7 @@ function renderInvPanel() {
         ih += '<div style="opacity:.75">';
         declined.forEach(function(inv) {
             ih += '<div style="font-size:.82rem;color:var(--fg-475569, #475569);display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;padding:.15rem 0">' + rsvpSel(inv)
-                + '<span style="flex:1;min-width:0;text-decoration:line-through;text-decoration-color:#cbd5e1">' + evName(inv.username) + '</span>' + noteLine(inv) + '</div>';
+                + '<span style="flex:1;min-width:0"><span style="text-decoration:line-through;text-decoration-color:#cbd5e1">' + evName(inv.username) + '</span>' + wasTag(inv) + noteLine(inv) + '</span></div>';
         });
         ih += '</div>';
     }

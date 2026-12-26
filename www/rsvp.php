@@ -216,7 +216,7 @@ if ($rsvp_changed && $flipsSoFar >= MAX_RSVP_TOKEN_FLIPS) {
 
 // Record the answer. event_rsvp_record() decides the seat (and moves the next
 // guest up when one is given back), inside one transaction.
-$res = event_rsvp_record($db, (int)$invite['id'], $rsvp, ['note' => (string)($_POST['note'] ?? '')]);
+$res = event_rsvp_record($db, (int)$invite['id'], $rsvp, ['note' => (string)($_POST['note'] ?? ''), 'via' => 'link']);
 if (!$res['ok']) {
     show_page('Link Expired', 'This RSVP link is no longer valid. The event may have been updated.', 'error');
     exit;
