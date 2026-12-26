@@ -2683,6 +2683,22 @@ JSON;
     // Written only by event_rsvp_record(); cleared when the answer changes.
     try { $pdo->exec("ALTER TABLE event_invites ADD COLUMN rsvp_note TEXT"); } catch (Exception $e) {}
     try { $pdo->exec("ALTER TABLE sms_pending_rsvp ADD COLUMN rsvp_note TEXT"); } catch (Exception $e) {}
+    // Every change of a guest's answer, for the hosts' History page. Written
+    // only by event_rsvp_record(), inside its transaction. Keyed by the name on
+    // the list, not the row, so it outlives a guest who is removed.
+    $pdo->exec("CREATE TABLE IF NOT EXISTS event_rsvp_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+        username TEXT NOT NULL,
+        old_rsvp TEXT,
+        new_rsvp TEXT,
+        note TEXT,
+        by_host INTEGER NOT NULL DEFAULT 0,
+        actor_id INTEGER,
+        via TEXT,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )");
+    $pdo->exec("CREATE INDEX IF NOT EXISTS idx_event_rsvp_log_event ON event_rsvp_log(event_id, id)");
     // One row per wave after the first that the host has touched: its timer
     // (send_at, UTC, NULL = by hand only), when and by whom it went out, and
     // when a timer was passed over (skipped_at, with the reason) because the
@@ -5107,6 +5123,8 @@ function event_seat_place(PDO $db, int $invite_id): ?int {
  *                      gives a seat by hand.
  *   'approve' => true  also set the row to approved, as the host's RSVP control
  *                      on the event page, the console and a walk-in always have.
+ *   'via'     => 'text' | 'whatsapp' | 'link'  how the guest answered, for the
+ *                      History page (event_rsvp_log). Left out: on the site.
  *
  * List order: the answer is stored and, on a No, the next guest on the waiting
  * list moves up. Nothing else changes, as before this function existed.
@@ -5140,6 +5158,11 @@ function event_rsvp_record(PDO $db, int $invite_id, ?string $rsvp, array $opt = 
     $out = ['ok' => false, 'error' => '', 'changed' => false, 'rsvp' => null, 'old' => null, 'seat' => 'none',
             'place' => null, 'promoted' => [], 'mode' => 'list', 'event_id' => 0, 'username' => '', 'status' => '',
             'note' => null, 'note_changed' => false];
+
+    // Who answered for the guest, for the History page (a host only).
+    $actor = 0;
+    if ($isHost && function_exists('current_user')) { $cu = current_user(); $actor = (int)($cu['id'] ?? 0); }
+    $via = in_array($opt['via'] ?? '', ['text', 'whatsapp', 'link'], true) ? (string)$opt['via'] : null;
 
     $own = !$db->inTransaction();
     if ($own) $db->exec('BEGIN IMMEDIATE');
@@ -5213,6 +5236,11 @@ function event_rsvp_record(PDO $db, int $invite_id, ?string $rsvp, array $opt = 
         $out['note_changed'] = $newNote !== $oldNote && $newNote !== null;   // something new for the hosts to read
         $args[] = $invite_id;
         $db->prepare('UPDATE event_invites SET ' . implode(', ', $set) . ' WHERE id = ?')->execute($args);
+        // The History page's record of it: a changed answer, or new words on the same one.
+        if ($base && ($changed || $out['note_changed'])) {
+            $db->prepare('INSERT INTO event_rsvp_log (event_id, username, old_rsvp, new_rsvp, note, by_host, actor_id, via) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+               ->execute([$eid, (string)$inv['username'], $old, $rsvp, $newNote, $isHost ? 1 : 0, $actor ?: null, $via]);
+        }
 
         // Did this answer give a seat back?
         $freed = $firstYes
@@ -5372,7 +5400,7 @@ function event_rsvp_by_text(PDO $db, array $inv, string $rsvp, ?int $user_id, st
     $title = (string)($inv['title'] ?? '');
     $when  = (string)($inv['start_date'] ?? '');
     $note  = rsvp_note_clean($note);
-    $res   = event_rsvp_record($db, (int)$inv['invite_id'], $rsvp, $note !== null ? ['note' => $note] : []);
+    $res   = event_rsvp_record($db, (int)$inv['invite_id'], $rsvp, ($note !== null ? ['note' => $note] : []) + ['via' => $channel === 'whatsapp' ? 'whatsapp' : 'text']);
     if (!$res['ok']) {
         return ['ok' => false, 'reply' => "That event is not open for your RSVP right now.", 'note' => '', 'res' => $res];
     }

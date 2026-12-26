@@ -114,6 +114,8 @@ $backUrl   = '/event.php?id=' . $eid;
         .eh-rsvp.rsvp-none { background:var(--bg-f1f5f9, #f1f5f9); color:var(--fg-475569, #475569); }
         .eh-none { padding:0 .85rem .7rem; font-size:.8rem; color:var(--fg-64748b, #64748b); }
         .eh-empty { color:var(--fg-64748b, #64748b); font-size:.9rem; margin:.5rem 0; }
+        .eh-thread.eh-focus { outline:2px solid #2563eb; outline-offset:2px; }
+        .eh-chip.eh-ans { background:var(--bg-eff6ff, #eff6ff); color:var(--fg-1d4ed8, #1d4ed8); }
         body:not(.eh-show-hosts) [data-host="1"] { display:none; }
         .eh-failed-only .eh-run[data-failed="0"], .eh-failed-only .eh-entry[data-failed="0"],
         .eh-failed-only .eh-thread[data-failed="0"], .eh-failed-only .eh-divider { display:none; }
@@ -141,7 +143,7 @@ $backUrl   = '/event.php?id=' . $eid;
             <a href="<?= htmlspecialchars($backUrl) ?>" class="btn btn-outline">Back to event</a>
         </div>
     </div>
-    <p class="eh-sub">Every invitation, reminder, message and notice this event sent, who it reached and how, what people replied, and what is still to go out. Times are in your timezone. The log keeps 90 days.</p>
+    <p class="eh-sub">Every invitation, reminder, message and notice this event sent, who it reached and how, what people replied, each time a guest changed their answer, and what is still to go out. Times are in your timezone. The log keeps 90 days.</p>
     <?php if (!empty($event['cancelled_at'])): ?>
     <div class="eh-cancelled">This event was cancelled on <?= htmlspecialchars(eh_local($event['cancelled_at'], 'D M j, g:i A')) ?>.</div>
     <?php endif; ?>
@@ -265,8 +267,16 @@ $backUrl   = '/event.php?id=' . $eid;
     var cb = document.getElementById('ehHostsCb');
     if (cb) cb.checked = hosts;
     document.body.classList.toggle('eh-show-hosts', hosts);
+    // ?guest=<name> from the guest list: that guest's part, in view and marked.
+    var gEl = null;
+    try {
+        var g = (new URL(location.href).searchParams.get('guest') || '').toLowerCase();
+        if (g) document.querySelectorAll('.eh-thread').forEach(function (t) { if (t.getAttribute('data-guest') === g) gEl = t; });
+    } catch (e) {}
+    if (gEl) v = 'guests';
     ehSetView(v, false);
     ehSetStatus(START_STATUS, false);
+    if (gEl) { gEl.classList.add('eh-focus'); gEl.scrollIntoView({ block: 'center' }); }
 })();
 </script>
 </body>

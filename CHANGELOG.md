@@ -11,6 +11,16 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.62.0] - 2026-12-26
+
+### Added
+
+- **A history of each guest's answers.** A host could see what a guest's answer is now, but not that it had been a Yes on Tuesday. Every change of an answer is now kept: who, from what to what, when, the note that came with it, and whether the guest did it from their link, by text or WhatsApp, or a host did it for them. The event's History page shows them in the Timeline and under each guest ("Dana changed from Yes to No by text"), and the host's guest list marks a guest who changed with a small "was Yes". Each guest with anything on record there also gets a History link on the guest list that opens the page at their part. Hosts, co-hosts and managers only. Answers given before this release were not recorded, so the history starts now. New table `event_rsvp_log`, written only by `event_rsvp_record()` (`www/db.php`); `www/_event_history.php`, `www/event_history.php`, `www/event_invites_dl.php`, `www/event.php`.
+
+### Fixed
+
+- **A declined guest's note sits under their name.** In 1.61.0 the note of a guest in the host's Declined list wrapped onto a line of its own under the answer picker, away from the name it belonged to. It is now under the name, as in Going and Maybe. `www/event.php`.
+
 ## [v1.61.0] - 2026-12-26
 
 ### Added
