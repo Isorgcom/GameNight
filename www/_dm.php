@@ -310,7 +310,7 @@ function dm_sync_event_chat(PDO $db, array $conv): void {
         $rq->execute([$pid]);
         $role = (string)$rq->fetchColumn();
         $rq->closeCursor();
-        if (can_manage_event($db, $event_id, $pid, $role === 'admin')) continue;
+        if (can_manage_event($db, $event_id, $pid, $role === 'admin', 'any')) continue;
         $db->prepare('DELETE FROM dm_participants WHERE conversation_id = ? AND user_id = ?')
            ->execute([$conv_id, $pid]);
     }

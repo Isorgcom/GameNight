@@ -142,7 +142,7 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
     $current = current_user();
     if ($current) {
         $isAdmin = $current['role'] === 'admin';
-        $can_control = $session && can_manage_event($db, (int)$session['event_id'], (int)$current['id'], $isAdmin);
+        $can_control = $session && can_manage_event($db, (int)$session['event_id'], (int)$current['id'], $isAdmin, 'game');
         $csrf = csrf_token();
     }
 
@@ -327,7 +327,7 @@ if (isset($_GET['view']) && $_GET['view'] === 'remote' && !empty($_GET['key'])) 
     // invitees who open the timer page get a view-only screen. Standalone
     // timers are controlled by whoever owns them (enforced above by lookup).
     if ($event) {
-        $can_control = can_manage_event($db, (int)$event['id'], (int)$current['id'], $isAdmin);
+        $can_control = can_manage_event($db, (int)$event['id'], (int)$current['id'], $isAdmin, 'game');
     } else {
         $can_control = true;
     }

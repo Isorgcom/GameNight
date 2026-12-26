@@ -26,7 +26,7 @@ if (!$event) {
     require __DIR__ . '/_event_denied.php';
     exit;
 }
-if (!can_manage_event($db, $event_id, (int)$current['id'], $isAdmin)) {
+if (!can_manage_event($db, $event_id, (int)$current['id'], $isAdmin, 'game')) {
     http_response_code(403);
     $eventTitle = $event['title']; $denyReason = 'no_rights';
     require __DIR__ . '/_event_denied.php';

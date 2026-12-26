@@ -21,7 +21,7 @@ $db      = get_db();
 $isAdmin = ($current['role'] ?? '') === 'admin';
 
 $eid = (int)($_GET['id'] ?? 0);
-if ($eid <= 0 || !can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
+if ($eid <= 0 || !can_manage_event($db, $eid, (int)$current['id'], $isAdmin, 'edit')) {
     http_response_code(403);
     exit('Access denied.');
 }

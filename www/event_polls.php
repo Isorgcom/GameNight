@@ -16,7 +16,7 @@ $db      = get_db();
 $isAdmin = $current['role'] === 'admin';
 
 $eventId = (int)($_GET['event_id'] ?? $_POST['event_id'] ?? 0);
-if ($eventId <= 0 || !can_manage_event($db, $eventId, (int)$current['id'], $isAdmin)) {
+if ($eventId <= 0 || !can_manage_event($db, $eventId, (int)$current['id'], $isAdmin, 'send')) {
     http_response_code(403);
     exit('You can only manage polls for events you manage.');
 }

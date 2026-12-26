@@ -11,6 +11,16 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.63.0] - 2026-12-26
+
+### Added
+
+- **A host chooses what each co-host may do.** A co-host could do everything the host can, so one of them could remove a player or send the invitations early by accident. In the event editor's Co-hosts box each co-host now has four tick boxes: **Guests** (add or remove guests, answer for them, approve, give a seat, the share link), **Send** (invitations, waves, reminders, messages, polls, text conversations), **Edit** (date, time, place, settings, invite design) and **Game** (check-in, Table Manager, timer, displays, money). Three presets fill them in: Full co-host, Game runner (Game only) and On the Rail (nothing ticked: they can open the game and see what a guest sees, and get no host notices). It covers both kinds of co-host, a guest with Mgr on and a co-host who is not playing; both are listed in the box. Every co-host from before this release keeps everything. Cancelling, deleting and duplicating an event, and the API and Claude connector, still take a co-host with all four. Only the event's creator, an admin, or an owner or manager of its league can name co-hosts or change what they may do; a co-host's own save keeps every co-host as they were. A co-host with Guests but not Edit can open the editor and change only the guest list, and the other way round; the page says which and greys out the rest. League owners and managers are not affected. New columns `event_cohosts.rights` and `event_invites.host_rights`, read through `event_rights()`; `can_manage_event()` takes the ability a place needs and, when none is named, asks for all four (`www/db.php`). `www/_event_save.php` (`event_save_as()`), `www/event_edit.php`, `www/event.php`, `www/calendar.php`, `www/svc/common.php` and the pages behind each ability.
+
+### Fixed
+
+- **A co-host can answer for a guest.** The answer picker beside each guest on the event page only worked for the event's creator and site admins; a co-host's change was dropped without a word. It now works for any co-host who may change the guest list. `www/calendar.php`.
+
 ## [v1.62.0] - 2026-12-26
 
 ### Added

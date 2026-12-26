@@ -43,7 +43,7 @@ $viewer    = current_user();
 // asking for preview=1 falls through to the ordinary token check below.
 $preview = false;
 if (($_GET['preview'] ?? '') === '1' && $_SERVER['REQUEST_METHOD'] === 'GET' && $event_id > 0 && $viewer
-    && can_manage_event($db, $event_id, (int)$viewer['id'], ($viewer['role'] ?? '') === 'admin')) {
+    && can_manage_event($db, $event_id, (int)$viewer['id'], ($viewer['role'] ?? '') === 'admin', 'edit')) {
     $preview = true;
     csp_allow_same_origin_framing();
 }

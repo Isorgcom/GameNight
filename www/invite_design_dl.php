@@ -30,7 +30,7 @@ $isAdmin = ($current['role'] ?? '') === 'admin';
 $eid     = (int)($_POST['event_id'] ?? 0);
 $action  = (string)($_POST['action'] ?? '');
 
-if ($eid <= 0 || !can_manage_event($db, $eid, $uid, $isAdmin)) {
+if ($eid <= 0 || !can_manage_event($db, $eid, $uid, $isAdmin, 'edit')) {
     idd_fail(403, 'Only the event\'s hosts can change its invite design.');
 }
 if (event_is_cancelled($db, $eid)) idd_fail(409, EVENT_CANCELLED_MSG);

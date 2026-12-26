@@ -56,7 +56,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if ($action === 'edit') {
         $chkId = (int)($_POST['id'] ?? 0);
-        if ($chkId <= 0 || !can_manage_event($db, $chkId, (int)$current['id'], $isAdmin)) {
+        if ($chkId <= 0 || !(can_manage_event($db, $chkId, (int)$current['id'], $isAdmin, 'edit') || can_manage_event($db, $chkId, (int)$current['id'], $isAdmin, 'guests'))) {
             http_response_code(403); exit('You can only modify events you manage.');
         }
     }
@@ -66,6 +66,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // send_after_save: the point is to design before anything goes out.
     $afterDesign = ($_POST['after_save'] ?? '') === 'design';
     if ($afterDesign) $_POST['send_after_save'] = '';
+    if ($afterDesign && $action === 'edit' && !can_manage_event($db, (int)($_POST['id'] ?? 0), (int)$current['id'], $isAdmin, 'edit')) $afterDesign = false;
 
     require_once __DIR__ . '/_event_save.php';
     $res = event_save_from_post($db, $current, $isAdmin, $allowMaybe);
@@ -94,7 +95,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // copy of the cover). Only from an event this host manages.
         $copyDesignFrom = (int)($_POST['copy_design_from'] ?? 0);
         if ($action === 'add' && $copyDesignFrom > 0
-            && can_manage_event($db, $copyDesignFrom, (int)$current['id'], $isAdmin)) {
+            && can_manage_event($db, $copyDesignFrom, (int)$current['id'], $isAdmin, 'edit')) {
             require_once __DIR__ . '/_invite_design.php';
             invite_design_copy($db, $copyDesignFrom, (int)$res['event_id']);
         }
@@ -122,8 +123,11 @@ $firstTime = ''; $firstSchedOn = get_setting('notifications_enabled', '0') === '
 $pokerRow = null;
 $isCopy = false;
 
+// What this co-host may change here (issue 206). Everyone else: everything.
+$eeRights = ['owner' => true, 'any' => true, 'full' => true, 'guests' => true, 'send' => true, 'edit' => true, 'game' => true];
 if ($eid > 0) {
-    if (!can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
+    $eeRights = event_rights($db, $eid, (int)$current['id'], $isAdmin);
+    if (!$eeRights['edit'] && !$eeRights['guests']) {
         http_response_code(403); exit('You can only edit events you manage.');
     }
     $row = $db->prepare('SELECT * FROM events WHERE id = ?');
@@ -144,7 +148,7 @@ if ($eid > 0) {
 
     // Invites: occurrence-specific rows when managing one date, else base rows.
     if ($occDate) {
-        $is = $db->prepare("SELECT ei.username, ei.phone, ei.email, ei.rsvp, ei.event_role, ei.approval_status, ei.sort_order,
+        $is = $db->prepare("SELECT ei.username, ei.phone, ei.email, ei.rsvp, ei.event_role, ei.host_rights, ei.approval_status, ei.sort_order,
                                    u.preferred_contact AS pref,
                                    (u.id IS NOT NULL) AS acct, (COALESCE(u.email, '') <> '') AS acct_email, (COALESCE(u.phone, '') <> '') AS acct_phone
                             FROM event_invites ei LEFT JOIN users u ON u.id = ei.user_id
@@ -152,7 +156,7 @@ if ($eid > 0) {
                             ORDER BY COALESCE(ei.sort_order, 999999), ei.username");
         $is->execute([$eid, $occDate]);
     } else {
-        $is = $db->prepare("SELECT ei.username, ei.phone, ei.email, ei.rsvp, ei.event_role, ei.approval_status, ei.sort_order, ei.invite_wave,
+        $is = $db->prepare("SELECT ei.username, ei.phone, ei.email, ei.rsvp, ei.event_role, ei.host_rights, ei.approval_status, ei.sort_order, ei.invite_wave,
                                    u.preferred_contact AS pref,
                                    (u.id IS NOT NULL) AS acct, (COALESCE(u.email, '') <> '') AS acct_email, (COALESCE(u.phone, '') <> '') AS acct_phone
                             FROM event_invites ei LEFT JOIN users u ON u.id = ei.user_id
@@ -232,7 +236,7 @@ if ($eid > 0) {
         // it is saved, and a row tied to an account under a name the host
         // typed (claim_verified_invites(), auth.php) holds no address to fall
         // back on. See gn_event_duplicate() for the same rule in the API.
-        $is = $db->prepare("SELECT COALESCE(u.username, ei.username) AS username, ei.phone, ei.email, ei.event_role, ei.approval_status, ei.sort_order, ei.invite_wave,
+        $is = $db->prepare("SELECT COALESCE(u.username, ei.username) AS username, ei.phone, ei.email, ei.event_role, ei.host_rights, ei.approval_status, ei.sort_order, ei.invite_wave,
                                    u.preferred_contact AS pref,
                                    (u.id IS NOT NULL) AS acct, (COALESCE(u.email, '') <> '') AS acct_email, (COALESCE(u.phone, '') <> '') AS acct_phone
                             FROM event_invites ei LEFT JOIN users u ON u.id = ei.user_id
@@ -512,7 +516,22 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
            after a tap, which would hold the hint open after it was closed. */
         @media (hover: hover) { .ee-tip:hover { background:#2563eb; } .ee-tip:hover + .ee-tip-text { opacity:1;visibility:visible; } }
         @media (pointer: coarse) { .ee-tip { width:24px;height:24px;font-size:.8rem; } }
-        .ee-cohost-chips { display:flex;flex-wrap:wrap;gap:.3rem; }
+        .ee-cohost-rows { display:flex;flex-direction:column;gap:.3rem; }
+        .ee-co-row { display:flex;flex-wrap:nowrap;align-items:center;gap:.3rem .5rem;padding:.3rem .45rem;border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:7px;background:var(--bg-ffffff, #ffffff);font-size:.78rem;color:var(--fg-1e293b, #1e293b); }
+        .ee-co-name { font-weight:700;flex:1 1 4.5rem;min-width:4.5rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+        .ee-co-tag { font-size:.68rem;font-weight:600;color:var(--fg-64748b, #64748b);border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:999px;padding:0 .4rem; }
+        .ee-co-preset { flex:0 0 7rem;width:7rem;font-size:.76rem;padding:.15rem .3rem;border:1px solid var(--bd-cbd5e1, #cbd5e1);border-radius:6px;background:var(--bg-ffffff, #ffffff);color:var(--fg-1e293b, #1e293b); }
+        .ee-co-boxes { display:flex;flex:0 0 auto;flex-wrap:nowrap;gap:.15rem .55rem; }
+        .ee-co-tag { flex:0 0 auto; }
+        /* One line while the box is wide enough for it; in a narrow box the tick boxes drop to a line of their own. */
+        .ee-cohosts { container-type:inline-size; }
+        @container (max-width: 33rem) { .ee-co-row { flex-wrap:wrap; } .ee-co-boxes { flex:1 1 100%;flex-wrap:wrap;order:5; } .ee-co-name { flex:1 1 auto; } }
+        .ee-co-boxes label { display:inline-flex;align-items:center;gap:.25rem;white-space:nowrap;cursor:pointer; }
+        .ee-co-row .ee-cohost-x, .ee-co-sp { flex:0 0 1.2rem;width:1.2rem;box-sizing:border-box;text-align:center;margin-left:.1rem;font-size:1.05rem;line-height:1;padding:0;color:var(--fg-64748b, #64748b); }
+        .ee-cohost-key { margin-top:.4rem;font-size:.72rem;line-height:1.45;color:var(--fg-64748b, #64748b); }
+        .ee-partial { margin:0 0 .7rem;padding:.55rem .75rem;border:1px solid #f59e0b;border-radius:8px;background:var(--bg-fffbeb, #fffbeb);color:var(--fg-92400e, #92400e);font-size:.85rem; }
+        .ee-locked { opacity:.55; }
+        body.ee-no-send [data-save="send"], body.ee-no-send #eFirstSend, body.ee-no-edit [data-save="design"] { display:none !important; }
         .ee-cohost-chip { display:inline-flex;align-items:center;gap:.25rem;padding:.15rem .5rem;border-radius:999px;background:var(--bg-eff6ff, #eff6ff);border:1px solid var(--bd-bfdbfe, #bfdbfe);color:var(--fg-1e40af, #1e40af);font-size:.78rem;font-weight:600; }
         .ee-cohost-x { border:0;background:none;color:inherit;font-size:.95rem;line-height:1;padding:0 .1rem;cursor:pointer; }
         .ee-cohost-empty { font-size:.76rem;color:var(--fg-94a3b8, #94a3b8); }
@@ -822,6 +841,13 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
             <h1><?= htmlspecialchars($pageHeading) ?><?= $occDate ? ' — ' . htmlspecialchars($occDate) . ' only' : '' ?></h1>
             <a href="<?= htmlspecialchars($cancelUrl) ?>" class="btn btn-outline" style="font-size:.8rem;text-decoration:none" data-act="leaveEditor" data-a1="@event">Back to calendar</a>
         </div>
+        <?php if (!$eeRights['full']): ?>
+        <div class="ee-partial" id="eePartial" role="note">
+            You are a co-host of this game. Here you can change
+            <?= $eeRights['edit'] && $eeRights['guests'] ? 'the event and its guest list' : ($eeRights['edit'] ? 'the event\'s details, but not its guest list' : 'the guest list, but not the event\'s details') ?><?= $eeRights['send'] ? '' : '. You cannot send invitations' ?>.
+            The greyed-out parts are the host's.
+        </div>
+        <?php endif; ?>
         <form method="post" action="/event_edit.php" id="editForm">
             <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($token) ?>">
             <input type="hidden" name="action" id="eAction" value="<?= ($event && !$isCopy) ? 'edit' : 'add' ?>">
@@ -1096,11 +1122,14 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
                     </div>
                     <div class="ee-cohosts" id="eCohosts">
                         <div class="ee-cohosts-head">
-                            <span class="ee-cohosts-title">Co-hosts (non-players)</span>
+                            <span class="ee-cohosts-title">Co-hosts</span>
                             <button type="button" class="ee-tip" id="eCohostTipBtn" data-act="toggleCohostTip" aria-label="About co-hosts" aria-describedby="eCohostTip" aria-expanded="false">?</button>
-                            <span class="ee-tip-text" id="eCohostTip" role="tooltip">They can run the game and get your notices and the event chat, but they are not on the guest list and do not take a seat.</span>
+                            <span class="ee-tip-text" id="eCohostTip" role="tooltip">A co-host helps you with this game. Tick what each one may do. With nothing ticked they can only look, the way a guest does. Someone added here is not on the guest list and takes no seat. To make a guest a co-host, turn on Mgr on their row.</span>
                         </div>
-                        <div class="ee-cohost-chips" id="eCohostChips" aria-live="polite"></div>
+                        <div class="ee-cohost-rows" id="eCohostChips" aria-live="polite"></div>
+                        <div class="ee-cohost-key" id="eCohostKey">
+                            <b>Guests</b>: add or remove guests, answer for them. <b>Send</b>: invitations, reminders, messages. <b>Edit</b>: date, time, place, settings. <b>Game</b>: check-in, tables, timer, money. Nothing ticked: they can only look.
+                        </div>
                         <span class="ee-cohost-empty" id="eCohostEmpty">None.</span>
                         <div class="ee-cohost-add" id="eCohostAdd">
                             <input type="text" id="eCohostInput" list="eCohostOptions" autocomplete="off" placeholder="Their name on the site" aria-label="Add a co-host who is not playing">
@@ -1177,15 +1206,25 @@ const WAVES_ON          = <?= $occDate ? 'false' : 'true' ?>;
 // Co-hosts who are not playing (issue 190): the event's, or the copied
 // event's on a duplicate. Only its creator, an admin or the host making a
 // new event may change them (the same people as the Mgr switch).
-$cohostsInit = [];
+$cohostsInit = []; $cohostRightsInit = [];
+// Guests who co-host (Mgr on their row) carry their abilities the same way.
+foreach ($eventInvitesRows as $_gr) {
+    if (($_gr['event_role'] ?? '') === 'manager') $cohostRightsInit[strtolower((string)$_gr['username'])] = event_rights_parse($_gr['host_rights'] ?? null);
+}
 if (!$occDate) {
     $_cohostSrc = $isCopy ? (int)($_GET['copy'] ?? 0) : (int)($event['id'] ?? 0);
-    if ($_cohostSrc > 0) $cohostsInit = array_column(event_cohosts_list($db, $_cohostSrc), 'username');
+    if ($_cohostSrc > 0) {
+        foreach (event_cohosts_list($db, $_cohostSrc) as $_c) { $cohostsInit[] = $_c['username']; $cohostRightsInit[strtolower($_c['username'])] = $_c['rights']; }
+    }
 }
 $canSetCohosts = $isAdmin || $isCopy || empty($event['id'])
               || (int)($event['created_by'] ?? 0) === (int)$current['id'];
 ?>
 const COHOSTS_INIT      = <?= js_json(array_values($cohostsInit), JSON_HEX_TAG) ?>;
+// What each co-host may do (issue 206), by lower-cased name: a list of abilities.
+const COHOST_RIGHTS_INIT = <?= js_json((object)$cohostRightsInit, JSON_HEX_TAG) ?>;
+// What the person looking at this page may change here.
+const EE_RIGHTS = <?= js_json(['edit' => !empty($eeRights['edit']), 'guests' => !empty($eeRights['guests']), 'send' => !empty($eeRights['send']), 'full' => !empty($eeRights['full'])]) ?>;
 const CAN_SET_COHOSTS   = <?= $canSetCohosts ? 'true' : 'false' ?>;
 <?php
 // The event's league's known-as names by lower-cased screen name (v1.13.0),
@@ -1517,6 +1556,7 @@ function inviteUser(username, phone, email, rsvp, role, approvalStatus, pref, ac
         tog.querySelector('.mgr-toggle-cb').addEventListener('change', function(e) {
             e.stopPropagation();
             li.dataset.irole = this.checked ? 'manager' : 'invitee';
+            if (typeof renderCohosts === 'function') renderCohosts();
         });
         tog.addEventListener('click', function(e) { e.stopPropagation(); });
         tog.addEventListener('dblclick', function(e) { e.stopPropagation(); });
@@ -1797,29 +1837,101 @@ function ensureWave(n, timeVal) {
 }
 // ── Co-hosts who are not playing (issue 190) ─────────────────────────────────
 var cohostNames = COHOSTS_INIT.slice();
+// What each co-host may do, by lower-cased name. Not there yet: everything.
+var CO_ABIL = [['guests', 'Guests'], ['send', 'Send'], ['edit', 'Edit'], ['game', 'Game']];
+var coRights = {};
+Object.keys(COHOST_RIGHTS_INIT || {}).forEach(function (k) { coRights[k] = (COHOST_RIGHTS_INIT[k] || []).slice(); });
+function coGet(n) { var k = String(n).toLowerCase(); if (!coRights[k]) coRights[k] = CO_ABIL.map(function (a) { return a[0]; }); return coRights[k]; }
+function coValue(n) { var r = coGet(n); return r.length === CO_ABIL.length ? '*' : CO_ABIL.map(function (a) { return a[0]; }).filter(function (a) { return r.indexOf(a) >= 0; }).join(','); }
+function coPreset(r) { return r.length === 4 ? 'full' : (r.length === 0 ? 'rail' : (r.length === 1 && r[0] === 'game' ? 'runner' : 'custom')); }
+function coRow(n, playing) {
+    var row = document.createElement('div'); row.className = 'ee-co-row'; row.dataset.co = n.toLowerCase();
+    var nm = document.createElement('span'); nm.className = 'ee-co-name'; nm.textContent = n; row.appendChild(nm);
+    if (playing) { var tg = document.createElement('span'); tg.className = 'ee-co-tag'; tg.textContent = 'playing'; tg.title = 'On the guest list. Turn off Mgr on their row to stop them co-hosting.'; row.appendChild(tg); }
+    var sel = document.createElement('select'); sel.className = 'ee-co-preset'; sel.setAttribute('aria-label', 'What ' + n + ' may do'); sel.disabled = !CAN_SET_COHOSTS;
+    [['full', 'Full co-host'], ['runner', 'Game runner'], ['rail', 'On the Rail'], ['custom', 'Custom']].forEach(function (o) {
+        var op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; sel.appendChild(op);
+    });
+    row.appendChild(sel);
+    var boxes = document.createElement('span'); boxes.className = 'ee-co-boxes';
+    var sync = function () {
+        var r = coGet(n);
+        boxes.querySelectorAll('input').forEach(function (cb) { cb.checked = r.indexOf(cb.value) >= 0; });
+        sel.value = coPreset(r);
+        sel.querySelector('option[value="custom"]').hidden = sel.value !== 'custom';
+    };
+    CO_ABIL.forEach(function (a) {
+        var lb = document.createElement('label'), cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.value = a[0]; cb.disabled = !CAN_SET_COHOSTS;
+        cb.addEventListener('change', function () {
+            var r = coGet(n).filter(function (x) { return x !== a[0]; });
+            if (cb.checked) r.push(a[0]);
+            coRights[n.toLowerCase()] = r; sync();
+        });
+        lb.appendChild(cb); lb.appendChild(document.createTextNode(a[1])); boxes.appendChild(lb);
+    });
+    sel.addEventListener('change', function () {
+        if (sel.value === 'full') coRights[n.toLowerCase()] = CO_ABIL.map(function (a) { return a[0]; });
+        else if (sel.value === 'runner') coRights[n.toLowerCase()] = ['game'];
+        else if (sel.value === 'rail') coRights[n.toLowerCase()] = [];
+        sync();
+    });
+    row.appendChild(boxes);
+    if (!playing && CAN_SET_COHOSTS) {
+        var x = document.createElement('button');
+        x.type = 'button'; x.className = 'ee-cohost-x'; x.textContent = '\u00d7';
+        x.title = 'Remove ' + n + ' as a co-host';
+        x.setAttribute('aria-label', 'Remove ' + n + ' as a co-host');
+        x.addEventListener('click', function () { removeCohost(n); });
+        row.appendChild(x);
+    } else {
+        // Keeps the tick boxes in one column with the rows that have a remove button.
+        var sp = document.createElement('span'); sp.className = 'ee-co-sp'; sp.setAttribute('aria-hidden', 'true'); sp.style.visibility = 'hidden'; sp.textContent = '\u00d7'; row.appendChild(sp);
+    }
+    sync();
+    return row;
+}
+// A co-host with only some abilities (issue 206): the parts they may not
+// change are greyed out and cannot be used. The save ignores them anyway.
+document.addEventListener('DOMContentLoaded', function () {
+    if (EE_RIGHTS.full) return;
+    var lock = function (sel) { document.querySelectorAll(sel).forEach(function (el) { el.inert = true; el.classList.add('ee-locked'); }); };
+    if (!EE_RIGHTS.edit)   lock('#editForm .edit-top-bar, #editForm .edit-toolbar, #editForm .edit-poker-bar, #editForm .edit-desc-wrap');
+    if (!EE_RIGHTS.guests) lock('#editForm .edit-invite-panel');
+    document.body.classList.toggle('ee-no-send', !EE_RIGHTS.send);
+    document.body.classList.toggle('ee-no-edit', !EE_RIGHTS.edit);
+});
+// The guest list changed (someone added, removed or moved): the playing
+// co-hosts in the box follow at once, not after the next save.
+document.addEventListener('DOMContentLoaded', function () {
+    var list = document.getElementById('eInvitedList');
+    if (!list || !window.MutationObserver) return;
+    var t = null, sig = '';
+    new MutationObserver(function () {
+        clearTimeout(t);
+        t = setTimeout(function () {
+            var now = Array.prototype.filter.call(list.querySelectorAll('li[data-iname]'), function (li) { return li.dataset.irole === 'manager'; })
+                .map(function (li) { return li.dataset.iname; }).join('|');
+            if (now !== sig) { sig = now; renderCohosts(); }
+        }, 30);
+    }).observe(list, { childList: true, subtree: true });
+});
 function renderCohosts() {
     var wrap = document.getElementById('eCohosts');
     if (!wrap) return;
     var box = document.getElementById('eCohostChips');
     box.textContent = '';
-    cohostNames.forEach(function (n) {
-        var chip = document.createElement('span');
-        chip.className = 'ee-cohost-chip';
-        chip.textContent = n;
-        if (CAN_SET_COHOSTS) {
-            var x = document.createElement('button');
-            x.type = 'button'; x.className = 'ee-cohost-x'; x.textContent = '\u00d7';
-            x.title = 'Remove ' + n + ' as a co-host';
-            x.setAttribute('aria-label', 'Remove ' + n + ' as a co-host');
-            x.addEventListener('click', function () { removeCohost(n); });
-            chip.appendChild(x);
-        }
-        box.appendChild(chip);
-    });
-    document.getElementById('eCohostEmpty').style.display = cohostNames.length ? 'none' : '';
+    // Guests with Mgr on, then the co-hosts who are not playing.
+    var playing = Array.prototype.filter.call(document.querySelectorAll('#eInvitedList li[data-iname]'), function (li) { return li.dataset.irole === 'manager'; })
+        .map(function (li) { return li.dataset.iname; });
+    playing.forEach(function (n) { box.appendChild(coRow(n, true)); });
+    cohostNames.forEach(function (n) { box.appendChild(coRow(n, false)); });
+    var any = playing.length + cohostNames.length > 0;
+    document.getElementById('eCohostEmpty').style.display = any ? 'none' : '';
+    document.getElementById('eCohostKey').style.display = any ? '' : 'none';
     document.getElementById('eCohostAdd').style.display = CAN_SET_COHOSTS ? '' : 'none';
-    // Someone who may not change them sees the line only when there is someone on it.
-    if (!CAN_SET_COHOSTS) wrap.style.display = cohostNames.length ? '' : 'none';
+    // Someone who may not change them sees the box only when there is someone in it.
+    if (!CAN_SET_COHOSTS) wrap.style.display = any ? '' : 'none';
 }
 // ── The first invitations on a timer (issue 191) ────────────────────────────
 // Off: the invitations are sent with Save & Send, or from the event page. On:
@@ -2904,6 +3016,7 @@ document.getElementById('editForm').addEventListener('submit', function(e) {
             addHidden('invite_email[]',      li.dataset.iemail);
             addHidden('invite_rsvp[]',       li.dataset.irsvp);
             addHidden('invite_role[]',       li.dataset.irole || 'invitee');
+            if (CAN_SET_COHOSTS && document.getElementById('eCohosts')) addHidden('invite_rights[]', li.dataset.irole === 'manager' ? coValue(li.dataset.iname) : '*');
             addHidden('invite_sort_order[]', sortIdx);
             return;
         }
@@ -2925,6 +3038,7 @@ document.getElementById('editForm').addEventListener('submit', function(e) {
         addHidden('invite_email[]',      email);
         addHidden('invite_rsvp[]',       '');
         addHidden('invite_role[]',       'invitee');
+        if (CAN_SET_COHOSTS && document.getElementById('eCohosts')) addHidden('invite_rights[]', '*');
         addHidden('invite_sort_order[]', sortIdx);
     });
 
@@ -2936,7 +3050,7 @@ document.getElementById('editForm').addEventListener('submit', function(e) {
     // Co-hosts who are not playing: posted only by someone who may change them.
     if (WAVES_ON && CAN_SET_COHOSTS && document.getElementById('eCohosts')) {
         addHidden('cohosts_posted', '1');
-        cohostNames.forEach(function (n) { addHidden('cohost_names[]', n); });
+cohostNames.forEach(function (n) { addHidden('cohost_names[]', n); addHidden('cohost_rights[]', coValue(n)); });
     }
 
     // Hold the actual navigation back a beat so the progress bar is visible.

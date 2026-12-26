@@ -42,7 +42,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Too many codes that did not match. Wait a few minutes, then try the code on the TV again.';
     } elseif ($code === '') {
         $error = $raw_code === '' ? 'Enter the code showing on the TV.' : 'That is not a TV code. It is four letters and numbers, shown in large print on the TV.';
-    } elseif (!$event_id || !can_manage_event($db, $event_id, (int)$current['id'], $isAdmin)) {
+    } elseif (!$event_id || !can_manage_event($db, $event_id, (int)$current['id'], $isAdmin, 'game')) {
         $error = 'You can only send a game you run.';
     } elseif (event_is_cancelled($db, $event_id)) {
         $error = EVENT_CANCELLED_MSG;
@@ -90,7 +90,7 @@ usort($games, fn($a, $b) => [($a['session_status'] ?? '') !== 'active', (string)
                         <=> [($b['session_status'] ?? '') !== 'active', (string)$b['start_date'], (int)$b['id']]);
 // The game the console sent us from goes first, listed even when the filter
 // above left it out (an admin's, or one dated outside the window).
-if ($pick && can_manage_event($db, $pick, (int)$current['id'], $isAdmin) && !event_is_cancelled($db, $pick)) {
+if ($pick && can_manage_event($db, $pick, (int)$current['id'], $isAdmin, 'game') && !event_is_cancelled($db, $pick)) {
     $games = array_values(array_filter($games, fn($e) => (int)$e['id'] !== $pick));
     $pq = $db->prepare("SELECT e.id, e.title, e.start_date, ps.status AS session_status, ps.game_type
                         FROM events e JOIN poker_sessions ps ON ps.event_id = e.id WHERE e.id = ?");
@@ -102,7 +102,7 @@ $games = array_slice($games, 0, 12);
 // The banner names the game just sent; only one the caller runs, since the
 // number is in the address bar and any event's title could be asked for.
 $sent_title = '';
-if (!empty($_GET['sent']) && can_manage_event($db, (int)$_GET['sent'], (int)$current['id'], $isAdmin)) {
+if (!empty($_GET['sent']) && can_manage_event($db, (int)$_GET['sent'], (int)$current['id'], $isAdmin, 'game')) {
     $tq = $db->prepare('SELECT title FROM events WHERE id = ?');
     $tq->execute([(int)$_GET['sent']]);
     $sent_title = (string)($tq->fetchColumn() ?: '');

@@ -177,7 +177,7 @@ switch ($action) {
         // Event-chat membership follows the event roster; only the host/managers
         // may add extras. (Regular groups let any member add — intended.)
         if (!empty($conv['event_id']) && dm_event_chat_event_exists($db, (int)$conv['event_id'])
-            && !can_manage_event($db, (int)$conv['event_id'], $uid, $current['role'] === 'admin')) {
+            && !can_manage_event($db, (int)$conv['event_id'], $uid, $current['role'] === 'admin', 'guests')) {
             fail('Only the event host can add people to an event chat.', 403);
         }
         $ids = array_values(array_unique(array_filter(array_map('intval', explode(',', (string)($_POST['user_ids'] ?? ''))), fn($v) => $v > 0 && $v !== $uid)));
@@ -235,7 +235,7 @@ switch ($action) {
         if (empty($conv['event_id']) || !dm_event_chat_event_exists($db, (int)$conv['event_id'])) {
             fail('Nobody is in charge of a group: people leave it themselves.');
         }
-        if (!can_manage_event($db, (int)$conv['event_id'], $uid, $current['role'] === 'admin')) {
+        if (!can_manage_event($db, (int)$conv['event_id'], $uid, $current['role'] === 'admin', 'guests')) {
             fail('Only the event host can remove people from an event chat.', 403);
         }
         $mid = (int)($_POST['member_id'] ?? 0);

@@ -93,11 +93,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // Allow edit/delete (keyed on id) or the event-management actions
         // (keyed on event_id) if the user can manage this specific event — creator,
         // event-manager, or league owner/manager. Fine-grained checks happen again per-action.
+        // What each action needs of a co-host (issue 206). Deleting and
+        // cancelling take every ability; a save needs the details or the
+        // guest list (the save itself keeps whichever half they may not change).
+        $actionNeeds = ['send_invites' => 'send', 'send_wave' => 'send', 'set_wave_time' => 'send', 'nudge_nonresponders' => 'send',
+                        'resend_invite' => 'send', 'send_event_message' => 'send', 'delete_event_message' => 'send',
+                        'approve_invite' => 'guests', 'deny_invite' => 'guests', 'give_seat' => 'guests', 'regenerate_walkin_token' => 'game'];
         $isMgr = false;
-        if ($chkIdForMgr > 0 && in_array($action, ['edit', 'delete', 'cancel'], true)) {
+        if ($chkIdForMgr > 0 && $action === 'edit') {
+            $isMgr = can_manage_event($db, $chkIdForMgr, (int)$current['id'], $isAdmin, 'edit')
+                  || can_manage_event($db, $chkIdForMgr, (int)$current['id'], $isAdmin, 'guests');
+        } elseif ($chkIdForMgr > 0 && in_array($action, ['delete', 'cancel'], true)) {
             $isMgr = can_manage_event($db, $chkIdForMgr, (int)$current['id'], $isAdmin);
         } elseif ($chkEidForMgr > 0 && in_array($action, $eventMgmtActions, true)) {
-            $isMgr = can_manage_event($db, $chkEidForMgr, (int)$current['id'], $isAdmin);
+            $isMgr = can_manage_event($db, $chkEidForMgr, (int)$current['id'], $isAdmin, $actionNeeds[$action]);
         }
         if (!$isMgr && (!$canCreateEvents || !in_array($action, $userEventActions, true))) {
             if ($__isXhr) {
@@ -113,7 +122,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // apply everywhere (creator, event-manager, league owner/manager, or site admin).
     if (in_array($action, ['edit', 'delete', 'cancel'], true)) {
         $chkId = (int)($_POST['id'] ?? 0);
-        if ($chkId > 0 && !can_manage_event($db, $chkId, (int)$current['id'], $isAdmin)) {
+        $__ok = $action === 'edit'
+              ? (can_manage_event($db, $chkId, (int)$current['id'], $isAdmin, 'edit') || can_manage_event($db, $chkId, (int)$current['id'], $isAdmin, 'guests'))
+              : can_manage_event($db, $chkId, (int)$current['id'], $isAdmin);
+        if ($chkId > 0 && !$__ok) {
             http_response_code(403); exit('You can only modify events you manage.');
         }
     }
@@ -148,7 +160,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($action === 'add' || $action === 'edit') {
         require_once __DIR__ . '/_event_save.php';
-        $__save_res = event_save_from_post($db, $current, $isAdmin, $allowMaybe);
+        $__save_res = event_save_as($db, $current, $isAdmin, $allowMaybe, $_POST);
         if (!$__save_res['ok']) {
             $_SESSION['flash'] = ['type' => 'error', 'msg' => $__save_res['error']];
         } elseif (($__save_res['invites_sent'] ?? 0) > 0) {
@@ -258,7 +270,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $ownerRow = $evOwner->fetch();
             $evOwner->closeCursor();
             $isOwner  = $ownerRow && (int)$ownerRow['created_by'] === (int)$current['id'];
-            if ($isAdmin || $isOwner) {
+            // Or a co-host who may change the guest list (issue 206).
+            if ($isAdmin || $isOwner || can_manage_event($db, $eid, (int)$current['id'], false, 'guests')) {
                 $target_username = trim($_POST['target_username']);
                 $on_behalf = true;
             }
@@ -507,7 +520,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // their wave, or taken off the list in the editor.
             $heldQ = $db->prepare("SELECT 1 FROM event_invites WHERE event_id = ? AND LOWER(username) = LOWER(?) AND occurrence_date IS NULL AND approval_status = 'held'");
             $heldQ->execute([$eid, $target]);
-            if (db_val($heldQ) && can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
+            if (db_val($heldQ) && can_manage_event($db, $eid, (int)$current['id'], $isAdmin, 'guests')) {
                 $heldMsg = 'That guest is in a later wave and has not been invited yet. Send their wave, or move them up in the guest list.';
                 if (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && $_SERVER['HTTP_X_REQUESTED_WITH'] === 'XMLHttpRequest') {
                     http_response_code(409); header('Content-Type: application/json');
@@ -516,7 +529,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $_SESSION['flash'] = ['type' => 'error', 'msg' => $heldMsg];
                 header('Location: /event.php?id=' . $eid); exit;
             }
-            if (can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
+            if (can_manage_event($db, $eid, (int)$current['id'], $isAdmin, 'guests')) {
                 $newStatus = ($action === 'approve_invite') ? 'approved' : 'denied';
                 if ($newStatus === 'approved') {
                     // Shared approve sequence: status flip + poker sync + notification.
@@ -558,7 +571,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $target = trim($_POST['target_username'] ?? '');
         $xhr    = !empty($_SERVER['HTTP_X_REQUESTED_WITH']) && $_SERVER['HTTP_X_REQUESTED_WITH'] === 'XMLHttpRequest';
         if ($eid > 0 && $target !== '') {
-            if (!can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
+            if (!can_manage_event($db, $eid, (int)$current['id'], $isAdmin, 'guests')) {
                 http_response_code(403);
                 if ($xhr) { header('Content-Type: application/json'); echo json_encode(['ok' => false, 'error' => 'Permission denied.']); exit; }
                 exit('Permission denied.');
@@ -679,7 +692,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($isXhr) { http_response_code($code); header('Content-Type: application/json'); echo json_encode(['ok' => false, 'error' => $msg]); exit; }
             http_response_code($code); exit($msg);
         };
-        if ($eid <= 0 || !can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
+        if ($eid <= 0 || !can_manage_event($db, $eid, (int)$current['id'], $isAdmin, 'send')) {
             $fail('Permission denied.', 403);
         }
         if (get_setting('notifications_enabled', '0') !== '1') {
@@ -743,7 +756,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $eid   = (int)($_POST['event_id'] ?? 0);
         $mid   = (int)($_POST['message_id'] ?? 0);
         $isXhr = !empty($_SERVER['HTTP_X_REQUESTED_WITH']) && $_SERVER['HTTP_X_REQUESTED_WITH'] === 'XMLHttpRequest';
-        if ($eid <= 0 || $mid <= 0 || !can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
+        if ($eid <= 0 || $mid <= 0 || !can_manage_event($db, $eid, (int)$current['id'], $isAdmin, 'send')) {
             if ($isXhr) { http_response_code(403); header('Content-Type: application/json'); echo json_encode(['ok' => false, 'error' => 'Permission denied.']); exit; }
             http_response_code(403); exit('Permission denied.');
         }
@@ -760,7 +773,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // admins only, so a host whose QR leaked had no way to retire it).
     if ($action === 'regenerate_walkin_token') {
         $eid = (int)($_POST['event_id'] ?? 0);
-        if ($eid > 0 && can_manage_event($db, $eid, (int)$current['id'], $isAdmin)) {
+        if ($eid > 0 && can_manage_event($db, $eid, (int)$current['id'], $isAdmin, 'game')) {
             $new_token = bin2hex(random_bytes(32));
             $db->prepare('UPDATE events SET walkin_token = ? WHERE id = ?')->execute([$new_token, $eid]);
             db_log_activity($current['id'], "regenerated walkin_token for event id: $eid");
@@ -996,6 +1009,11 @@ if ($current && !$isAdmin) {
     $__cohostStmt->execute([(int)$current['id']]);
     foreach ($__cohostStmt->fetchAll(PDO::FETCH_COLUMN) as $__ce) $managedEventIds[] = (int)$__ce;
     $managedEventIds = array_values(array_unique($managedEventIds));
+    // Only where they may open the editor: the details or the guest list (issue 206).
+    $managedEventIds = array_values(array_filter($managedEventIds, function ($__e) use ($db, $current) {
+        $__r = event_rights($db, (int)$__e, (int)$current['id']);
+        return $__r['edit'] || $__r['guests'];
+    }));
 }
 
 // Batch-load host messages ("final details") for page events, audience-gated per viewer:

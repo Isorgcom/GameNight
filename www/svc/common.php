@@ -118,8 +118,8 @@ function gn_event_visible(PDO $db, array $actor, int $event_id): ?array {
     return $row ?: null;
 }
 
-function gn_can_manage_event(PDO $db, array $actor, int $event_id): bool {
-    return can_manage_event($db, $event_id, (int)$actor['id'], (bool)$actor['is_admin']);
+function gn_can_manage_event(PDO $db, array $actor, int $event_id, ?string $need = null): bool {
+    return can_manage_event($db, $event_id, (int)$actor['id'], (bool)$actor['is_admin'], $need);
 }
 
 /**
@@ -128,7 +128,8 @@ function gn_can_manage_event(PDO $db, array $actor, int $event_id): bool {
  * event is refused unless $allow_cancelled (reads may look at one).
  * Callers test `isset($r['ok'])` to tell the two apart.
  */
-function gn_event_guard(PDO $db, array $actor, int $event_id, bool $allow_cancelled = false): array {
+function gn_event_guard(PDO $db, array $actor, int $event_id, bool $allow_cancelled = false, ?string $need = null): array {
+    // $need: the ability a co-host needs for this (issue 206); none named means all of them.
     $st = $db->prepare('SELECT * FROM events WHERE id = ?');
     $st->execute([$event_id]);
     $ev = $st->fetch(PDO::FETCH_ASSOC);
@@ -137,8 +138,8 @@ function gn_event_guard(PDO $db, array $actor, int $event_id, bool $allow_cancel
     if (!$ev || !gn_event_visible($db, $actor, $event_id)) {
         return gn_err('event_not_found', 'No such event.', 404);
     }
-    if (!gn_can_manage_event($db, $actor, $event_id)) {
-        return gn_err('not_event_host', 'Only the host of this event can do that.', 403);
+    if (!gn_can_manage_event($db, $actor, $event_id, $need)) {
+        return gn_err('not_event_host', $need === null ? 'Only the host of this event can do that.' : 'The host has not given you that ability on this event.', 403);
     }
     if (!$allow_cancelled && !empty($ev['cancelled_at'])) {
         return gn_err('event_cancelled', 'This event was cancelled.', 409);
