@@ -1187,6 +1187,16 @@ async function editComment(id) {
 <?php if ($canManage): ?>
 <!-- Compose "final details" message (ported from the calendar popup) -->
 <style>
+.ev-tip-wrap{position:relative;display:inline-flex;align-items:center}
+.ev-tip{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:0;border-radius:50%;background:#64748b;color:#fff;font-size:.7rem;font-weight:700;line-height:1;cursor:help;flex:0 0 auto}
+.ev-tip.open{background:#2563eb}
+.ev-tip-text{position:absolute;top:calc(100% + 6px);right:-.4rem;z-index:250;width:max-content;max-width:260px;padding:.5rem .65rem;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#fff;font-size:.74rem;font-weight:400;line-height:1.4;text-align:left;white-space:normal;box-shadow:0 4px 14px rgba(0,0,0,.2);opacity:0;visibility:hidden;transition:opacity .12s;pointer-events:none}
+.ev-tip:focus-visible + .ev-tip-text,.ev-tip.open + .ev-tip-text{opacity:1;visibility:visible}
+.ev-tip.shut:focus-visible:not(.open) + .ev-tip-text{opacity:0;visibility:hidden}
+@media (hover:hover){.ev-tip:hover{background:#2563eb}.ev-tip:hover + .ev-tip-text{opacity:1;visibility:visible}}
+@media (pointer:coarse){.ev-tip{width:24px;height:24px;font-size:.8rem}}
+/* On a phone the hint spans the row it belongs to, so it cannot run off either edge. */
+@media (max-width:600px){.ev-nudge-row{position:relative}.ev-nudge-row .ev-tip-wrap{position:static}.ev-nudge-row .ev-tip-text{left:.4rem;right:.4rem;width:auto;max-width:none}}
 .modal-overlay{display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:1100;align-items:center;justify-content:center;padding:1rem}
 .modal-overlay.open{display:flex}
 .modal{background:var(--bg-ffffff, #ffffff);border-radius:14px;padding:1.1rem 1.25rem;max-width:640px;width:100%;box-shadow:0 20px 50px rgba(0,0,0,.25)}
@@ -1280,6 +1290,28 @@ function viaTag(inv) {
 }
 function escH(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
+// The ? beside Send reminder. The panel is redrawn on every poll, so whether
+// the hint is open is kept here and drawn back in.
+var nudgeTipOpen = false;
+function setNudgeTip(open) {
+    nudgeTipOpen = !!open;
+    var b = document.getElementById('evNudgeTipBtn');
+    if (!b) return;
+    b.classList.toggle('open', nudgeTipOpen);
+    if (nudgeTipOpen) b.classList.remove('shut');
+    b.setAttribute('aria-expanded', nudgeTipOpen ? 'true' : 'false');
+}
+document.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('#evNudgeTipBtn') : null;
+    if (b) setNudgeTip(!nudgeTipOpen); else if (nudgeTipOpen) setNudgeTip(false);
+});
+document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    setNudgeTip(false);
+    var f = document.activeElement;
+    if (f && f.id === 'evNudgeTipBtn') f.classList.add('shut');
+});
+document.addEventListener('focusout', function (e) { if (e.target && e.target.id === 'evNudgeTipBtn') e.target.classList.remove('shut'); });
 function renderInvPanel() {
     var panel = document.getElementById('evInvPanel');
     if (!panel) return;
@@ -1345,8 +1377,10 @@ function renderInvPanel() {
         }
         var nonresp = approved.filter(function(i){ return i.sent && !i.rsvp && !i.no_contact; });
         if (nonresp.length) {
-            ih += '<div style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;background:var(--bg-f8fafc, #f8fafc);border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:8px;padding:.55rem .7rem;margin-bottom:.7rem">'
+            ih += '<div class="ev-nudge-row" style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;background:var(--bg-f8fafc, #f8fafc);border:1px solid var(--bd-e2e8f0, #e2e8f0);border-radius:8px;padding:.55rem .7rem;margin-bottom:.7rem">'
                 + '<span style="flex:1;min-width:0;font-size:.8rem;color:var(--fg-475569, #475569);font-weight:600">&#9200; ' + nonresp.length + ' of ' + (approved.length + declined.length) + ' haven&rsquo;t answered yet</span>'
+                + '<span class="ev-tip-wrap"><button type="button" class="ev-tip' + (nudgeTipOpen ? ' open' : '') + '" id="evNudgeTipBtn" aria-label="About Send reminder" aria-describedby="evNudgeTip" aria-expanded="' + (nudgeTipOpen ? 'true' : 'false') + '">?</button>'
+                + '<span class="ev-tip-text" id="evNudgeTip" role="tooltip">This asks for an answer. It goes only to guests who were sent the invitation and have not answered. Anyone who said Yes, Maybe or No gets nothing. Each guest gets it once a day at most. The reminders before the game are set in Edit Event.</span></span>'
                 + '<button type="button" class="btn-nudge" style="font-size:.78rem;padding:.3rem .8rem;border-radius:6px;border:1.5px solid var(--bd-cbd5e1, #cbd5e1);background:var(--bg-ffffff, #ffffff);color:var(--fg-334155, #334155);font-weight:600;cursor:pointer">Send reminder</button></div>';
         }
     }

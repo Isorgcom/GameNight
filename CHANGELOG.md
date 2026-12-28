@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.63.2] - 2026-12-28
+
+### Changed
+
+- **A ? beside each kind of reminder says who gets it.** The event page's Send reminder button and the editor's reminder schedule sound alike and reach different people, which a host asked about on the forum. The ? beside Send reminder says it asks for an answer and goes only to invited guests who have not answered, once a day each. The ? beside Send reminders in the editor says those go out by themselves at the set times to every guest who has not said No, and never before a guest's invitation has gone out. Nothing about who is sent what has changed. `www/event.php` (`#evNudgeTipBtn`), `www/event_edit.php` (`#eRemTipBtn`).
+
 ## [v1.63.1] - 2026-12-26
 
 ### Changed

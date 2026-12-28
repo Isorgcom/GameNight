@@ -496,6 +496,8 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
         /* A ? hint inside a row: the text opens under it, reaching left. */
         .ee-tip-wrap { position:relative;display:inline-flex;align-items:center; }
         .ee-tip-wrap .ee-tip-text { left:auto;right:-.4rem;width:max-content;max-width:260px;white-space:normal;text-align:left; }
+        #eRemTipWrap .ee-tip-text { left:-.4rem;right:auto; }
+        @media (max-width:600px) { #eReminderFields { position:relative; } #eRemTipWrap { position:static; } #eRemTipWrap .ee-tip-text { left:.4rem;right:.4rem;width:auto;max-width:none; } }
         .inv-sec-head .wv-time-lbl { white-space:nowrap; }
         /* On a touch screen a header's ? is a 44px target around the same small circle. */
         @media (pointer: coarse) {
@@ -1003,7 +1005,8 @@ $pageHeading = $isCopy ? 'Duplicate Event' : ($event ? 'Edit Event' : 'Add Event
             <!-- ── Reminders bar: a dropdown holding one row per reminder (number + unit),
                     built by pk-reminders.js; hidden when reminders are off ── -->
             <div class="edit-poker-bar" id="eReminderFields">
-                <span style="font-weight:600;color:var(--fg-475569, #475569)">Send reminders:</span>
+                <span style="font-weight:600;color:var(--fg-475569, #475569);display:inline-flex;align-items:center;gap:.35rem">Send reminders:
+                    <span class="ee-tip-wrap" id="eRemTipWrap"><button type="button" class="ee-tip" id="eRemTipBtn" aria-label="About reminders" aria-describedby="eRemTip" aria-expanded="false">?</button><span class="ee-tip-text" id="eRemTip" role="tooltip">These go out by themselves at the times you set, to every guest who has not said No: Yes, Maybe and no answer. Nobody is reminded before their invitation has gone out. To chase guests for an answer, use Send reminder on the event page.</span></span></span>
                 <div class="rem-dd" id="eRemDD">
                     <button type="button" class="rem-dd-btn" data-act="toggleRemDD" data-a1="@event" aria-haspopup="true" aria-expanded="false" aria-controls="eRemPanel">
                         <span class="sr-only">Reminders: </span><span id="eRemSummary">&mdash;</span> <span style="font-size:.7rem" aria-hidden="true">&#9662;</span>
@@ -1999,6 +2002,10 @@ function toggleEeTip(btn, force) {
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 function toggleCohostTip(force) { toggleEeTip(document.getElementById('eCohostTipBtn'), force); }
+(function () {
+    var rt = document.getElementById('eRemTipBtn');
+    if (rt) rt.addEventListener('click', function (e) { e.stopPropagation(); toggleEeTip(rt); });
+})();
 // A hint made for a row built in script (a wave's header).
 var _tipSeq = 0;
 function eeTip(kind, label, text) {
