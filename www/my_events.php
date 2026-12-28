@@ -26,24 +26,29 @@ $now       = new DateTime('now', $local_tz);
 $past_days   = (int)($current['my_events_past_days'] ?? 30);
 $cutoff_past = (clone $now)->modify("-{$past_days} days")->format('Y-m-d');
 
-// All events the user is invited to, created, or can see via league membership.
+// All events the user is invited to, created, co-hosts (playing or not), or
+// can see via league membership.
 $stmt = $db->prepare("
     SELECT e.id, e.title, e.description, e.start_date, e.end_date,
            e.start_time, e.end_time, e.color, e.created_by, e.is_poker,
            e.league_id, e.visibility, e.cancelled_at,
            l.name AS league_name,
-           ei.rsvp, ei.approval_status,
-           CASE WHEN e.created_by = :uid THEN 1 ELSE 0 END AS is_creator
+           ei.rsvp, ei.approval_status, ei.id AS invite_id,
+           CASE WHEN e.created_by = :uid THEN 1 ELSE 0 END AS is_creator,
+           CASE WHEN ei.event_role = 'manager'
+                  OR EXISTS (SELECT 1 FROM event_cohosts ec WHERE ec.event_id = e.id AND ec.user_id = :uid5)
+                THEN 1 ELSE 0 END AS is_cohost
     FROM events e
     LEFT JOIN leagues l ON l.id = e.league_id
     LEFT JOIN event_invites ei ON ei.event_id = e.id AND ei.user_id = :uid4 AND COALESCE(ei.approval_status, 'approved') <> 'held'
     WHERE e.created_by = :uid2
        OR ei.id IS NOT NULL
+       OR EXISTS (SELECT 1 FROM event_cohosts ec2 WHERE ec2.event_id = e.id AND ec2.user_id = :uid6)
        OR (e.visibility = 'league' AND e.league_id IN (SELECT league_id FROM league_members WHERE user_id = :uid3))
     GROUP BY e.id
     ORDER BY e.start_date ASC, e.start_time ASC
 ");
-$stmt->execute([':uid' => $current['id'], ':uid4' => $current['id'], ':uid2' => $current['id'], ':uid3' => $current['id']]);
+$stmt->execute([':uid' => $current['id'], ':uid4' => $current['id'], ':uid2' => $current['id'], ':uid3' => $current['id'], ':uid5' => $current['id'], ':uid6' => $current['id']]);
 $all_events = $stmt->fetchAll();
 
 // Precompute manage rights so the Manage Game button shows for creators, admins,
@@ -174,7 +179,8 @@ function rsvp_badge(?string $rsvp, ?string $approval_status = 'approved'): strin
                        style="font-weight:600;color:var(--fg-1e293b, #1e293b);text-decoration:none;font-size:1rem;line-height:1.3">
                         <?= htmlspecialchars($ev['title']) ?>
                     </a>
-                    <?= rsvp_badge($ev['rsvp'], $ev['approval_status'] ?? 'approved') ?>
+                    <?php /* A co-host who is not playing has no answer to show. */ ?>
+                    <?php if (!empty($ev['invite_id']) || empty($ev['is_cohost'])): ?><?= rsvp_badge($ev['rsvp'], $ev['approval_status'] ?? 'approved') ?><?php endif; ?>
                     <?php if (!empty($ev['cancelled_at'])): ?><span class="pk-cancelled-tag">Cancelled</span><?php endif; ?>
                     <?php if (!empty($ev['league_name'])): ?>
                     <a class="ev-league-tag" href="/league.php?id=<?= (int)$ev['league_id'] ?>" title="<?= htmlspecialchars($ev['league_name']) ?>">
@@ -183,6 +189,8 @@ function rsvp_badge(?string $rsvp, ?string $approval_status = 'approved'): strin
                     <?php endif; ?>
                     <?php if ($ev['is_creator']): ?>
                     <span class="me-badge" style="background:var(--bg-ede9fe, #ede9fe);color:var(--fg-5b21b6, #5b21b6);border-radius:4px;padding:.1rem .5rem;font-size:.75rem;font-weight:600">Organizer</span>
+                    <?php elseif (!empty($ev['is_cohost'])): ?>
+                    <span class="me-badge me-cohost" style="background:var(--bg-ede9fe, #ede9fe);color:var(--fg-5b21b6, #5b21b6);border-radius:4px;padding:.1rem .5rem;font-size:.75rem;font-weight:600">Co-host</span>
                     <?php endif; ?>
                     <?php if (!empty($ev['is_poker']) && !empty($manageable[(int)$ev['id']]) && empty($ev['cancelled_at'])): ?>
                     <a href="/checkin.php?event_id=<?= $ev['id'] ?>" class="me-badge" style="background:#059669;color:#fff;border-radius:4px;padding:.1rem .5rem;font-size:.75rem;font-weight:600;text-decoration:none">Manage Game</a>
@@ -241,7 +249,8 @@ function rsvp_badge(?string $rsvp, ?string $approval_status = 'approved'): strin
                        style="font-weight:600;color:var(--fg-475569, #475569);text-decoration:none;font-size:1rem;line-height:1.3">
                         <?= htmlspecialchars($ev['title']) ?>
                     </a>
-                    <?= rsvp_badge($ev['rsvp'], $ev['approval_status'] ?? 'approved') ?>
+                    <?php /* A co-host who is not playing has no answer to show. */ ?>
+                    <?php if (!empty($ev['invite_id']) || empty($ev['is_cohost'])): ?><?= rsvp_badge($ev['rsvp'], $ev['approval_status'] ?? 'approved') ?><?php endif; ?>
                     <?php if (!empty($ev['cancelled_at'])): ?><span class="pk-cancelled-tag">Cancelled</span><?php endif; ?>
                     <?php if (!empty($ev['league_name'])): ?>
                     <a class="ev-league-tag" href="/league.php?id=<?= (int)$ev['league_id'] ?>" title="<?= htmlspecialchars($ev['league_name']) ?>">
@@ -250,6 +259,8 @@ function rsvp_badge(?string $rsvp, ?string $approval_status = 'approved'): strin
                     <?php endif; ?>
                     <?php if ($ev['is_creator']): ?>
                     <span style="background:var(--bg-f3f4f6, #f3f4f6);color:var(--fg-6b7280, #6b7280);border-radius:4px;padding:.1rem .5rem;font-size:.75rem;font-weight:600">Organizer</span>
+                    <?php elseif (!empty($ev['is_cohost'])): ?>
+                    <span style="background:var(--bg-f3f4f6, #f3f4f6);color:var(--fg-6b7280, #6b7280);border-radius:4px;padding:.1rem .5rem;font-size:.75rem;font-weight:600">Co-host</span>
                     <?php endif; ?>
                     <?php if (!empty($ev['is_poker']) && !empty($manageable[(int)$ev['id']]) && empty($ev['cancelled_at'])): ?>
                     <a href="/checkin.php?event_id=<?= $ev['id'] ?>" style="background:#059669;color:#fff;border-radius:4px;padding:.1rem .5rem;font-size:.75rem;font-weight:600;text-decoration:none">Manage Game</a>

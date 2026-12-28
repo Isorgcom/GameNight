@@ -255,6 +255,34 @@ if ($token === '' && $page_eid > 0) {
         } catch (Throwable $e) {}
     }
 
+    // Who runs it, for the line under the date: the host, then the co-hosts,
+    // those on the guest list and those who are not playing alike (TheYeti,
+    // PCF post 3004862). Names as the league shows them.
+    $evHostName = ''; $evCoNames = []; $evIAmCohost = false;
+    try {
+        $hq = $db->prepare('SELECT username FROM users WHERE id = ?');
+        $hq->execute([(int)$ev['created_by']]);
+        $evHostName = (string)(db_val($hq) ?: '');
+        $hostNames = event_league_names($db, $page_eid);
+        $coSeen = [];
+        $cq = $db->prepare("SELECT username, user_id FROM event_invites
+                             WHERE event_id = ? AND occurrence_date IS NULL AND event_role = 'manager'
+                               AND COALESCE(approval_status, 'approved') IN ('approved', 'waitlisted')
+                             ORDER BY sort_order, id");
+        $cq->execute([$page_eid]);
+        $coRows = $cq->fetchAll();
+        foreach (event_cohosts_list($db, $page_eid) as $c) $coRows[] = ['username' => $c['username'], 'user_id' => $c['user_id']];
+        foreach ($coRows as $c) {
+            $uid = (int)($c['user_id'] ?? 0);
+            $key = $uid > 0 ? 'u' . $uid : 'n' . strtolower(trim((string)$c['username']));
+            if (isset($coSeen[$key]) || ($uid > 0 && $uid === (int)$ev['created_by'])) continue;
+            $coSeen[$key] = true;
+            if ($uid > 0 && $uid === (int)$current['id']) $evIAmCohost = true;
+            $evCoNames[] = event_guest_name_text((string)$c['username'], $hostNames);
+        }
+        if ($evHostName !== '') $evHostName = event_guest_name_text($evHostName, $hostNames);
+    } catch (Throwable $e) { error_log('event.php hosts line: ' . $e->getMessage()); }
+
     // Host messages ("final details"): history for everyone, compose/delete for managers.
     $evMsgs = [];
     try {
@@ -277,6 +305,9 @@ if ($token === '' && $page_eid > 0) {
         .evp-wrap { max-width: 640px; margin: 1.25rem auto 2rem; padding: 0 1rem; }
         .evp-card { background:var(--bg-ffffff, #ffffff); border:1.5px solid var(--bd-e2e8f0, #e2e8f0); border-radius:12px; padding:1.5rem; }
         .evp-meta { color:var(--fg-475569, #475569); font-size:.95rem; margin-bottom:.15rem; }
+        .evp-hosts { color:var(--fg-475569, #475569); font-size:.88rem; margin-top:.25rem; }
+        .evp-hosts strong { color:var(--fg-334155, #334155); font-weight:600; }
+        .evp-you-cohost { display:inline-block; margin-left:.4rem; background:var(--bg-ede9fe, #ede9fe); color:var(--fg-5b21b6, #5b21b6); border-radius:4px; padding:.05rem .45rem; font-size:.72rem; font-weight:600; white-space:nowrap; }
         .evp-comment { border-top:1px solid var(--bd-f1f5f9, #f1f5f9); padding:.55rem 0; }
         .evp-comment .who { font-weight:600; font-size:.85rem; color:var(--fg-334155, #334155); }
         .evp-comment .when { color:var(--fg-64748b, #64748b); font-size:.75rem; margin-left:.4rem; }
@@ -332,6 +363,12 @@ if ($token === '' && $page_eid > 0) {
                 &middot; <?= count($going) ?><?= !empty($ev['max_guests']) ? '/' . (int)$ev['max_guests'] : '' ?> going
             <?php endif; ?>
         </div>
+        <?php if ($evHostName !== ''): ?>
+        <div class="evp-hosts" id="evpHosts">Hosted by <strong><?= htmlspecialchars($evHostName) ?></strong><?php if ($evCoNames): ?>
+            &middot; <?= count($evCoNames) === 1 ? 'Co-host' : 'Co-hosts' ?>: <span id="evpCohosts"><?= htmlspecialchars(implode(', ', $evCoNames)) ?></span><?php endif; ?>
+            <?php if ($evIAmCohost): ?><span class="evp-you-cohost">You are a co-host</span><?php endif; ?>
+        </div>
+        <?php endif; ?>
         <?php if (!empty($ev['venue_name']) || !empty($ev['location'])): ?>
         <div style="font-size:.9rem;color:var(--fg-475569, #475569);margin-top:.3rem">
             &#128205;

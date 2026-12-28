@@ -11,6 +11,11 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.64.1] - 2026-12-28
+
+### Changed
+- **A co-host has the game in My Events, and the event page says who hosts it.** A co-host who is not playing has no row on the guest list, and My Events (`www/my_events.php`) only looked there, so it told them "No upcoming events" about a game they help run. It now reads `event_cohosts` as well, and tags the game **Co-host** for both kinds of co-host, playing or not. A co-host who is not playing gets no answer badge, since they have no answer to give. The event page (`www/event.php`) has a new line under the date, "Hosted by" with the host's name and then the co-hosts, playing and non-playing alike, with names as the league shows them; a co-host looking at it is also told "You are a co-host". Everyone who can open the event sees the line, so guests now see who the co-hosts are, including one with no boxes ticked ("On the Rail").
+
 ## [v1.64.0] - 2026-12-28
 
 ### Added
