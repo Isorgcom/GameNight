@@ -80,6 +80,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !csrf_verify()) {
           . ' The owner will be able to see your account\'s email address and phone number.</p>'
           . '<form method="post" action="' . htmlspecialchars($selfUrl) . '" style="margin-top:1rem">'
           . '<input type="hidden" name="csrf_token" value="' . htmlspecialchars(csrf_token()) . '">'
+          . ($auto ? '' : '<label for="jlMsg" class="jl-label">A note for the league owner (optional): who you are and where you are from.</label>'
+                        . '<textarea id="jlMsg" name="message" class="jl-text" maxlength="500" rows="3"></textarea>')
           . '<button type="submit" class="jl-btn">'
           . ($auto ? 'Join league' : 'Request to join')
           . '</button></form>';
@@ -105,13 +107,15 @@ if ($league['approval_mode'] === 'auto') {
 }
 
 // Manual: create a pending join request if one doesn't already exist.
+// The person's own note for the owner (v1.64.0), 500 characters like the button's.
+$note = mb_substr(trim((string)($_POST['message'] ?? '')), 0, 500);
 $chk = $db->prepare("SELECT 1 FROM league_join_requests WHERE league_id = ? AND user_id = ? AND status = 'pending'");
 $chk->execute([$league_id, $uid]);
 if (!db_val($chk)) {
     try {
         $db->prepare(
             "INSERT INTO league_join_requests (league_id, user_id, message, status, referred_by) VALUES (?, ?, ?, 'pending', ?)"
-        )->execute([$league_id, $uid, 'Requested via invite link.', $referrer_id ?: null]);
+        )->execute([$league_id, $uid, $note !== '' ? $note : 'Requested via invite link.', $referrer_id ?: null]);
     } catch (Throwable $e) { /* duplicate → fine */ }
     db_log_activity($uid, "requested to join league id=$league_id via invite link" . ($referrer_id ? " from user #$referrer_id" : ''));
     $viaTxt  = $referrer !== '' ? ' with ' . $referrer . '\'s invite link' : ' via invite link';
@@ -131,8 +135,9 @@ if (!db_val($chk)) {
                 $row['phone']    ?? '',
                 $row['preferred_contact'] ?? 'email',
                 'New join request for ' . $league['name'],
-                $current['username'] . ' requested to join "' . $league['name'] . '"' . $viaTxt . '. Review: ' . $reviewUrl,
+                $current['username'] . ' requested to join "' . $league['name'] . '"' . $viaTxt . '.' . ($note !== '' ? ' They said: "' . mb_substr($note, 0, 160) . '"' : '') . ' Review: ' . $reviewUrl,
                 '<p><strong>' . htmlspecialchars($current['username']) . '</strong> requested to join <strong>' . htmlspecialchars($league['name']) . '</strong>' . htmlspecialchars($viaTxt) . '.</p>'
+                . ($note !== '' ? '<p><em>They said:</em> ' . htmlspecialchars($note, ENT_QUOTES | ENT_SUBSTITUTE) . '</p>' : '')
                 . '<p><a href="' . htmlspecialchars($reviewUrl) . '">Review request</a></p>'
             );
         }
@@ -163,6 +168,8 @@ function render_page(string $site, string $title, string $body_html, string $act
         .jl-btn { background: #2563eb; color: #fff; padding: .55rem 1.2rem; border-radius: 6px; text-decoration: none; font-weight: 600; display: inline-block;
                   border: none; font: inherit; font-weight: 600; font-size: 1rem; cursor: pointer; min-height: 44px; }
         .jl-btn:hover { background: #1d4ed8; }
+        .jl-label { display: block; text-align: left; font-size: .85rem; color: var(--fg-475569, #475569); margin-bottom: .3rem; }
+        .jl-text { display: block; width: 100%; box-sizing: border-box; margin-bottom: 1rem; padding: .5rem .6rem; border: 1.5px solid var(--bd-cbd5e1, #cbd5e1); border-radius: 8px; font: inherit; font-size: .95rem; background: var(--bg-ffffff, #ffffff); color: var(--fg-1e293b, #1e293b); }
         /* "Not now" beside the join button: a plain link, so the join is the one obvious press. */
         .jl-quiet { color: var(--fg-64748b, #64748b); font-size: .9rem; text-decoration: underline; }
     </style>

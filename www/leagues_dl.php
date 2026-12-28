@@ -387,9 +387,9 @@ case 'request_join': {
     foreach ($approvers->fetchAll() as $a) {
         notify_user($db, (int)$a['user_id'],
             'New join request for ' . $league['name'],
-            $current['username'] . ' requested to join "' . $league['name'] . '". Review: ' . $reviewUrl,
+            $current['username'] . ' requested to join "' . $league['name'] . '".' . ($msg !== '' ? ' They said: "' . mb_substr($msg, 0, 160) . '"' : '') . ' Review: ' . $reviewUrl,
             '<p><strong>' . htmlspecialchars($current['username']) . '</strong> has requested to join <strong>' . htmlspecialchars($league['name']) . '</strong>.</p>'
-            . ($msg !== '' ? '<p><em>Message:</em> ' . htmlspecialchars($msg) . '</p>' : '')
+            . ($msg !== '' ? '<p><em>They said:</em> ' . htmlspecialchars($msg, ENT_QUOTES | ENT_SUBSTITUTE) . '</p>' : '')
             . '<p><a href="' . htmlspecialchars($reviewUrl) . '">Review request</a></p>'
         );
     }

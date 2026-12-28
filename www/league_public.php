@@ -349,6 +349,10 @@ $autoJoin = $user && $myRole === null && !$pending && ($_GET['join'] ?? '') === 
         .lp-btn.secondary { background: var(--bg-ffffff, #ffffff); color: var(--fg-2563eb, #2563eb); border: 1px solid var(--bd-93c5fd, #93c5fd); }
         .lp-pill { background: var(--bg-fef9c3, #fef9c3); border: 1px solid var(--bd-fde047, #fde047); color: var(--fg-854d0e, #854d0e); font-weight: 600; font-size: .85rem; padding: .45rem 1rem; border-radius: 999px; }
         .lp-note { color: var(--fg-64748b, #64748b); font-size: .82rem; }
+        .lp-join-msg { flex: 1 1 100%; text-align: left; }
+        .lp-join-msg[hidden] { display: none; }
+        .lp-join-msg label { display: block; font-size: .82rem; color: var(--fg-475569, #475569); margin-bottom: .3rem; }
+        .lp-join-msg textarea { width: 100%; box-sizing: border-box; padding: .5rem .6rem; border: 1.5px solid var(--bd-cbd5e1, #cbd5e1); border-radius: 8px; font: inherit; font-size: .9rem; background: var(--bg-ffffff, #ffffff); color: var(--fg-1e293b, #1e293b); }
         .lp-section { margin: 0 0 2rem; }
         .lp-section h2 { font-size: 1.15rem; font-weight: 700; color: var(--fg-0f172a, #0f172a); margin-bottom: .8rem; display: flex; align-items: center; gap: .5rem; }
         .lp-ev { display: flex; gap: 1rem; align-items: baseline; padding: .7rem .9rem; border: 1px solid var(--bd-e2e8f0, #e2e8f0); border-radius: 10px; background: var(--bg-ffffff, #ffffff); margin-bottom: .55rem; flex-wrap: wrap; }
@@ -423,6 +427,12 @@ $renderJoin = function () use ($myRole, $pending, $user, $league, $league_id, $j
         <?php elseif ($user): ?>
             <button class="lp-btn" id="lp-join-btn" type="button"><?= $league['approval_mode'] === 'auto' ? 'Join this league' : 'Request to join' ?></button>
             <span class="lp-note" id="lp-join-note"></span>
+            <?php if ($league['approval_mode'] !== 'auto'): ?>
+            <div class="lp-join-msg" id="lp-join-msg" hidden>
+                <label for="lp-join-text">A note for the league owner (optional): who you are and where you are from.</label>
+                <textarea id="lp-join-text" maxlength="500" rows="3" placeholder="Hi, I'm Sam from Austin. I play with Chris on Fridays."></textarea>
+            </div>
+            <?php endif; ?>
         <?php else: ?>
             <a class="lp-btn" href="/login.php?redirect=<?= urlencode($joinRet) ?>">Log in to join</a>
             <?php if ($allowReg): ?>
@@ -604,18 +614,28 @@ function lpCopyCal() {
     var btn  = document.getElementById('lp-join-btn');
     var note = document.getElementById('lp-join-note');
     if (!btn) return;
+    var box = document.getElementById('lp-join-msg'), text = document.getElementById('lp-join-text');
     function doJoin() {
+        // A league that approves its members: the first press opens the note,
+        // the second sends the request with it.
+        if (box && box.hidden) {
+            box.hidden = false; btn.textContent = 'Send request';
+            box.parentNode.insertBefore(box, btn);
+            text.focus();
+            return;
+        }
         btn.disabled = true;
         var fd = new FormData();
         fd.append('csrf_token', <?= js_json($csrf) ?>);
         fd.append('action', 'request_join');
+        if (text) fd.append('message', text.value);
         fd.append('league_id', '<?= $league_id ?>');
         fetch('/leagues_dl.php', { method: 'POST', body: fd })
             .then(function (r) { return r.json(); })
             .then(function (j) {
                 if (j && j.joined) { window.location.href = <?= js_json($focus ? '/event.php?id=' . (int)$focus['id'] : '/league.php?id=' . $league_id) ?>; return; }
                 if (j && (j.requested || j.ok)) {
-                    btn.style.display = 'none';
+                    btn.style.display = 'none'; if (box) box.hidden = true;
                     note.textContent = <?= js_json($focus ? 'Request sent. Once the league owner lets you in, you can open the game.' : 'Request sent. The league owner will review it.') ?>;
                     return;
                 }
