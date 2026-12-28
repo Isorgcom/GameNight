@@ -167,8 +167,8 @@ $csrf = csrf_token();
 <div class="lg-modal-bg" id="rqModal">
     <div class="lg-modal">
         <h3>Request to join <span id="rqName"></span></h3>
-        <p style="font-size:.85rem;color:var(--fg-64748b, #64748b);margin:.25rem 0 .5rem">Optional message to the league owner:</p>
-        <textarea id="rqMsg" placeholder="Hi, I'd like to join!"></textarea>
+        <p style="font-size:.85rem;color:var(--fg-64748b, #64748b);margin:.25rem 0 .5rem">A note for the league owner (optional): who you are and where you are from.</p>
+        <textarea id="rqMsg" maxlength="500" placeholder="Hi, I'm Sam from Austin. I play with Chris on Fridays."></textarea>
         <div class="lg-row">
             <button class="lg-btn lg-btn-ghost" data-act="closeRequestModal">Cancel</button>
             <button class="lg-btn" data-act="submitRequest">Send Request</button>

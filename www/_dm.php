@@ -61,7 +61,18 @@ function dm_can_initiate(PDO $db, array $sender, array $recipient): bool {
     // Linked contact in the sender's address book
     $q = $db->prepare('SELECT 1 FROM user_contacts WHERE owner_user_id = ? AND linked_user_id = ? LIMIT 1');
     $q->execute([$sid, $rid]);
-    return (bool)$q->fetchColumn();
+    if (db_val($q)) return true;
+
+    // Someone waiting on a request to join a league: its owner and managers
+    // may ask who they are before deciding (v1.64.0). One way only, and only
+    // while the request is pending; the person can answer inside the
+    // conversation once it has a message.
+    $q = $db->prepare("SELECT 1 FROM league_join_requests r
+                       JOIN league_members m ON m.league_id = r.league_id AND m.user_id = ?
+                                            AND m.role IN ('owner','manager')
+                       WHERE r.user_id = ? AND r.status = 'pending' LIMIT 1");
+    $q->execute([$sid, $rid]);
+    return (bool)db_val($q);
 }
 
 /** Existing 1:1 conversation row for a pair, or null. */
@@ -200,6 +211,10 @@ function dm_eligible_recipients(PDO $db, array $user): array {
                           WHERE i.user_id = :me AND COALESCE(i.approval_status, 'approved') <> 'held')
                 OR id IN (SELECT linked_user_id FROM user_contacts
                           WHERE owner_user_id = :me AND linked_user_id IS NOT NULL)
+                OR id IN (SELECT r.user_id FROM league_join_requests r
+                          JOIN league_members m ON m.league_id = r.league_id AND m.user_id = :me
+                                               AND m.role IN ('owner','manager')
+                          WHERE r.status = 'pending')
             ) ORDER BY LOWER(username)");
         $q->execute([':me' => $uid]);
         $rows = $q->fetchAll();

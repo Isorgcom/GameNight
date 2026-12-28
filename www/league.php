@@ -328,7 +328,9 @@ usort($leaguePast, function($a, $b) use ($ev_local_tz) {
 $requests = [];
 if ($canManageMembers) {
     $rqStmt = $db->prepare(
-        "SELECT r.*, u.username, COALESCE(NULLIF(rm.known_as, ''), ru.username) AS referrer
+        "SELECT r.*, u.username, u.created_at AS user_since,
+                (SELECT COUNT(*) FROM league_members om WHERE om.user_id = r.user_id) AS other_leagues,
+                COALESCE(NULLIF(rm.known_as, ''), ru.username) AS referrer
          FROM league_join_requests r
          JOIN users u ON u.id = r.user_id
          LEFT JOIN users ru ON ru.id = r.referred_by
@@ -1143,8 +1145,11 @@ function ordinal($n) {
                     <?php if (!empty($r['referrer'])): ?><div class="lg-req-ref">Invited by <?= htmlspecialchars($r['referrer']) ?></div><?php endif; ?>
                     <?php if ($r['message']): ?><div style="font-size:.85rem;color:var(--fg-475569, #475569);margin-top:.2rem"><em>"<?= htmlspecialchars($r['message']) ?>"</em></div><?php endif; ?>
                     <div style="font-size:.75rem;color:var(--fg-64748b, #64748b);margin-top:.2rem">Requested <?= htmlspecialchars($r['requested_at']) ?></div>
+                    <?php $rqSince = !empty($r['user_since']) ? strtotime($r['user_since'] . ' UTC') : false; $rqLg = (int)$r['other_leagues']; ?>
+                    <div class="lg-req-about" style="font-size:.75rem;color:var(--fg-64748b, #64748b);margin-top:.1rem"><?= $rqSince ? 'On ' . htmlspecialchars($site_name ?? get_setting('site_name', 'Game Night')) . ' since ' . date('M Y', $rqSince) . ' &middot; ' : '' ?><?= $rqLg === 0 ? 'in no other league' : 'in ' . $rqLg . ' other league' . ($rqLg === 1 ? '' : 's') ?></div>
                 </div>
                 <div class="lg-actions">
+                    <a class="lg-btn lg-btn-ghost lg-req-msg" href="/message_thread.php?user=<?= (int)$r['user_id'] ?>">Message</a>
                     <button class="lg-btn"            data-act="decide" data-a1="<?= (int)$r['id'] ?>" data-a2="approve_request">Approve</button>
                     <button class="lg-btn lg-btn-ghost" data-act="decide" data-a1="<?= (int)$r['id'] ?>" data-a2="deny_request">Deny</button>
                 </div>

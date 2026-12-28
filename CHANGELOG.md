@@ -11,6 +11,10 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+### Added
+
+- **A request to join a league can say who the person is, and the owner can write back before deciding.** A host on the forum made his league private, got a request from a stranger, and had only a username to go on. Every way of asking to join a league that approves its members now offers an optional note, "who you are and where you are from": the Request to join button on the league's public page opens it on the first press and sends on the second, and the invite link's page has it above its button (Browse Leagues already asked, with a vaguer prompt). The note shows on the Requests tab and in the notice the owner and managers get. Each request on that tab also says how long the person has had an account and how many leagues they are in, and has a **Message** button. Messages lets a league's owner and managers start a conversation with someone whose request is pending; before this only people who shared a league, an event or a contact could, which a stranger never does. The person can answer once there is a message. After a Yes they share the league; after a No no new conversation can be started, and one already begun stays open like any other. `www/league_public.php` (`#lp-join-msg`), `www/join_league.php` (`#jlMsg`), `www/leagues.php`, `www/league.php` (`.lg-req-about`, `.lg-req-msg`), `dm_can_initiate()` and `dm_eligible_recipients()` in `www/_dm.php`, `www/leagues_dl.php`.
+
 ## [v1.63.2] - 2026-12-28
 
 ### Changed
