@@ -765,6 +765,10 @@ footer { text-align: center; padding: 2.5rem 1rem; color: var(--muted); font-siz
     gap: .1rem;
     align-items: center;
 }
+/* A post's reply: reactions on the left, edit and delete on the right, one line. */
+.comment-foot { display: flex; align-items: center; gap: .5rem; }
+.comment-foot > .pr-bar { flex: 1 1 auto; min-width: 0; }
+.comment-foot > .comment-actions { flex: 0 0 auto; flex-direction: row; margin-left: auto; }
 .comment-delete {
     background: none; border: none;
     font-size: .8rem; color: #cbd5e1;

@@ -132,6 +132,8 @@ $__p_reply = $user ? post_reply_state($db, (int)$post['id'], $__p_uid) : ['invol
                     </div>
                     <div class="comment-body" id="cbody-<?= (int)$c['id'] ?>"><?= htmlspecialchars($c['body']) ?></div>
                     <?= pictures_html(attachment_list($c['attachment'] ?? null), COMMENT_UPLOAD_URL) ?>
+                    <?php /* Reactions and the edit / delete buttons share one line: stacked under the bar, the two buttons added 80px to every reply. */ ?>
+                    <div class="comment-foot">
                     <?= post_react_bar_html('comment', (int)$c['id'], $__c_react[(int)$c['id']] ?? [], (bool)$user) ?>
                     <?php if ($user && ($user['id'] == $c['user_id'] || $isAdmin)): ?>
                     <div class="comment-actions">
@@ -148,6 +150,7 @@ $__p_reply = $user ? post_reply_state($db, (int)$post['id'], $__p_uid) : ['invol
                         </form>
                     </div>
                     <?php endif; ?>
+                    </div>
                 </div>
             </div>
             <?php endforeach; ?>

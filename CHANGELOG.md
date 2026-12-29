@@ -11,6 +11,11 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.64.2] - 2026-12-29
+
+### Fixed
+- **A reply under a post no longer has two stray buttons hanging below it.** The edit and delete buttons of a reply sat stacked in the middle of the card under the reactions bar, which added about 80px of empty space to every reply for its author and for an admin. They now share one line with the reactions, at the right edge (`.comment-foot` in `www/_post_card.php` and `www/style.css`).
+
 ## [v1.64.1] - 2026-12-28
 
 ### Changed
