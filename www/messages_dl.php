@@ -272,6 +272,7 @@ switch ($action) {
         if ($rows) dm_mark_read($db, (int)$conv['id'], $uid);
         $viewer_tz = new DateTimeZone(display_timezone($uid));
         $out = [];
+        $chatNames = dm_conv_names($db, $conv);
         foreach ($rows as $r) {
             $when = new DateTime($r['created_at'], new DateTimeZone('UTC'));
             $when->setTimezone($viewer_tz);
@@ -279,6 +280,7 @@ switch ($action) {
                 'id'          => (int)$r['id'],
                 'mine'        => (int)$r['sender_id'] === $uid,
                 'sender'      => (string)$r['username'],
+                'sender_name' => dm_shown_name((string)$r['username'], $chatNames),
                 'avatar_path' => $r['avatar_path'] ?? null,
                 'body'        => (string)$r['body'],
                 'attachments' => pictures_urls(attachment_list($r['attachment'] ?? null), DM_UPLOAD_URL),

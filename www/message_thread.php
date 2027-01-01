@@ -69,6 +69,8 @@ $isGroup = $conv && !empty($conv['is_group']);
 $isEventChat = $conv && !empty($conv['event_id']) && dm_event_chat_event_exists($db, (int)$conv['event_id']);
 $title   = $conv ? dm_conversation_title($db, $conv, $uid) : $other['username'];
 $members = $conv ? dm_participants($db, (int)$conv['id']) : [];
+// A league game's chat shows people by the league's names for them.
+$chatNames = dm_conv_names($db, $conv ?: null);
 // An event chat's members are the people going. When the host has hidden the
 // guest list, only whoever runs the event sees that list here (v1.35.0).
 $hideMembers = false;
@@ -245,7 +247,7 @@ $lastId = $messages ? (int)end($messages)['id'] : 0;
         <?php foreach ($members as $mi => $p):
             $removable = $canRemove && !empty($p['manual_add']) && (int)$p['user_id'] !== $uid;
             if ($removable) $byHand++;
-            $mName = htmlspecialchars((string)$p['username'], ENT_QUOTES | ENT_SUBSTITUTE);
+            $mName = htmlspecialchars(dm_shown_name((string)$p['username'], $chatNames), ENT_QUOTES | ENT_SUBSTITUTE);
         ?><?= $mi ? ', ' : '' ?><?= $mName ?><?php if ($removable): ?> <button type="button" class="dt-rm" data-act="removeMember" data-a1="<?= (int)$p['user_id'] ?>" data-a2="<?= $mName ?>" aria-label="Remove <?= $mName ?> from this chat">Remove</button><?php endif; ?><?php endforeach; ?>
         <?= $isEventChat ? ' &middot; membership follows the event roster (host + everyone going)' : '' ?><?= $byHand ? '. Someone you added by hand stays until you remove them.' : '' ?></p>
     <?php endif; ?>
@@ -274,7 +276,7 @@ $lastId = $messages ? (int)end($messages)['id'] : 0;
             try { $when = (new DateTime((string)$m['created_at'], $utc_tz))->setTimezone($viewer_tz)->format('M j g:ia'); }
             catch (Throwable $e) { $when = ''; }
         ?>
-        <div class="dt-item <?= $mine ? 'mine' : 'theirs' ?>" data-mid="<?= (int)$m['id'] ?>"><div class="dt-line"><div class="dt-bubble <?= $mine ? 'mine' : 'theirs' ?>"><?php if ($isGroup && !$mine): ?><div class="dt-sender"><?= avatar_html($m['username'], $m['avatar_path'] ?? null, 16) ?> <?= htmlspecialchars($m['username']) ?></div><?php endif; ?><?= dm_linkify($m['body']) ?><?= pictures_html(attachment_list($m['attachment'] ?? null), DM_UPLOAD_URL) ?><div class="dt-when"><?= htmlspecialchars($when) ?></div></div><button type="button" class="dt-react-btn" data-act="openReact" data-a1="<?= (int)$m['id'] ?>" data-a2="@self" aria-label="React to this message" aria-haspopup="true" aria-expanded="false">&#128578;</button><div class="dt-reacts"></div></div></div>
+        <div class="dt-item <?= $mine ? 'mine' : 'theirs' ?>" data-mid="<?= (int)$m['id'] ?>"><div class="dt-line"><div class="dt-bubble <?= $mine ? 'mine' : 'theirs' ?>"><?php if ($isGroup && !$mine): ?><div class="dt-sender"><?= avatar_html($m['username'], $m['avatar_path'] ?? null, 16) ?> <?= htmlspecialchars(dm_shown_name((string)$m['username'], $chatNames), ENT_QUOTES | ENT_SUBSTITUTE) ?></div><?php endif; ?><?= dm_linkify($m['body']) ?><?= pictures_html(attachment_list($m['attachment'] ?? null), DM_UPLOAD_URL) ?><div class="dt-when"><?= htmlspecialchars($when) ?></div></div><button type="button" class="dt-react-btn" data-act="openReact" data-a1="<?= (int)$m['id'] ?>" data-a2="@self" aria-label="React to this message" aria-haspopup="true" aria-expanded="false">&#128578;</button><div class="dt-reacts"></div></div></div>
         <?php endforeach; endif; ?>
     </div>
 
@@ -327,7 +329,7 @@ function appendBubble(m) {
     d.className = 'dt-bubble ' + (m.mine ? 'mine' : 'theirs');
     var html = '';
     if (IS_GROUP && !m.mine && m.sender) {
-        var senderEsc = String(m.sender).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        var senderEsc = String(m.sender_name || m.sender).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
         var av = (typeof window.gnAvatarHtml === 'function') ? window.gnAvatarHtml(m.sender, m.avatar_path, 16) + ' ' : '';
         html += '<div class="dt-sender">' + av + senderEsc + '</div>';
     }

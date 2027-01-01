@@ -111,6 +111,25 @@ function dm_participants(PDO $db, int $conv_id): array {
     return $q->fetchAll();
 }
 
+/**
+ * The names an event chat shows its members by: the league's own for a league
+ * game (event_league_names(): known-as first or only, by the league's
+ * setting), nothing otherwise. A chat that is not an event's, and a direct
+ * message, have no league to ask and keep screen names. Display only.
+ */
+function dm_conv_names(PDO $db, ?array $conv): array {
+    static $memo = [];
+    $eid = (int)($conv['event_id'] ?? 0);
+    if ($eid <= 0) return ['mode' => 0, 'known' => []];
+    if (!isset($memo[$eid])) $memo[$eid] = event_league_names($db, $eid);
+    return $memo[$eid];
+}
+
+/** A member's name in a chat by dm_conv_names(), as plain text. */
+function dm_shown_name(string $username, array $names): string {
+    return event_guest_name_text($username, $names);
+}
+
 /** Display title: explicit title, or the other members' names from my seat. */
 function dm_conversation_title(PDO $db, array $conv, int $uid): string {
     if (!empty($conv['title'])) return (string)$conv['title'];
@@ -400,6 +419,7 @@ function dm_reactions_for(PDO $db, int $conv_id, int $after, int $viewer, int $o
     $q = $db->prepare($sql);
     $q->execute($only_mid ? [$conv_id, $after, $only_mid] : [$conv_id, $after]);
     $rows = $q->fetchAll();
+    $names = $rows ? dm_conv_names($db, dm_conversation($db, $conv_id)) : [];
     $out = [];
     foreach ($rows as $r) {
         $mid = (int)$r['message_id'];
@@ -408,7 +428,7 @@ function dm_reactions_for(PDO $db, int $conv_id, int $after, int $viewer, int $o
         if (!isset($out[$mid][$e])) $out[$mid][$e] = ['e' => $e, 'n' => 0, 'who' => [], 'mine' => false];
         $out[$mid][$e]['n']++;
         if ($me) { $out[$mid][$e]['mine'] = true; array_unshift($out[$mid][$e]['who'], 'You'); }
-        else     { $out[$mid][$e]['who'][] = (string)$r['username']; }
+        else     { $out[$mid][$e]['who'][] = dm_shown_name((string)$r['username'], $names); }
     }
     foreach ($out as $mid => $byEmoji) $out[$mid] = array_values($byEmoji);
     return $out;
@@ -527,7 +547,7 @@ function dm_notify(PDO $db, array $conv, array $sender, string $body): int {
                 require_once __DIR__ . '/webpush.php';
                 webpush_notify_user($db, $rid,
                     ($isGroup ? 'New message in ' . dm_conversation_title($db, $conv, $rid) : 'New message from ' . $sender['username']) . ' on ' . $site_name,
-                    ($isGroup ? $sender['username'] . ': ' : '') . (trim($body) !== '' ? mb_substr(trim($body), 0, 120) : '📷 Picture'), $link);
+                    ($isGroup ? dm_shown_name((string)$sender['username'], dm_conv_names($db, $conv)) . ': ' : '') . (trim($body) !== '' ? mb_substr(trim($body), 0, 120) : '📷 Picture'), $link);
             } catch (Throwable $e) { /* best-effort */ }
             continue;
         }
@@ -535,7 +555,7 @@ function dm_notify(PDO $db, array $conv, array $sender, string $body): int {
             ? 'New message in ' . dm_conversation_title($db, $conv, $rid) . ' on ' . $site_name
             : 'New message from ' . $sender['username'] . ' on ' . $site_name;
         // A picture with no words still needs a line in the inbox and the push.
-        $snippet = ($isGroup ? $sender['username'] . ': ' : '') . (trim($body) !== '' ? mb_substr(trim($body), 0, 120) : '📷 Picture');
+        $snippet = ($isGroup ? dm_shown_name((string)$sender['username'], dm_conv_names($db, $conv)) . ': ' : '') . (trim($body) !== '' ? mb_substr(trim($body), 0, 120) : '📷 Picture');
         try {
             $db->prepare("INSERT INTO user_notifications (user_id, event_id, notify_type, subject, body, link)
                           VALUES (?, NULL, 'dm', ?, ?, ?)")
@@ -647,7 +667,7 @@ function _dm_send_outbound(PDO $db, array $conv, array $sender, int $recipient_i
     $subject   = 'New message' . ($isGroup ? $where : ' from ' . $sender['username']) . ' on ' . $site_name;
     $lead      = $unread_count > 1
                ? "You have $unread_count unread messages" . ($isGroup ? $where : " from {$sender['username']}") . " on $site_name"
-               : ($isGroup ? "{$sender['username']} posted$where" : "{$sender['username']} sent you a message") . " on $site_name";
+               : ($isGroup ? dm_shown_name((string)$sender['username'], dm_conv_names($db, $conv)) . " posted$where" : "{$sender['username']} sent you a message") . " on $site_name";
     $smsBody   = $lead . ': ' . shorten_url($threadUrl);
     $htmlBody  = '<p>' . htmlspecialchars($lead) . '.</p>'
                . '<p><a href="' . htmlspecialchars($threadUrl) . '" style="display:inline-block;padding:.5rem 1.2rem;border-radius:6px;text-decoration:none;font-weight:600;color:#fff;background:#2563eb">Read &amp; reply</a></p>';

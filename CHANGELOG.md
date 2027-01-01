@@ -11,6 +11,11 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.65.0] - 2027-01-01
+
+### Changed
+- **A league game's event chat shows people by the league's names for them.** The chat was the last place in a league game that still showed screen names: a host whose league goes by known-as names saw "jdog77" signing a message from the player everyone calls Jim. In the chat of a league's game, the name above each message, the list of members, who reacted, and the "Jim: see you at 7" line of the alert now follow the league's own setting (screen name first, known-as first, or known-as only), the same as the event page. A chat that is not a league game's, a group and a direct message have no league to ask and keep screen names, as does the "New message from" line of a direct message. `dm_conv_names()` and `dm_shown_name()` in `www/_dm.php`, `www/message_thread.php`, `www/messages_dl.php` (`sender_name`).
+
 ## [v1.64.3] - 2027-01-01
 
 ### Fixed
