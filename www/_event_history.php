@@ -149,6 +149,7 @@ function eh_payload_meta(array $qrow): array {
     if (isset($p['offset_minutes'])) $meta['offset'] = (int)$p['offset_minutes'];
     if (isset($p['message_id']))     $meta['message_id'] = (int)$p['message_id'];
     if (isset($p['rsvp']))           $meta['rsvp'] = strtolower((string)$p['rsvp']);
+    if (isset($p['was']))            $meta['was'] = strtolower((string)$p['was']);
     if (isset($p['responder_display'])) $meta['responder'] = (string)$p['responder_display'];
     elseif (isset($p['responder_username'])) $meta['responder'] = (string)$p['responder_username'];
     if (isset($p['wave']))           { $meta['wave'] = (int)$p['wave']; $meta['wave_kind'] = (string)($p['kind'] ?? ''); }
@@ -200,6 +201,7 @@ function eh_body_meta(string $type, string $body, array $ctx): array {
             $meta['responder'] = $m[1]; $meta['rsvp'] = strtolower($m[2]);
             if (strpos($body, '(waiting list)') !== false || strpos($body, 'so they are number') !== false || strpos($body, 'so they are on the waiting list') !== false) $meta['via'] = 'waitlist';
         }
+        elseif (preg_match('/^(.+?) took back their (YES|NO|MAYBE|answer) for\b/', $body, $m)) { $meta['responder'] = $m[1]; $meta['rsvp'] = 'cleared'; if ($m[2] !== 'answer') $meta['was'] = strtolower($m[2]); }
         elseif (preg_match('/^(.+?) (?:got the open seat at|was next on the waiting list)/', $body, $m)) { $meta['responder'] = $m[1]; $meta['rsvp'] = 'yes'; $meta['via'] = 'seat'; }
         elseif (preg_match('/^(.+?) joined (?:".*" (?:on \S+ )?)?from your invite link/s', $body, $m)) { $meta['responder'] = $m[1]; $meta['rsvp'] = 'yes'; $meta['via'] = 'share'; }
     } elseif ($type === 'wave_notice') {
@@ -305,6 +307,7 @@ function eh_heuristic(array $r, array $ctx): array {
     if (preg_match('/You\'ve been invited to "|^You\'re invited: |^You\'re invited to:\n|^[^"\n]+ invited you to:\n/', $b)) return ['type' => 'invite', 'meta' => []];
     if (preg_match('/^Still deciding\? |Friendly reminder(?: from [^\n]+?)?: you haven\'t RSVPed/', $b)) return ['type' => 'rsvp_nudge', 'meta' => []];
     if (preg_match('/^(.+?) replied (YES|NO|MAYBE) to\b/', $b, $m))                     return ['type' => 'rsvp_to_creator', 'meta' => ['responder' => $m[1], 'rsvp' => strtolower($m[2])]];
+    if (preg_match('/^(.+?) took back their (YES|NO|MAYBE|answer) for\b/', $b, $m))    return ['type' => 'rsvp_to_creator', 'meta' => ['responder' => $m[1], 'rsvp' => 'cleared'] + ($m[2] !== 'answer' ? ['was' => strtolower($m[2])] : [])];
     if (preg_match('/^Wave (\d+) of .* (went out to|was not sent|was due to go out)/s', $b, $m)) return ['type' => 'wave_notice', 'meta' => ['wave' => (int)$m[1], 'wave_kind' => $m[2] === 'went out to' ? 'sent' : 'skipped']];
     if (preg_match('/^Your invitations (?:to .* )?(went out to|were not sent|were due to go out)/s', $b, $m)) return ['type' => 'wave_notice', 'meta' => ['wave' => 1, 'wave_kind' => $m[1] === 'went out to' ? 'sent' : 'skipped']];
     if (preg_match('/^Reminder(?: from [^"\n]+?)?: /', $b)) { $o = eh_offset_from_text($b); return ['type' => 'reminder', 'meta' => $o !== null ? ['offset' => $o] : []]; }
@@ -544,6 +547,7 @@ function eh_label(string $type, array $meta, int $n = 1, string $direction = 'ou
             if (($meta['via'] ?? '') === 'share' && !empty($meta['responder'])) return 'Notice to hosts: ' . $meta['responder'] . ' joined from the invite link';
             if (($meta['via'] ?? '') === 'seat' && !empty($meta['responder']))  return 'Notice to hosts: ' . $meta['responder'] . ' got the open seat';
             if (($meta['via'] ?? '') === 'waitlist' && !empty($meta['responder'])) return 'Notice to hosts: ' . $meta['responder'] . ' replied YES (waiting list)';
+            if (($meta['rsvp'] ?? '') === 'cleared' && !empty($meta['responder'])) return 'Notice to hosts: ' . $meta['responder'] . ' took back their ' . (!empty($meta['was']) ? strtoupper((string)$meta['was']) : 'answer');
             return 'Notice to hosts' . (!empty($meta['responder']) ? ': ' . $meta['responder'] . ' replied ' . strtoupper((string)($meta['rsvp'] ?? '')) : '');
         case 'wave_notice':
             if (empty($meta['wave'])) return 'Notice to hosts: a wave of invitations';

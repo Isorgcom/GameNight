@@ -11,6 +11,11 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.64.3] - 2027-01-01
+
+### Fixed
+- **A host is told when a guest takes their answer back.** On the event page, pressing the answer you already have clears it, and that was the one change of answer the hosts never heard about: a host on the forum watched his count of Yes go from 10 to 9 with no notice and nothing to say who it was. The host, the co-hosts and anyone on Game notices now get "Alex took back their YES" the same way they get any other answer, by bell and by their usual email or text, and the History page reads it. Answers by text or from an emailed link were never affected, since they cannot clear an answer. `www/calendar.php` (`update_rsvp`), the `rsvp_to_creator` wording in `www/_notifications.php`, `www/_event_history.php`.
+
 ## [v1.64.2] - 2026-12-29
 
 ### Fixed

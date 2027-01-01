@@ -1335,6 +1335,16 @@ function dispatch_queued_notification(PDO $db, array $row): bool {
                           . '<p><a href="' . htmlspecialchars($url) . '">View event</a></p>';
                 break;
             }
+            if ($rsvp === 'CLEARED') {
+                // The guest took their answer back: no answer now.
+                $was     = strtoupper((string)($payload['was'] ?? ''));
+                $their   = in_array($was, ['YES', 'NO', 'MAYBE'], true) ? "their $was" : 'their answer';
+                $subject = "$responder took back $their for \"$title\"";
+                $smsBody = _sms_blocks(["$responder took back $their for:", $title], [$whenLine], ['They have no answer now.']);
+                $htmlBody = '<p><strong>' . htmlspecialchars($responder) . '</strong> took back <strong>' . htmlspecialchars($their) . '</strong> for <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . '. They have no answer now.</p>'
+                          . '<p><a href="' . htmlspecialchars($url) . '">View event</a></p>';
+                break;
+            }
             $subject = "$responder replied $rsvp to \"$title\"";
             $smsBody = _sms_blocks(["$responder replied $rsvp to:", $title], [$whenLine], $rNoteSms);
             $htmlBody = '<p><strong>' . htmlspecialchars($responder) . '</strong> replied <strong>' . htmlspecialchars($rsvp) . '</strong> to <strong>' . htmlspecialchars($title) . '</strong> on ' . htmlspecialchars($start) . '.</p>' . $rNoteHtml;

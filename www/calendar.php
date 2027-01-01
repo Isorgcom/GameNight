@@ -390,6 +390,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             // Notify the event owner AND every per-event manager if the RSVP
             // actually changed and the editor isn't acting on someone's behalf.
+            // An answer taken back (the guest pressed the answer they already
+            // had) is told too: a host's count of Yes dropped with no word.
+            if (!$on_behalf && !$rsvp && $oldRsvp) {
+                require_once __DIR__ . '/_notifications.php';
+                queue_rsvp_reply_notifications($db, $eid, null, $current['username'], $current['username'], 'cleared',
+                    null, ['was' => $oldRsvp]);
+            }
             if (!$on_behalf && $rsvp && ($rsvp !== $oldRsvp || !empty($rsvpRes['note_changed']))) {
                 require_once __DIR__ . '/_notifications.php';
                 queue_rsvp_reply_notifications($db, $eid, null, $current['username'], $current['username'], $rsvp,
