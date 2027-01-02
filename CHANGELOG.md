@@ -11,6 +11,12 @@ lands and that heading is renamed when a release is cut.
 
 ## [Unreleased]
 
+## [v1.65.1] - 2027-01-02
+
+### Infrastructure
+
+- **Game Night is now licensed under the GNU Affero General Public License, version 3.** It was under the MIT License. Anyone may still run, copy and change it; what is new is that a changed copy passed on to someone else, or run as a website for other people, must offer its source under the same license. Releases up to v1.65.0 stay under MIT, and that text is kept in `docs/LICENSE-MIT.txt`. Nothing in the site itself changed. (`LICENSE`, `README.md`)
+
 ## [v1.65.0] - 2027-01-01
 
 ### Changed

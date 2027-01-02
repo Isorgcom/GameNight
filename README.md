@@ -305,4 +305,10 @@ These are committed to the repo so branding deploys with the code.
 
 ## License
 
-See [LICENSE](LICENSE).
+Copyright (C) 2026-2027 Isorgcom
+
+Game Night is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License, version 3, as published by the Free Software Foundation. If you run a changed copy as a website, the people who use it must be offered its source. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
+
+Releases up to and including v1.65.0 were published under the MIT License, and those releases stay under it. Its text and copyright notice are kept in [docs/LICENSE-MIT.txt](docs/LICENSE-MIT.txt), which also covers the code contributed under it.
+
+The libraries fetched when the container starts (PHPMailer, Jodit, Quill and others) and the fonts in `www/fonts/` keep their own licenses.
